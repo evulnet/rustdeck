@@ -1,7 +1,7 @@
 # rustdeck — Rust daemon + GUI for Elgato Stream Deck
 
-**Status: M0 done (REAL mode; commit straight to `main` until 1.0, then branch + PR).**
-`sd-hw` works on Windows; the other crates are still placeholders. This document is the build plan; keep it
+**Status: M0–M5 done (REAL mode; commit straight to `main` until 1.0, then branch + PR).**
+Next: M6 (Linux/macOS hardware pass, udev rules, install docs, tray/autostart). This document is the build plan; keep it
 current as decisions change, and mirror durable decisions into AGENTS.md.
 
 Reference implementation studied: <https://github.com/nekename/opendeck> (GPLv3,
@@ -268,7 +268,7 @@ what you see is what the daemon has.
   plus `integrations/herdr/herdr-plugin.toml`: one key that is green (nothing
   needs you), yellow (an agent finished) or red (an agent is blocked), from
   `herdr agent list`. It is read-only towards herdr and state-only towards rustdeck.
-- **M5 — GUI.** Grid editor, crop dialog, inspector, simulate-push, brightness
+- **M5 — GUI. DONE (2026-12-04).** Grid editor, crop dialog, inspector, simulate-push, brightness
   slider (live, through IPC).
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on
   those machines), tray icon / autostart, per-model geometry for Mini/XL.

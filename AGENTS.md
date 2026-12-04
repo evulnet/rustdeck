@@ -7,8 +7,9 @@ GitHub-hosted, **public** (Nick confirmed 2026-12-04), org `evulnet`, repo
 (Nick, 2026-12-04: "it's just us"); switch to branch + PR at 1.0. `gh auth status` must show
 `nkavassalis` before any push. `scripts/gate.sh` (fmt + clippy -D warnings +
 full workspace tests + secret scan) must be green before any push or handoff.
-Browser tier: N/A — no web UI (the iced GUI is tested manually + via daemon
-IPC tests; note the skip in the handoff, don't silently drop it).
+Browser tier: N/A, there's no web UI. The iced GUI is covered by unit tests (form,
+crop math), daemon IPC tests, and headless screenshots under Xvfb (below);
+mouse interaction (crop drag/zoom, file drop) still needs a manual check.
 Hardware tier needs a physical deck: `STREAMDECK_HW_TEST=1 cargo test -p sd-hw`
 — a skip is not a pass; run it on the box that has the deck before calling
 `sd-hw` done.
@@ -54,6 +55,22 @@ cargo run -p sd-gui                                       # streamdeck-ui (needs
 `--home DIR` (daemon) / `RUSTDECK_HOME=DIR` (everything) keeps all state in one
 directory, so a test instance never touches your real config. The M0 spike is
 still there: `cargo run -p sd-hw --release --example m0_spike -- 120`.
+
+### Headless GUI screenshots (dev hooks)
+
+`streamdeck-ui` reads `RUSTDECK_UI_SCREENSHOT=<png>` (save a screenshot after
+loading, then exit), `RUSTDECK_UI_TAB=keys|live|tokens|settings`, `RUSTDECK_UI_KEY=<n>`
+and `RUSTDECK_UI_IMAGE=<file>` (import it for that key, which opens the crop
+dialog). With a `--mock` daemon on the same `RUSTDECK_HOME`:
+
+```bash
+RUSTDECK_HOME=$T RUSTDECK_UI_SCREENSHOT=/tmp/ui.png RUSTDECK_UI_KEY=0 \
+  xvfb-run -a -s "-screen 0 1280x800x24" target/debug/streamdeck-ui
+```
+
+This dev box lacks `libxkbcommon-x11` and `libxcb-xkb`. Don't install them
+system-wide: `apt-get download` both, `dpkg -x` them into a scratch dir, symlink
+`libxkbcommon-x11.so` there, and point `LD_LIBRARY_PATH` at it.
 
 ## How to run the tests
 

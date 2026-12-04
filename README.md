@@ -1,22 +1,53 @@
 # rustdeck
 
-Pure-Rust daemon + GUI for driving an Elgato Stream Deck on Windows/Linux/macOS.
+A Rust daemon and GUI for driving an Elgato Stream Deck on Windows, Linux and
+macOS, with a token-authenticated LAN API so other machines can put live status
+on keys.
 
-**Status: planning (REAL, private).** Read [PLAN.md](PLAN.md) first — nothing here runs yet.
+**Status: 0.1, M0–M5 done.** It is proven on a Stream Deck MK.2 under Windows 11.
+Linux and macOS are written for but haven't run on real hardware yet (M6).
 
-- `streamdeckd` — owns the USB device, renders tiles, receives token-authenticated
-  state pushes from other machines (NAS disk free, backup status, agent status).
-- `streamdeck-ui` — iced GUI: assign visual tiles (image crop/scale) and live
-  tiles, configure press actions (local command / HTTP GET-POST), manage tokens.
-- `streamdeck-cli` — scriptable client for pushes and token management.
+- `streamdeckd`: owns the device, renders keys (images, labels, animated
+  GIFs, live tiles), runs press actions, and serves local IPC and the LAN API.
+- `streamdeck-ui`: an iced GUI with a key grid, inspector, crop/pan dialog, GIF
+  trimming, live-tile simulator, tokens, brightness and profiles.
+- `streamdeck-cli`: `push-tile` from any machine, plus `status`, `token`, `asset`,
+  `profile`, `brightness`, `paint` and `gif check|trim`.
+- `rustdeck-herdr`: an example client. A key goes green, yellow or red when a
+  [herdr](https://herdr.dev) agent needs you (`integrations/herdr`).
 
-## Build (once code exists)
+**Security model:** the LAN API can only push tile *state*. Press actions run
+only on a physical key press (or the local GUI's "Test action"). Tokens are
+stored as SHA-256 hashes and scoped to tile-id patterns, and pushes are
+rate-limited per tile. The LAN listener binds `127.0.0.1:60520` unless you widen it.
+
+## Quick start
 
 ```bash
-cargo build --workspace
-cargo test --workspace
-scripts/gate.sh        # fmt + clippy + tests + secret scan
+cargo build --release --workspace
+target/release/streamdeckd &                      # finds the deck itself
+target/release/streamdeck-ui                      # configure keys
+target/release/streamdeck-cli token create --label nas --scope 'nas.*'
+target/release/streamdeck-cli push-tile nas.disk --token sd1_… --title NAS \
+    --line "1.2 TB free" --progress 0.62          # from any machine with --url
 ```
 
-Hardware protocol reference: <https://github.com/nekename/opendeck> (GPL — consulted
-for protocol facts only, no code copied).
+No deck handy? `streamdeckd --mock --mock-dump /tmp/keys` simulates one and
+writes a PNG per key.
+
+On Linux the deck needs udev access (rules ship in M6). Until then, run the
+daemon with access to `/dev/hidraw*`.
+
+## Develop
+
+```bash
+cargo test --workspace     # hermetic: mock device, real IPC + HTTP
+scripts/gate.sh            # fmt + clippy -D warnings + tests + secret scan
+```
+
+See [PLAN.md](PLAN.md) for the architecture and milestones,
+[docs/protocol-mk2.md](docs/protocol-mk2.md) for our own MK.2 protocol notes, and
+[docs/example-profile.toml](docs/example-profile.toml) for a sample profile.
+
+Protocol reference: <https://github.com/nekename/opendeck> (GPL). It was consulted
+for protocol facts only, and no code was copied.

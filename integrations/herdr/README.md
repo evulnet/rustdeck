@@ -31,6 +31,9 @@ If the daemon runs on another machine, make the token there
 `rustdeck-herdr setup --url http://deck-host:60520 --token sd1_…` here. That needs
 the daemon's LAN listener widened in its settings.
 
+Tested with herdr 0.9.5: the manifest links and herdr runs the actions from the
+plugin root. The bridge drives a live tile from real `herdr agent list` output.
+
 The config is in `<rustdeck config>/herdr-bridge.toml` (0600, holds the token) and
 the log is in `<runtime>/herdr-bridge.log`. Run `rustdeck-herdr run` to watch it in the
 foreground.

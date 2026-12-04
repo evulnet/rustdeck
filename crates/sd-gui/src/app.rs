@@ -1,0 +1,1293 @@
+//! streamdeck-ui: state, update and view.
+//!
+//! Everything round-trips through the daemon's local IPC, so what you see is
+//! what the daemon has (PLAN.md §6). The only local image work is the crop
+//! dialog's 72×72 preview, which uses `sd-render` (pure functions).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use base64::Engine;
+use iced::widget::{
+    button, checkbox, column, container, image as img, pick_list, row, scrollable, slider, space,
+    text, text_editor, text_input, toggler,
+};
+use iced::{Alignment, Element, Length, Subscription, Task, Theme};
+use sd_proto::api::TokenInfo;
+use sd_proto::ipc::{
+    ActionOutcome, DaemonSettings, DaemonStatus, GifLimit, IpcRequest as Q, IpcResponse as R,
+};
+use sd_proto::{
+    Action, AssetId, Content, Crop, Fit, HttpMethod, LabelPosition, Line, Profile, ProfileName,
+    TileId, TileState,
+};
+
+use crate::crop::{CropBox, SquareCrop};
+use crate::form::{ActionChoice, KindChoice, TileForm};
+use crate::ipc::call;
+
+const KEY_PX: f32 = 84.0;
+const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Keys,
+    Live,
+    Tokens,
+    Settings,
+}
+
+impl Tab {
+    pub fn parse(s: &str) -> Option<Tab> {
+        match s {
+            "keys" | "grid" => Some(Tab::Keys),
+            "live" => Some(Tab::Live),
+            "tokens" => Some(Tab::Tokens),
+            "settings" => Some(Tab::Settings),
+            _ => None,
+        }
+    }
+}
+
+/// Development hooks (env), used for headless screenshots in CI-like checks.
+#[derive(Debug, Clone, Default)]
+pub struct DevHooks {
+    /// `RUSTDECK_UI_SCREENSHOT=<png>`: save a screenshot after loading, then exit.
+    pub screenshot: Option<PathBuf>,
+    /// `RUSTDECK_UI_TAB=keys|live|tokens|settings`.
+    pub tab: Option<Tab>,
+    /// `RUSTDECK_UI_KEY=<n>`: preselect a key.
+    pub key: Option<u8>,
+    /// `RUSTDECK_UI_IMAGE=<file>`: import this image for the selected key (opens the crop dialog).
+    pub image: Option<PathBuf>,
+}
+
+impl DevHooks {
+    pub fn from_env() -> DevHooks {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        DevHooks {
+            screenshot: var("RUSTDECK_UI_SCREENSHOT").map(PathBuf::from),
+            tab: var("RUSTDECK_UI_TAB").and_then(|t| Tab::parse(&t)),
+            key: var("RUSTDECK_UI_KEY").and_then(|k| k.parse().ok()),
+            image: var("RUSTDECK_UI_IMAGE").map(PathBuf::from),
+        }
+    }
+}
+
+struct CropDialog {
+    key: u8,
+    asset: AssetId,
+    handle: img::Handle,
+    w: u32,
+    h: u32,
+    /// Downscaled first frame for fast previews.
+    src: image::RgbaImage,
+    crop: Crop,
+    whole: bool,
+    preview: img::Handle,
+    animated: bool,
+}
+
+struct TrimPrompt {
+    key: u8,
+    data_b64: String,
+    limit: GifLimit,
+}
+
+#[derive(Default)]
+struct SimForm {
+    id: Option<TileId>,
+    title: String,
+    lines: String,
+    progress: f32,
+    use_progress: bool,
+    bg: String,
+}
+
+pub struct App {
+    hooks: DevHooks,
+    tab: Tab,
+    status: Option<DaemonStatus>,
+    error: Option<String>,
+    notice: Option<String>,
+    profile: Option<Profile>,
+    profiles: Vec<ProfileName>,
+    previews: Vec<(Option<String>, Option<img::Handle>)>,
+    selected: Option<u8>,
+    form: TileForm,
+    argv_editor: text_editor::Content,
+    headers_editor: text_editor::Content,
+    body_editor: text_editor::Content,
+    crop: Option<CropDialog>,
+    trim: Option<TrimPrompt>,
+    outcome: Option<ActionOutcome>,
+    tokens: Vec<TokenInfo>,
+    new_token_label: String,
+    new_token_scopes: String,
+    created_token: Option<String>,
+    sim: SimForm,
+    brightness: u8,
+    settings: Option<DaemonSettings>,
+    new_profile: String,
+    ticks: u32,
+    shot_taken: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Reply {
+    Status,
+    Profile,
+    Previews,
+    Tokens,
+    Settings,
+    Profiles,
+    /// A mutation: on success, reload the profile.
+    Saved(&'static str),
+    Uploaded(u8, String),
+    AssetForCrop(u8, AssetId),
+    TokenCreated,
+    Action,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Tick,
+    Reply(Reply, Result<R, String>),
+    Tab(Tab),
+    SelectKey(u8),
+    Kind(KindChoice),
+    Fit(Fit),
+    Bg(String),
+    LiveId(String),
+    LabelText(String),
+    LabelSize(f32),
+    LabelColor(String),
+    LabelPos(LabelPosition),
+    ActionKind(ActionChoice),
+    ArgvEdit(text_editor::Action),
+    Shell(bool),
+    Cwd(String),
+    Timeout(String),
+    Method(HttpMethod),
+    Url(String),
+    HeadersEdit(text_editor::Action),
+    BodyEdit(text_editor::Action),
+    Apply,
+    ClearKey,
+    TestAction,
+    PickImage,
+    Picked(Option<PathBuf>),
+    FileDropped(PathBuf),
+    EditCrop,
+    CropChanged(Crop),
+    CropWhole(bool),
+    CropReset,
+    CropDone,
+    CropCancel,
+    TrimAccept,
+    TrimCancel,
+    TokenLabel(String),
+    TokenScopes(String),
+    CreateToken,
+    RevokeToken(String),
+    CopyToken,
+    DismissToken,
+    SimId(TileId),
+    SimTitle(String),
+    SimLines(String),
+    SimUseProgress(bool),
+    SimProgress(f32),
+    SimBg(String),
+    SimPush,
+    Brightness(u8),
+    BrightnessRelease,
+    LanEnabled(bool),
+    LanListen(String),
+    SaveSettings,
+    SwitchProfile(ProfileName),
+    NewProfile(String),
+    CreateProfile,
+    DeleteProfile(ProfileName),
+    DismissError,
+    Shot(iced::window::Screenshot),
+}
+
+fn ask(req: Q, reply: Reply) -> Task<Message> {
+    Task::perform(call(req), move |r| Message::Reply(reply.clone(), r))
+}
+
+impl App {
+    pub fn new(hooks: DevHooks) -> (App, Task<Message>) {
+        let app = App {
+            tab: hooks.tab.unwrap_or(Tab::Keys),
+            selected: hooks.key,
+            hooks,
+            status: None,
+            error: None,
+            notice: None,
+            profile: None,
+            profiles: Vec::new(),
+            previews: Vec::new(),
+            form: TileForm::default(),
+            argv_editor: text_editor::Content::new(),
+            headers_editor: text_editor::Content::new(),
+            body_editor: text_editor::Content::new(),
+            crop: None,
+            trim: None,
+            outcome: None,
+            tokens: Vec::new(),
+            new_token_label: String::new(),
+            new_token_scopes: String::new(),
+            created_token: None,
+            sim: SimForm {
+                bg: "#102040".into(),
+                progress: 0.5,
+                ..Default::default()
+            },
+            brightness: 70,
+            settings: None,
+            new_profile: String::new(),
+            ticks: 0,
+            shot_taken: false,
+        };
+        let mut tasks = vec![app.reload_all()];
+        if let Some(p) = app.hooks.image.clone() {
+            tasks.push(Task::done(Message::Picked(Some(p))));
+        }
+        (app, Task::batch(tasks))
+    }
+
+    pub fn title(&self) -> String {
+        match &self.status {
+            Some(s) => format!("rustdeck — {}", s.active_profile),
+            None => "rustdeck".into(),
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let tick = iced::time::every(Duration::from_millis(1500)).map(|_| Message::Tick);
+        let drops = iced::event::listen_with(|e, _, _| match e {
+            iced::Event::Window(iced::window::Event::FileDropped(p)) => {
+                Some(Message::FileDropped(p))
+            }
+            _ => None,
+        });
+        Subscription::batch([tick, drops])
+    }
+
+    fn reload_all(&self) -> Task<Message> {
+        Task::batch([
+            ask(Q::Status, Reply::Status),
+            ask(Q::GetProfile { name: None }, Reply::Profile),
+            ask(Q::Previews, Reply::Previews),
+            ask(Q::ListTokens, Reply::Tokens),
+            ask(Q::GetSettings, Reply::Settings),
+            ask(Q::ListProfiles, Reply::Profiles),
+        ])
+    }
+
+    fn key_count(&self) -> u8 {
+        self.status.as_ref().map(|s| s.rows * s.cols).unwrap_or(15)
+    }
+
+    fn load_form(&mut self) {
+        let tile = self.selected.and_then(|k| self.profile.as_ref()?.tile(k));
+        self.form = TileForm::from_tile(tile);
+        self.argv_editor = text_editor::Content::with_text(&self.form.argv);
+        self.headers_editor = text_editor::Content::with_text(&self.form.headers);
+        self.body_editor = text_editor::Content::with_text(&self.form.body);
+        self.outcome = None;
+    }
+
+    fn existing_env(&self, key: u8) -> BTreeMap<String, String> {
+        match self
+            .profile
+            .as_ref()
+            .and_then(|p| p.tile(key))
+            .and_then(|t| t.action.as_ref())
+        {
+            Some(Action::Command { env, .. }) => env.clone(),
+            _ => BTreeMap::new(),
+        }
+    }
+
+    fn save_tile(&mut self) -> Task<Message> {
+        let (Some(key), Some(profile)) = (self.selected, self.profile.as_ref()) else {
+            return Task::none();
+        };
+        self.form.argv = self.argv_editor.text();
+        self.form.headers = self.headers_editor.text();
+        self.form.body = self.body_editor.text();
+        let mut p = profile.clone();
+        match self.form.to_tile(key, self.existing_env(key)) {
+            Ok(Some(t)) => p.set_tile(t),
+            Ok(None) => p.clear_tile(key),
+            Err(e) => {
+                self.error = Some(e);
+                return Task::none();
+            }
+        }
+        self.profile = Some(p.clone());
+        ask(Q::PutProfile { profile: p }, Reply::Saved("saved"))
+    }
+
+    fn import(&mut self, path: PathBuf) -> Task<Message> {
+        let Some(key) = self.selected else {
+            self.error = Some("select a key first, then drop or pick an image".into());
+            return Task::none();
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let data_b64 = B64.encode(&bytes);
+                self.notice = Some(format!("uploading {}…", path.display()));
+                ask(
+                    Q::PutAsset {
+                        data_b64: data_b64.clone(),
+                    },
+                    Reply::Uploaded(key, data_b64),
+                )
+            }
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", path.display()));
+                Task::none()
+            }
+        }
+    }
+
+    fn open_crop(&mut self, key: u8, asset: AssetId, bytes: Vec<u8>) {
+        let decoded = match sd_render::decode(&bytes) {
+            Ok(d) => d,
+            Err(e) => {
+                self.error = Some(format!("can't read image: {e}"));
+                return;
+            }
+        };
+        let animated = decoded.frame_count() > 1;
+        let first = decoded.first().clone();
+        let (w, h) = first.dimensions();
+        // Previews work on a ≤512px copy; crops are normalized so this is exact enough.
+        let src = if w.max(h) > 512 {
+            let s = 512.0 / w.max(h) as f32;
+            image::imageops::resize(
+                &first,
+                ((w as f32 * s) as u32).max(1),
+                ((h as f32 * s) as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            first.clone()
+        };
+        let existing = (self.form.image.as_ref() == Some(&asset))
+            .then_some(self.form.crop)
+            .flatten();
+        let whole = existing.is_none() && self.form.image.as_ref() == Some(&asset);
+        let crop = existing.unwrap_or_else(|| SquareCrop::full(w, h).to_crop(w, h));
+        let handle = img::Handle::from_rgba(w, h, first.into_raw());
+        let mut d = CropDialog {
+            key,
+            asset,
+            handle,
+            w,
+            h,
+            src,
+            crop,
+            whole,
+            preview: img::Handle::from_rgba(1, 1, vec![0; 4]),
+            animated,
+        };
+        self.refresh_crop_preview(&mut d);
+        self.crop = Some(d);
+    }
+
+    fn refresh_crop_preview(&self, d: &mut CropDialog) {
+        let bg = sd_proto::Color::parse(self.form.bg.trim()).unwrap_or(sd_proto::Color::BLACK);
+        let crop = (!d.whole).then_some(d.crop);
+        let mut out = sd_render::fit_image(&d.src, 72, self.form.fit, bg, crop);
+        if !self.form.label_text.trim().is_empty() {
+            let content = Content::Visual {
+                image: None,
+                fit: self.form.fit,
+                bg,
+                crop: None,
+            };
+            let label = sd_proto::Label {
+                text: self.form.label_text.clone(),
+                size: self.form.label_size,
+                color: sd_proto::Color::parse(&self.form.label_color)
+                    .unwrap_or(sd_proto::Color::WHITE),
+                position: self.form.label_pos,
+            };
+            let still =
+                sd_render::Decoded::Still(image::DynamicImage::ImageRgb8(out.clone()).into_rgba8());
+            out = sd_render::render_visual(72, &content, Some(&label), Some(&still))
+                .first()
+                .clone();
+        }
+        let rgba = image::DynamicImage::ImageRgb8(out).into_rgba8();
+        d.preview = img::Handle::from_rgba(72, 72, rgba.into_raw());
+    }
+
+    pub fn update(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::Tick => {
+                self.ticks += 1;
+                if self.hooks.screenshot.is_some() && !self.shot_taken && self.ticks >= 2 {
+                    self.shot_taken = true;
+                    return iced::window::latest()
+                        .and_then(iced::window::screenshot)
+                        .map(Message::Shot);
+                }
+                return Task::batch([
+                    ask(Q::Status, Reply::Status),
+                    ask(Q::Previews, Reply::Previews),
+                ]);
+            }
+            Message::Shot(s) => {
+                if let Some(path) = self.hooks.screenshot.clone() {
+                    match image::RgbaImage::from_raw(s.size.width, s.size.height, s.rgba.to_vec()) {
+                        Some(i) => {
+                            if let Err(e) = i.save(&path) {
+                                eprintln!("screenshot: {e}");
+                            }
+                        }
+                        None => eprintln!("screenshot: bad buffer"),
+                    }
+                }
+                return iced::exit();
+            }
+            Message::Reply(kind, result) => return self.on_reply(kind, result),
+            Message::Tab(t) => self.tab = t,
+            Message::SelectKey(k) => {
+                self.selected = Some(k);
+                self.load_form();
+            }
+            Message::Kind(k) => self.form.kind = k,
+            Message::Fit(f) => {
+                self.form.fit = f;
+                if let Some(mut d) = self.crop.take() {
+                    self.refresh_crop_preview(&mut d);
+                    self.crop = Some(d);
+                }
+            }
+            Message::Bg(s) => self.form.bg = s,
+            Message::LiveId(s) => self.form.live_id = s,
+            Message::LabelText(s) => self.form.label_text = s,
+            Message::LabelSize(s) => self.form.label_size = s,
+            Message::LabelColor(s) => self.form.label_color = s,
+            Message::LabelPos(p) => self.form.label_pos = p,
+            Message::ActionKind(a) => self.form.action = a,
+            Message::ArgvEdit(a) => self.argv_editor.perform(a),
+            Message::Shell(b) => self.form.shell = b,
+            Message::Cwd(s) => self.form.cwd = s,
+            Message::Timeout(s) => self.form.timeout = s,
+            Message::Method(m) => self.form.method = m,
+            Message::Url(s) => self.form.url = s,
+            Message::HeadersEdit(a) => self.headers_editor.perform(a),
+            Message::BodyEdit(a) => self.body_editor.perform(a),
+            Message::Apply => return self.save_tile(),
+            Message::ClearKey => {
+                self.form = TileForm::default();
+                return self.save_tile();
+            }
+            Message::TestAction => {
+                if let Some(k) = self.selected {
+                    self.outcome = None;
+                    return ask(Q::TestAction { key: k }, Reply::Action);
+                }
+            }
+            Message::PickImage => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Images", &["png", "jpg", "jpeg", "gif"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::Picked,
+                );
+            }
+            Message::Picked(Some(p)) | Message::FileDropped(p) => return self.import(p),
+            Message::Picked(None) => {}
+            Message::EditCrop => {
+                if let (Some(key), Some(id)) = (self.selected, self.form.image.clone()) {
+                    return ask(Q::GetAsset { id: id.clone() }, Reply::AssetForCrop(key, id));
+                }
+            }
+            Message::CropChanged(c) => {
+                if let Some(mut d) = self.crop.take() {
+                    d.crop = c;
+                    d.whole = false;
+                    self.refresh_crop_preview(&mut d);
+                    self.crop = Some(d);
+                }
+            }
+            Message::CropWhole(w) => {
+                if let Some(mut d) = self.crop.take() {
+                    d.whole = w;
+                    self.refresh_crop_preview(&mut d);
+                    self.crop = Some(d);
+                }
+            }
+            Message::CropReset => {
+                if let Some(mut d) = self.crop.take() {
+                    d.crop = SquareCrop::full(d.w, d.h).to_crop(d.w, d.h);
+                    d.whole = false;
+                    self.refresh_crop_preview(&mut d);
+                    self.crop = Some(d);
+                }
+            }
+            Message::CropDone => {
+                if let Some(d) = self.crop.take() {
+                    self.selected = Some(d.key);
+                    self.form.kind = KindChoice::Visual;
+                    self.form.image = Some(d.asset);
+                    self.form.crop = (!d.whole).then_some(d.crop);
+                    return self.save_tile();
+                }
+            }
+            Message::CropCancel => self.crop = None,
+            Message::TrimAccept => {
+                if let Some(t) = self.trim.take() {
+                    self.notice = Some("trimming GIF…".into());
+                    let req = Q::PutAssetTrimmed {
+                        data_b64: t.data_b64.clone(),
+                        start: t.limit.suggested_start,
+                        end: t.limit.suggested_end,
+                    };
+                    return ask(req, Reply::Uploaded(t.key, String::new()));
+                }
+            }
+            Message::TrimCancel => {
+                self.trim = None;
+                self.notice = None;
+            }
+            Message::TokenLabel(s) => self.new_token_label = s,
+            Message::TokenScopes(s) => self.new_token_scopes = s,
+            Message::CreateToken => {
+                let scopes = self
+                    .new_token_scopes
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                return ask(
+                    Q::CreateToken {
+                        label: self.new_token_label.trim().to_string(),
+                        scopes,
+                    },
+                    Reply::TokenCreated,
+                );
+            }
+            Message::RevokeToken(l) => {
+                return ask(Q::RevokeToken { label: l }, Reply::Saved("token revoked"))
+            }
+            Message::CopyToken => {
+                if let Some(t) = &self.created_token {
+                    return iced::clipboard::write(t.clone());
+                }
+            }
+            Message::DismissToken => self.created_token = None,
+            Message::SimId(id) => self.sim.id = Some(id),
+            Message::SimTitle(s) => self.sim.title = s,
+            Message::SimLines(s) => self.sim.lines = s,
+            Message::SimUseProgress(b) => self.sim.use_progress = b,
+            Message::SimProgress(p) => self.sim.progress = p,
+            Message::SimBg(s) => self.sim.bg = s,
+            Message::SimPush => {
+                let Some(id) = self.sim.id.clone() else {
+                    self.error = Some("pick a live tile id".into());
+                    return Task::none();
+                };
+                let state = TileState {
+                    title: (!self.sim.title.is_empty()).then(|| self.sim.title.clone()),
+                    lines: self
+                        .sim
+                        .lines
+                        .split('|')
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(|t| Line {
+                            text: t.into(),
+                            color: None,
+                        })
+                        .collect(),
+                    progress: self.sim.use_progress.then_some(self.sim.progress),
+                    bg: sd_proto::Color::parse(self.sim.bg.trim()),
+                    fg: None,
+                    image: None,
+                };
+                return ask(Q::SimulatePush { id, state }, Reply::Saved("pushed"));
+            }
+            Message::Brightness(b) => self.brightness = b,
+            Message::BrightnessRelease => {
+                return ask(
+                    Q::SetBrightness {
+                        percent: self.brightness,
+                    },
+                    Reply::Saved("brightness saved"),
+                )
+            }
+            Message::LanEnabled(b) => {
+                if let Some(s) = &mut self.settings {
+                    s.lan.enabled = b;
+                }
+            }
+            Message::LanListen(l) => {
+                if let Some(s) = &mut self.settings {
+                    s.lan.listen = l;
+                }
+            }
+            Message::SaveSettings => {
+                if let Some(s) = self.settings.clone() {
+                    return ask(
+                        Q::PutSettings { settings: s },
+                        Reply::Saved("settings saved"),
+                    );
+                }
+            }
+            Message::SwitchProfile(n) => {
+                return ask(
+                    Q::SwitchProfile { name: n },
+                    Reply::Saved("profile switched"),
+                )
+            }
+            Message::NewProfile(s) => self.new_profile = s,
+            Message::CreateProfile => match ProfileName::new(self.new_profile.trim()) {
+                Ok(n) => {
+                    self.new_profile.clear();
+                    return ask(
+                        Q::PutProfile {
+                            profile: Profile::new(n),
+                        },
+                        Reply::Saved("profile created"),
+                    );
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            },
+            Message::DeleteProfile(n) => {
+                return ask(
+                    Q::DeleteProfile { name: n },
+                    Reply::Saved("profile deleted"),
+                )
+            }
+            Message::DismissError => self.error = None,
+        }
+        Task::none()
+    }
+
+    fn on_reply(&mut self, kind: Reply, result: Result<R, String>) -> Task<Message> {
+        let r = match result {
+            Ok(r) => r,
+            Err(e) => {
+                // Polling errors just mean "daemon down"; show them in the status bar.
+                if matches!(kind, Reply::Status) {
+                    self.status = None;
+                }
+                if !matches!(kind, Reply::Status | Reply::Previews) || self.error.is_none() {
+                    self.error = Some(e);
+                }
+                self.notice = None;
+                return Task::none();
+            }
+        };
+        match (kind, r) {
+            (Reply::Status, R::Status { status }) => {
+                let reconnected = self.status.is_none();
+                self.status = Some(status);
+                if reconnected {
+                    self.error = None;
+                    return self.reload_all();
+                }
+            }
+            (Reply::Profile, R::Profile { profile }) => {
+                self.brightness = profile.brightness;
+                self.profile = Some(profile);
+                if self.crop.is_none() {
+                    self.load_form();
+                }
+            }
+            (Reply::Previews, R::Previews { keys }) => {
+                self.previews.resize(keys.len(), (None, None));
+                for (slot, k) in self.previews.iter_mut().zip(keys) {
+                    if slot.0 != k {
+                        slot.1 = k
+                            .as_ref()
+                            .and_then(|b| B64.decode(b).ok())
+                            .map(img::Handle::from_bytes);
+                        slot.0 = k;
+                    }
+                }
+            }
+            (Reply::Tokens, R::Tokens { tokens }) => self.tokens = tokens,
+            (Reply::Settings, R::Settings { settings }) => self.settings = Some(settings),
+            (Reply::Profiles, R::Profiles { names, .. }) => self.profiles = names,
+            (Reply::Saved(what), R::Ok) => {
+                self.notice = Some(what.to_string());
+                self.error = None;
+                return self.reload_all();
+            }
+            (Reply::Uploaded(key, _), R::Asset { id }) => {
+                self.notice = None;
+                return ask(Q::GetAsset { id: id.clone() }, Reply::AssetForCrop(key, id));
+            }
+            (Reply::Uploaded(key, data_b64), R::GifOverLimit { limit }) => {
+                self.notice = None;
+                self.trim = Some(TrimPrompt {
+                    key,
+                    data_b64,
+                    limit,
+                });
+            }
+            (Reply::AssetForCrop(key, id), R::AssetData { data_b64 }) => match B64.decode(data_b64)
+            {
+                Ok(b) => self.open_crop(key, id, b),
+                Err(e) => self.error = Some(e.to_string()),
+            },
+            (Reply::TokenCreated, R::TokenCreated { token, .. }) => {
+                self.created_token = Some(token);
+                self.new_token_label.clear();
+                self.new_token_scopes.clear();
+                return ask(Q::ListTokens, Reply::Tokens);
+            }
+            (Reply::Action, R::ActionResult { outcome }) => self.outcome = Some(outcome),
+            (k, r) => self.error = Some(format!("unexpected reply to {k:?}: {r:?}")),
+        }
+        Task::none()
+    }
+
+    // ---------- view ----------
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let tabs = row![
+            tab_button("Keys", Tab::Keys, self.tab),
+            tab_button("Live tiles", Tab::Live, self.tab),
+            tab_button("Tokens", Tab::Tokens, self.tab),
+            tab_button("Settings", Tab::Settings, self.tab),
+            space::horizontal(),
+            text(self.status_line()).size(13),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let body: Element<_> = if let Some(d) = &self.crop {
+            self.view_crop(d)
+        } else if let Some(t) = &self.trim {
+            self.view_trim(t)
+        } else {
+            match self.tab {
+                Tab::Keys => self.view_keys(),
+                Tab::Live => self.view_live(),
+                Tab::Tokens => self.view_tokens(),
+                Tab::Settings => self.view_settings(),
+            }
+        };
+        let mut col = column![tabs].spacing(10).padding(12);
+        if let Some(e) = &self.error {
+            col = col.push(
+                container(
+                    row![
+                        text(e.clone()).size(14),
+                        space::horizontal(),
+                        button("×").on_press(Message::DismissError)
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding(8)
+                .style(container::danger)
+                .width(Length::Fill),
+            );
+        } else if let Some(n) = &self.notice {
+            col = col.push(text(n.clone()).size(13));
+        }
+        col.push(body).into()
+    }
+
+    fn status_line(&self) -> String {
+        match &self.status {
+            None => "daemon not reachable — start streamdeckd".into(),
+            Some(s) => {
+                let dev = match &s.device {
+                    Some(d) => format!("{} connected", d.model),
+                    None => "no deck connected".into(),
+                };
+                let lan = s.lan_listen.clone().unwrap_or_else(|| "LAN off".into());
+                format!("profile {} · {dev} · {lan}", s.active_profile)
+            }
+        }
+    }
+
+    fn view_keys(&self) -> Element<'_, Message> {
+        let (rows, cols) = self
+            .status
+            .as_ref()
+            .map(|s| (s.rows, s.cols))
+            .unwrap_or((3, 5));
+        let mut grid = column![].spacing(8);
+        for r in 0..rows {
+            let mut line = row![].spacing(8);
+            for c in 0..cols {
+                let k = r * cols + c;
+                let face: Element<_> =
+                    match self.previews.get(usize::from(k)).and_then(|p| p.1.clone()) {
+                        Some(h) => img(h)
+                            .width(KEY_PX)
+                            .height(KEY_PX)
+                            .filter_method(img::FilterMethod::Nearest)
+                            .into(),
+                        None => container(text(k.to_string()))
+                            .width(KEY_PX)
+                            .height(KEY_PX)
+                            .center(KEY_PX)
+                            .into(),
+                    };
+                let selected = self.selected == Some(k);
+                let b = button(face)
+                    .padding(3)
+                    .on_press(Message::SelectKey(k))
+                    .style(move |t: &Theme, s| {
+                        if selected {
+                            button::primary(t, s)
+                        } else {
+                            button::secondary(t, s)
+                        }
+                    });
+                line = line.push(b);
+            }
+            grid = grid.push(line);
+        }
+        let left = column![
+            text("Device").size(18),
+            grid,
+            text("Click a key to edit it. Drop an image file on the window to put it on the selected key.").size(12),
+        ]
+        .spacing(10)
+        .width(Length::Shrink);
+        row![left, scrollable(self.view_inspector()).width(Length::Fill)]
+            .spacing(20)
+            .into()
+    }
+
+    fn view_inspector(&self) -> Element<'_, Message> {
+        let Some(key) = self.selected else {
+            return column![text("Select a key").size(18)].into();
+        };
+        if key >= self.key_count() {
+            return text("key out of range").into();
+        }
+        let f = &self.form;
+        let mut c = column![
+            text(format!("Key {key}")).size(18),
+            labeled(
+                "Shows",
+                pick_list(KindChoice::ALL, Some(f.kind), Message::Kind).into()
+            ),
+        ]
+        .spacing(8);
+        match f.kind {
+            KindChoice::Empty => {}
+            KindChoice::Visual => {
+                let img_line = match &f.image {
+                    Some(id) => format!(
+                        "image {}…{}",
+                        &id.as_str()[..8],
+                        if id.is_gif() { " (animated GIF)" } else { "" }
+                    ),
+                    None => "no image (background color only)".into(),
+                };
+                let mut btns =
+                    row![button("Choose image…").on_press(Message::PickImage)].spacing(6);
+                if f.image.is_some() {
+                    btns = btns.push(button("Crop…").on_press(Message::EditCrop));
+                }
+                c = c
+                    .push(text(img_line).size(13))
+                    .push(btns)
+                    .push(labeled(
+                        "Fit",
+                        pick_list(Fit::ALL, Some(f.fit), Message::Fit).into(),
+                    ))
+                    .push(labeled(
+                        "Background",
+                        text_input("#000000", &f.bg)
+                            .on_input(Message::Bg)
+                            .width(120)
+                            .into(),
+                    ));
+            }
+            KindChoice::Live => {
+                c = c.push(labeled("Tile id", text_input("nas.disk", &f.live_id).on_input(Message::LiveId).width(220).into())).push(
+                    text("Other machines push state to this id: POST /api/v1/tiles/<id>/state with a token whose scope covers it.").size(12),
+                );
+            }
+        }
+        if f.kind != KindChoice::Empty {
+            c = c
+                .push(text("Label").size(16))
+                .push(labeled(
+                    "Text",
+                    text_input("(none)", &f.label_text)
+                        .on_input(Message::LabelText)
+                        .into(),
+                ))
+                .push(labeled(
+                    "Size",
+                    row![
+                        slider(6.0..=48.0, f.label_size, Message::LabelSize).width(160),
+                        text(format!("{:.0}px", f.label_size))
+                    ]
+                    .spacing(8)
+                    .into(),
+                ))
+                .push(labeled(
+                    "Color",
+                    text_input("#ffffff", &f.label_color)
+                        .on_input(Message::LabelColor)
+                        .width(120)
+                        .into(),
+                ))
+                .push(labeled(
+                    "Position",
+                    pick_list(LabelPosition::ALL, Some(f.label_pos), Message::LabelPos).into(),
+                ))
+                .push(text("On press").size(16))
+                .push(labeled(
+                    "Action",
+                    pick_list(ActionChoice::ALL, Some(f.action), Message::ActionKind).into(),
+                ));
+            match f.action {
+                ActionChoice::None => {}
+                ActionChoice::Command => {
+                    c = c
+                        .push(text("Program and arguments, one per line (no shell unless enabled). Runs as the daemon's user with its environment.").size(12))
+                        .push(text_editor(&self.argv_editor).on_action(Message::ArgvEdit).height(90))
+                        .push(checkbox(f.shell).label("Run through the shell (sh -c / cmd /C)").on_toggle(Message::Shell))
+                        .push(labeled("Working dir", text_input("(daemon's)", &f.cwd).on_input(Message::Cwd).into()))
+                        .push(labeled("Timeout (s)", text_input("10", &f.timeout).on_input(Message::Timeout).width(80).into()));
+                }
+                ActionChoice::Http => {
+                    c = c
+                        .push(labeled("Method", pick_list(HttpMethod::ALL, Some(f.method), Message::Method).into()))
+                        .push(labeled("URL", text_input("http://host/path", &f.url).on_input(Message::Url).into()))
+                        .push(text("Headers, `Name: value` per line").size(12))
+                        .push(text_editor(&self.headers_editor).on_action(Message::HeadersEdit).height(60))
+                        .push(text("Body. {{tile.title}}, {{tile.progress}}, {{tile.lines.0}} insert live state.").size(12))
+                        .push(text_editor(&self.body_editor).on_action(Message::BodyEdit).height(80))
+                        .push(labeled("Timeout (s)", text_input("10", &f.timeout).on_input(Message::Timeout).width(80).into()));
+                }
+            }
+        }
+        let mut actions = row![
+            button("Apply")
+                .on_press(Message::Apply)
+                .style(button::primary),
+            button("Clear key").on_press(Message::ClearKey)
+        ]
+        .spacing(8);
+        if f.action != ActionChoice::None {
+            actions = actions.push(button("Test action").on_press(Message::TestAction));
+        }
+        c = c.push(actions);
+        if let Some(o) = &self.outcome {
+            let head = format!(
+                "{} {} ({} ms)",
+                if o.ok { "✔" } else { "✘" },
+                o.summary,
+                o.duration_ms
+            );
+            c = c.push(text(head).size(13));
+            if !o.output.is_empty() {
+                c = c.push(
+                    container(text(o.output.clone()).size(12).font(iced::Font::MONOSPACE))
+                        .padding(6)
+                        .style(container::bordered_box),
+                );
+            }
+        }
+        c.padding(4).into()
+    }
+
+    fn view_crop<'a>(&'a self, d: &'a CropDialog) -> Element<'a, Message> {
+        let cropper =
+            CropBox::new(d.handle.clone(), d.w, d.h, d.crop, Message::CropChanged).size(420.0);
+        let preview = column![
+            text("Key preview").size(14),
+            img(d.preview.clone())
+                .width(144)
+                .height(144)
+                .filter_method(img::FilterMethod::Nearest),
+            labeled(
+                "Fit",
+                pick_list(Fit::ALL, Some(self.form.fit), Message::Fit).into()
+            ),
+            checkbox(d.whole)
+                .label("Use the whole image (no crop)")
+                .on_toggle(Message::CropWhole),
+            button("Reset crop").on_press(Message::CropReset),
+            text(if d.animated {
+                "Animated GIF: the crop applies to every frame."
+            } else {
+                ""
+            })
+            .size(12),
+        ]
+        .spacing(10);
+        column![
+            text(format!("Crop image for key {}", d.key)).size(18),
+            text("Drag to pan, scroll to zoom.").size(12),
+            row![cropper, preview].spacing(20),
+            row![
+                button("Use")
+                    .on_press(Message::CropDone)
+                    .style(button::primary),
+                button("Cancel").on_press(Message::CropCancel)
+            ]
+            .spacing(8),
+        ]
+        .spacing(10)
+        .into()
+    }
+
+    fn view_trim<'a>(&'a self, t: &'a TrimPrompt) -> Element<'a, Message> {
+        let l = &t.limit;
+        let n = l.suggested_end - l.suggested_start;
+        column![
+            text("This GIF is too big for a key").size(18),
+            text(format!(
+                "It has {} frames and is {:.1} MB. Keys take at most {} frames and {} MB, the same limits as Elgato's software.",
+                l.frames,
+                l.bytes as f64 / 1048576.0,
+                l.max_frames,
+                l.max_bytes / 1048576
+            )),
+            text(format!(
+                "Suggested loop: frames {}–{} ({} frames). The jump from the last frame back to the first is {:.0}% seamless. It will also be shrunk to fit 144 px.",
+                l.suggested_start,
+                l.suggested_end - 1,
+                n,
+                l.similarity * 100.0
+            )),
+            row![button("Trim to this loop").on_press(Message::TrimAccept).style(button::primary), button("Cancel").on_press(Message::TrimCancel)].spacing(8),
+        ]
+        .spacing(12)
+        .max_width(640)
+        .into()
+    }
+
+    fn view_live(&self) -> Element<'_, Message> {
+        let ids: Vec<TileId> = self
+            .profile
+            .as_ref()
+            .map(|p| p.live_ids().map(|(id, _)| id.clone()).collect())
+            .unwrap_or_default();
+        let list = if ids.is_empty() {
+            column![text("No live tiles in this profile. On the Keys tab, set a key to \"Live\" and give it an id.").size(13)]
+        } else {
+            ids.iter().fold(column![].spacing(4), |c, id| {
+                let key = self
+                    .profile
+                    .as_ref()
+                    .and_then(|p| p.key_for_live(id))
+                    .unwrap_or(0);
+                c.push(text(format!("{id}  → key {key}")).font(iced::Font::MONOSPACE))
+            })
+        };
+        let s = &self.sim;
+        column![
+            text("Live tiles").size(18),
+            list,
+            text("Simulate a push (as if another machine sent it)").size(16),
+            labeled("Tile", pick_list(ids, s.id.clone(), Message::SimId).placeholder("choose…").into()),
+            labeled("Title", text_input("NAS", &s.title).on_input(Message::SimTitle).into()),
+            labeled("Lines", text_input("1.2 TB free | RAID ok", &s.lines).on_input(Message::SimLines).into()),
+            labeled(
+                "Progress",
+                row![
+                    checkbox(s.use_progress).on_toggle(Message::SimUseProgress),
+                    slider(0.0..=1.0, s.progress, Message::SimProgress).step(0.01_f32).width(200),
+                    text(format!("{:.0}%", s.progress * 100.0))
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+            ),
+            labeled("Background", text_input("#102040", &s.bg).on_input(Message::SimBg).width(120).into()),
+            button("Push").on_press(Message::SimPush).style(button::primary),
+            text("From another machine: streamdeck-cli push-tile <id> --url http://<this-host>:60520 --token sd1_… --title …").size(12).font(iced::Font::MONOSPACE),
+        ]
+        .spacing(10)
+        .max_width(760)
+        .into()
+    }
+
+    fn view_tokens(&self) -> Element<'_, Message> {
+        let mut c = column![text("LAN API tokens").size(18), text("Tokens can only push tile state, never run actions or change config. Only a hash is stored.").size(12)].spacing(10);
+        if let Some(t) = &self.created_token {
+            c = c.push(
+                container(
+                    column![
+                        text("New token. Copy it now; it won't be shown again.").size(14),
+                        text(t.clone()).font(iced::Font::MONOSPACE),
+                        row![
+                            button("Copy").on_press(Message::CopyToken),
+                            button("Done").on_press(Message::DismissToken)
+                        ]
+                        .spacing(8)
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .style(container::bordered_box),
+            );
+        }
+        for t in &self.tokens {
+            let used = t
+                .last_used
+                .map(|u| format!("last used {}", ago(u)))
+                .unwrap_or_else(|| "never used".into());
+            c = c.push(
+                row![
+                    text(t.label.clone()).width(180),
+                    text(t.scopes.join(", "))
+                        .width(220)
+                        .font(iced::Font::MONOSPACE),
+                    text(used).size(12).width(160),
+                    button("Revoke")
+                        .on_press(Message::RevokeToken(t.label.clone()))
+                        .style(button::danger)
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+        if self.tokens.is_empty() {
+            c = c.push(text("No tokens yet.").size(13));
+        }
+        c.push(text("Create").size(16))
+            .push(labeled(
+                "Label",
+                text_input("nas-backup", &self.new_token_label)
+                    .on_input(Message::TokenLabel)
+                    .width(220)
+                    .into(),
+            ))
+            .push(labeled(
+                "Scopes",
+                text_input("nas.*, backup.status", &self.new_token_scopes)
+                    .on_input(Message::TokenScopes)
+                    .width(320)
+                    .into(),
+            ))
+            .push(
+                button("Create token")
+                    .on_press(Message::CreateToken)
+                    .style(button::primary),
+            )
+            .max_width(820)
+            .into()
+    }
+
+    fn view_settings(&self) -> Element<'_, Message> {
+        let mut c = column![
+            text("Brightness").size(18),
+            row![
+                slider(0..=100, self.brightness, Message::Brightness)
+                    .on_release(Message::BrightnessRelease)
+                    .width(300),
+                text(format!("{}%", self.brightness))
+            ]
+            .spacing(10),
+            text("Saved in the active profile and restored when the deck reconnects.").size(12),
+            text("LAN API").size(18),
+        ]
+        .spacing(10);
+        if let Some(s) = &self.settings {
+            let wide = s
+                .lan
+                .listen
+                .parse::<std::net::SocketAddr>()
+                .map(|a| !a.ip().is_loopback())
+                .unwrap_or(false);
+            c = c
+                .push(
+                    toggler(s.lan.enabled)
+                        .label("Enabled")
+                        .on_toggle(Message::LanEnabled),
+                )
+                .push(labeled(
+                    "Listen on",
+                    text_input("127.0.0.1:60520", &s.lan.listen)
+                        .on_input(Message::LanListen)
+                        .width(220)
+                        .into(),
+                ));
+            if wide {
+                c = c.push(
+                    text("⚠ Not loopback: other machines can reach the API. It's plain HTTP; tokens limit it to pushing tile state.").size(13),
+                );
+            }
+            c = c.push(button("Save LAN settings").on_press(Message::SaveSettings));
+        }
+        let active = self.status.as_ref().map(|s| s.active_profile.clone());
+        c = c.push(text("Profiles").size(18));
+        for p in &self.profiles {
+            let is_active = Some(p) == active.as_ref();
+            let mut r =
+                row![text(format!("{} {}", if is_active { "●" } else { "○" }, p)).width(200)]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+            if !is_active {
+                r = r
+                    .push(button("Switch").on_press(Message::SwitchProfile(p.clone())))
+                    .push(
+                        button("Delete")
+                            .on_press(Message::DeleteProfile(p.clone()))
+                            .style(button::danger),
+                    );
+            }
+            c = c.push(r);
+        }
+        c.push(
+            row![
+                text_input("new-profile", &self.new_profile)
+                    .on_input(Message::NewProfile)
+                    .width(200),
+                button("Create").on_press(Message::CreateProfile)
+            ]
+            .spacing(8),
+        )
+        .max_width(760)
+        .into()
+    }
+}
+
+fn tab_button(label: &str, tab: Tab, current: Tab) -> Element<'_, Message> {
+    let b = button(text(label)).on_press(Message::Tab(tab));
+    if tab == current {
+        b.style(button::primary).into()
+    } else {
+        b.style(button::text).into()
+    }
+}
+
+fn labeled<'a>(label: &'a str, w: Element<'a, Message>) -> Element<'a, Message> {
+    row![text(label).width(110), w]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn ago(unix: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let s = now.saturating_sub(unix);
+    match s {
+        0..=59 => format!("{s}s ago"),
+        60..=3599 => format!("{}m ago", s / 60),
+        3600..=86399 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    }
+}

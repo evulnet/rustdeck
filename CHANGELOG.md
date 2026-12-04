@@ -10,3 +10,8 @@
   `MockTransport`, a hardware test tier and the `m0_spike` example. MK.2 protocol
   notes are in docs/protocol-mk2.md. PLAN.md §2 corrected (JPEG not RGB565;
   brightness is a feature report). Brightness control is on the roadmap for M2/M3/M5.
+- M1: sd-proto types + sd-config storage (profiles, settings, assets, hashed tokens, IPC endpoint).
+- M2: sd-render (fit/crop, text, live layout, animated GIFs with a 300-frame / 4 MB limit and loop trimming); CLI paint/brightness/gif.
+- M3+M4: streamdeckd (device thread, minimal repaint, IPC, LAN state API with tokens/scopes/rate limits), full CLI.
+- herdr example client (rustdeck-herdr + plugin manifest).
+- M5: streamdeck-ui (iced 0.14): key grid with live previews, inspector, custom crop/pan widget, GIF trim prompt, live-tile simulator, tokens, brightness, LAN settings, profiles.
