@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -113,12 +113,21 @@ async fn push_state(
     State(d): State<Arc<Daemon>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
+    // Authenticate, and refuse an oversized declared length, before reading
+    // any of the body: an unauthenticated client can't make us buffer it.
     let token = match authenticate(&d, &headers) {
         Ok(t) => t,
         Err(r) => return r,
     };
+    let declared = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > MAX_BODY as u64) {
+        return too_large();
+    }
     let Ok(id) = TileId::new(id) else {
         return error(StatusCode::BAD_REQUEST, "bad tile id");
     };
@@ -128,6 +137,10 @@ async fn push_state(
             format!("token {:?} may not update {id}", token.label),
         );
     }
+    // Still capped while reading, for chunked bodies with no Content-Length.
+    let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return too_large();
+    };
     let state: TileState = match serde_json::from_slice(&body) {
         Ok(s) => s,
         Err(e) => {
@@ -156,6 +169,13 @@ async fn push_state(
     }
     d.refresh.notify_one();
     StatusCode::NO_CONTENT.into_response()
+}
+
+fn too_large() -> Response {
+    error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("body over {MAX_BODY} bytes"),
+    )
 }
 
 #[cfg(test)]

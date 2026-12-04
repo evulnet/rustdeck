@@ -395,15 +395,25 @@ async fn lan_rate_limit_and_body_cap() {
     assert!(codes[..8].iter().all(|&s| s == 204), "{codes:?}");
     assert!(codes.contains(&429), "{codes:?}");
 
-    let big = format!(r#"{{"image":"{}"}}"#, "A".repeat(3 * 1024 * 1024));
-    let r = c
-        .post(format!("{}/tiles/big/state", h.lan()))
-        .bearer_auth(&tok)
-        .body(big)
-        .send()
+    // Declare a 3 MiB body but send only the headers: the body limit rejects on
+    // Content-Length before reading anything. Actually streaming the body races
+    // the server's close (Windows turns unread inbound data into an RST that
+    // discards the 413 before the client can read it).
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = h.running.as_ref().unwrap().daemon.core().lan_bound.unwrap();
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let len = 3 * 1024 * 1024;
+    let head = format!(
+        "POST /api/v1/tiles/big/state HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n"
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 256];
+    let n = tokio::time::timeout(Duration::from_secs(10), s.read(&mut buf))
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(r.status(), 413);
+    let reply = String::from_utf8_lossy(&buf[..n]);
+    assert!(reply.starts_with("HTTP/1.1 413"), "{reply}");
 }
 
 /// The security invariant: nothing on the LAN listener can trigger an action
