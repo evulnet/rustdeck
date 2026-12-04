@@ -1,0 +1,52 @@
+# herdr plugin: show on a rustdeck key whether any herdr agent needs you.
+#   green = nothing needs you   yellow = an agent finished   red = an agent is blocked
+# Install from a rustdeck checkout:  herdr plugin link /path/to/rustdeck/integrations/herdr
+# then once:  rustdeck-herdr setup --key 4      (see README.md)
+id = "evulnet.rustdeck"
+name = "rustdeck"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Stream Deck key (via rustdeck) that turns yellow/red when a herdr agent needs attention"
+platforms = ["linux", "macos", "windows"]
+
+# Build the bridge from this checkout.
+[[build]]
+command = ["cargo", "build", "--release", "--manifest-path", "../../Cargo.toml", "-p", "rustdeck-herdr"]
+platforms = ["linux", "macos", "windows"]
+
+# One-shot per herdr start: starts the bridge in the background unless running.
+[[startup]]
+command = ["../../target/release/rustdeck-herdr", "start"]
+platforms = ["linux", "macos"]
+
+[[startup]]
+command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "start"]
+platforms = ["windows"]
+
+[[actions]]
+id = "status"
+title = "rustdeck: bridge status"
+contexts = ["workspace"]
+command = ["../../target/release/rustdeck-herdr", "status"]
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "status-windows"
+title = "rustdeck: bridge status"
+contexts = ["workspace"]
+command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "status"]
+platforms = ["windows"]
+
+[[actions]]
+id = "stop"
+title = "rustdeck: stop bridge"
+contexts = ["workspace"]
+command = ["../../target/release/rustdeck-herdr", "stop"]
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "stop-windows"
+title = "rustdeck: stop bridge"
+contexts = ["workspace"]
+command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "stop"]
+platforms = ["windows"]

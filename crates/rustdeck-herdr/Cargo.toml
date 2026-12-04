@@ -1,0 +1,22 @@
+[package]
+name = "rustdeck-herdr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "herdr plugin bridge: shows whether any agent needs attention on a rustdeck key"
+
+[[bin]]
+name = "rustdeck-herdr"
+path = "src/main.rs"
+
+[dependencies]
+sd-proto.workspace = true
+sd-config.workspace = true
+sd-cli = { path = "../sd-cli" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

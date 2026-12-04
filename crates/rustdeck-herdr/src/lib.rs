@@ -1,0 +1,261 @@
+//! Turn herdr's agent list into one rustdeck live tile:
+//!
+//! | color  | when |
+//! |--------|------|
+//! | red    | an agent is `blocked` (approval or question waiting for you) |
+//! | yellow | an agent is `done` (finished, not yet looked at) |
+//! | green  | nothing needs you (agents working or idle) |
+//! | grey   | herdr is not reachable |
+//!
+//! The bridge only *reads* herdr (`herdr agent list`) and only *pushes state*
+//! to rustdeck. It never sends input to an agent.
+
+use sd_proto::{Color, Line, TileState};
+use serde::Deserialize;
+
+pub const GREEN: Color = Color([0x1e, 0x7a, 0x34]);
+pub const YELLOW: Color = Color([0xd4, 0xa0, 0x17]);
+pub const RED: Color = Color([0xb3, 0x26, 0x1e]);
+pub const GREY: Color = Color([0x44, 0x44, 0x44]);
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Agent {
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub agent_status: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub terminal_title_stripped: Option<String>,
+}
+
+impl Agent {
+    /// Short name: the working directory's last component, else the title.
+    pub fn name(&self) -> String {
+        let from_cwd = self.cwd.as_deref().and_then(|c| {
+            c.trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+        from_cwd
+            .or_else(|| self.terminal_title_stripped.clone())
+            .unwrap_or_else(|| self.agent.clone())
+    }
+}
+
+#[derive(Deserialize)]
+struct ListReply {
+    result: ListResult,
+}
+
+#[derive(Deserialize)]
+struct ListResult {
+    agents: Vec<Agent>,
+}
+
+/// Parse the JSON printed by `herdr agent list`.
+pub fn parse_agent_list(json: &str) -> Result<Vec<Agent>, String> {
+    serde_json::from_str::<ListReply>(json)
+        .map(|r| r.result.agents)
+        .map_err(|e| format!("unexpected herdr output: {e}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Offline,
+    Green,
+    Yellow,
+    Red,
+}
+
+fn names(agents: &[Agent], status: &str) -> Vec<String> {
+    agents
+        .iter()
+        .filter(|a| a.agent_status == status)
+        .map(Agent::name)
+        .collect()
+}
+
+pub fn level(agents: &[Agent]) -> Level {
+    if agents.iter().any(|a| a.agent_status == "blocked") {
+        Level::Red
+    } else if agents.iter().any(|a| a.agent_status == "done") {
+        Level::Yellow
+    } else {
+        Level::Green
+    }
+}
+
+fn join_names(mut n: Vec<String>, max: usize) -> String {
+    let extra = n.len().saturating_sub(max);
+    n.truncate(max);
+    let mut s = n.join(", ");
+    if extra > 0 {
+        s.push_str(&format!(" +{extra}"));
+    }
+    s
+}
+
+/// The tile for a successful `agent list`.
+pub fn summarize(agents: &[Agent]) -> TileState {
+    let blocked = names(agents, "blocked");
+    let done = names(agents, "done");
+    let working = agents
+        .iter()
+        .filter(|a| a.agent_status == "working")
+        .count();
+    let lvl = level(agents);
+    let mut lines = Vec::new();
+    match lvl {
+        Level::Red => {
+            lines.push(Line {
+                text: format!("{} blocked", blocked.len()),
+                color: None,
+            });
+            lines.push(Line {
+                text: join_names(blocked, 2),
+                color: None,
+            });
+        }
+        Level::Yellow => {
+            lines.push(Line {
+                text: format!("{} done", done.len()),
+                color: Some(Color::BLACK),
+            });
+            lines.push(Line {
+                text: join_names(done, 2),
+                color: Some(Color::BLACK),
+            });
+        }
+        _ => {
+            let text = match (agents.len(), working) {
+                (0, _) => "no agents".to_string(),
+                (_, 0) => format!("{} idle", agents.len()),
+                (_, w) => format!("{w} working"),
+            };
+            lines.push(Line { text, color: None });
+        }
+    }
+    let (bg, fg) = match lvl {
+        Level::Red => (RED, Color::WHITE),
+        Level::Yellow => (YELLOW, Color::BLACK),
+        _ => (GREEN, Color::WHITE),
+    };
+    TileState {
+        title: Some("herdr".into()),
+        lines,
+        bg: Some(bg),
+        fg: Some(fg),
+        progress: None,
+        image: None,
+    }
+}
+
+/// The tile when herdr can't be queried.
+pub fn offline(reason: &str) -> TileState {
+    let short: String = reason.chars().take(20).collect();
+    TileState {
+        title: Some("herdr".into()),
+        lines: vec![
+            Line {
+                text: "offline".into(),
+                color: None,
+            },
+            Line {
+                text: short,
+                color: Some(Color([0xaa, 0xaa, 0xaa])),
+            },
+        ],
+        bg: Some(GREY),
+        fg: Some(Color::WHITE),
+        progress: None,
+        image: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(statuses: &[(&str, &str)]) -> Vec<Agent> {
+        let agents: Vec<String> = statuses
+            .iter()
+            .map(|(cwd, st)| {
+                format!(
+                    r#"{{"agent":"claude","agent_status":"{st}","cwd":"{cwd}","pane_id":"w1:p1"}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"id":"cli:agent:list","result":{{"agents":[{}],"type":"agent_list"}}}}"#,
+            agents.join(",")
+        );
+        parse_agent_list(&json).unwrap()
+    }
+
+    #[test]
+    fn parses_herdr_output_and_ignores_extra_fields() {
+        let a = parse_agent_list(
+            r#"{"id":"x","result":{"type":"agent_list","agents":[{"agent":"pi","agent_status":"idle","cwd":"/home/u/proj/","revision":3,"focused":true}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(a[0].name(), "proj");
+        assert!(parse_agent_list("{}").is_err());
+        let w = Agent {
+            agent: "x".into(),
+            agent_status: "idle".into(),
+            cwd: Some(r"C:\src\app".into()),
+            terminal_title_stripped: None,
+        };
+        assert_eq!(w.name(), "app");
+    }
+
+    #[test]
+    fn green_when_nothing_needs_you() {
+        let s = summarize(&list(&[("/a/one", "working"), ("/a/two", "idle")]));
+        assert_eq!(s.bg, Some(GREEN));
+        assert_eq!(s.lines[0].text, "1 working");
+        assert_eq!(
+            summarize(&list(&[("/a/x", "idle")])).lines[0].text,
+            "1 idle"
+        );
+        assert_eq!(summarize(&[]).lines[0].text, "no agents");
+        assert_eq!(
+            level(&list(&[("/a/u", "unknown")])),
+            Level::Green,
+            "unknown is not an alarm"
+        );
+    }
+
+    #[test]
+    fn yellow_when_an_agent_finished() {
+        let s = summarize(&list(&[("/a/one", "working"), ("/a/dlp", "done")]));
+        assert_eq!(s.bg, Some(YELLOW));
+        assert_eq!(s.fg, Some(Color::BLACK), "dark text on yellow");
+        assert_eq!(s.lines[1].text, "dlp");
+    }
+
+    #[test]
+    fn red_beats_yellow_and_names_who_is_blocked() {
+        let s = summarize(&list(&[
+            ("/a/a", "done"),
+            ("/a/b", "blocked"),
+            ("/a/c", "blocked"),
+            ("/a/d", "blocked"),
+        ]));
+        assert_eq!(s.bg, Some(RED));
+        assert_eq!(s.lines[0].text, "3 blocked");
+        assert_eq!(s.lines[1].text, "b, c +1");
+        s.validate().unwrap();
+    }
+
+    #[test]
+    fn offline_tile_is_valid() {
+        let s = offline("No such file or directory (os error 2)");
+        assert_eq!(s.bg, Some(GREY));
+        s.validate().unwrap();
+    }
+}

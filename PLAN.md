@@ -264,6 +264,10 @@ what you see is what the daemon has.
   and settable over local IPC (not over the LAN API: that stays state-only).
 - **M4 — Network API + CLI. DONE (2026-12-04).** Tokens, state push, rate limits, `streamdeck-cli`
   (`token create`, `push-tile`, `status`). Test with curl from another box.
+- **M4 — example client: herdr bridge** (Nick, 2026-12-04). `crates/rustdeck-herdr`
+  plus `integrations/herdr/herdr-plugin.toml`: one key that is green (nothing
+  needs you), yellow (an agent finished) or red (an agent is blocked), from
+  `herdr agent list`. It is read-only towards herdr and state-only towards rustdeck.
 - **M5 — GUI.** Grid editor, crop dialog, inspector, simulate-push, brightness
   slider (live, through IPC).
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on

@@ -8,6 +8,7 @@ members = [
     "crates/sd-daemon",
     "crates/sd-gui",
     "crates/sd-cli",
+    "crates/rustdeck-herdr",
 ]
 
 [workspace.package]
