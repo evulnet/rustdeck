@@ -246,6 +246,12 @@ what you see is what the daemon has.
   (paints an image file on key N) as the first end-to-end proof.
 - **M2 — also:** CLI `brightness <0-100>` (device brightness is a first-class
   feature Nick asked for).
+- **M2 — also: animated GIF keys** (Nick, 2026-12-04). `sd-render` decodes the
+  frames and the daemon plays them per key. Like Elgato's own app, a key
+  animation is capped at **300 frames / 4 MB**. A bigger GIF is refused on upload,
+  and the GUI/CLI offer to trim it: `sd-render::gif::suggest_loop` finds the
+  ≤300-frame window with the least visible wrap, and `trim` re-encodes it, shrunk
+  to fit 144 px.
 - **M3 — Daemon.** Device task + MockDevice, local IPC, profile hot-reload, press →
   command/http actions. Brightness is persisted in config, restored on (re)connect,
   and settable over local IPC (not over the LAN API: that stays state-only).

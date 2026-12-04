@@ -1,1 +1,34 @@
-//! Fit/crop, text overlay, RGB565 encode. See PLAN.md §5.
+//! All image math for rustdeck, as pure functions: fit/crop geometry, decoding
+//! (including animated GIFs), labels and live-tile layout, GIF limit checks and
+//! loop trimming, and encoding to the device's native format.
+//!
+//! The daemon calls these and does no image math of its own (AGENTS.md).
+
+pub mod decode;
+pub mod device;
+pub mod geometry;
+pub mod gif;
+pub mod text;
+pub mod tile;
+
+pub use decode::{decode, Decoded, Frame};
+pub use device::{encode_for_device, encode_png};
+pub use geometry::{crop_rect, fit_plan, FitPlan, Rect};
+pub use tile::{fit_image, render_live, render_visual, RenderedTile};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderError(pub String);
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+impl From<image::ImageError> for RenderError {
+    fn from(e: image::ImageError) -> Self {
+        RenderError(e.to_string())
+    }
+}

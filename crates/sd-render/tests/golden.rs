@@ -1,0 +1,167 @@
+//! Golden-image tests: render fixed inputs and compare with committed PNGs in
+//! `tests/golden/`. Regenerate after an intended change with
+//! `UPDATE_GOLDENS=1 cargo test -p sd-render --test golden`, then look at the
+//! PNGs before committing them.
+
+use std::path::PathBuf;
+
+use image::{RgbImage, Rgba, RgbaImage};
+use sd_hw::Kind;
+use sd_proto::{Color, Content, Crop, Fit, Label, LabelPosition, Line, TileState};
+use sd_render::{decode, encode_for_device, render_live, render_visual, Decoded};
+
+const PX: u32 = 72;
+/// Per-channel tolerance (float resampling may differ in the last bit across CPUs).
+const TOLERANCE: u8 = 2;
+
+fn golden(name: &str, img: &RgbImage) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.png"));
+    if std::env::var_os("UPDATE_GOLDENS").is_some() {
+        img.save(&path).unwrap();
+        return;
+    }
+    let want = image::open(&path)
+        .unwrap_or_else(|e| {
+            panic!(
+                "{}: {e} (run with UPDATE_GOLDENS=1 to create)",
+                path.display()
+            )
+        })
+        .into_rgb8();
+    assert_eq!(want.dimensions(), img.dimensions(), "{name}: size");
+    let bad = want
+        .pixels()
+        .zip(img.pixels())
+        .filter(|(a, b)| {
+            a.0.iter()
+                .zip(b.0.iter())
+                .any(|(x, y)| x.abs_diff(*y) > TOLERANCE)
+        })
+        .count();
+    assert_eq!(
+        bad,
+        0,
+        "{name}: {bad} pixels differ from {}",
+        path.display()
+    );
+}
+
+/// 4-color quadrants with a diagonal gradient, so crops/fits are visible.
+fn source(w: u32, h: u32) -> Decoded {
+    Decoded::Still(RgbaImage::from_fn(w, h, |x, y| {
+        let g = ((x + y) * 255 / (w + h)) as u8;
+        match (x * 2 / w, y * 2 / h) {
+            (0, 0) => Rgba([220, 40, g, 255]),
+            (1, 0) => Rgba([40, 200, g, 255]),
+            (0, _) => Rgba([g, 60, 220, 255]),
+            _ => Rgba([230, 210, g, 255]),
+        }
+    }))
+}
+
+fn visual(fit: Fit, crop: Option<Crop>) -> Content {
+    Content::Visual {
+        image: None,
+        fit,
+        bg: Color([20, 20, 40]),
+        crop,
+    }
+}
+
+#[test]
+fn visual_cover() {
+    let t = render_visual(PX, &visual(Fit::Cover, None), None, Some(&source(240, 120)));
+    golden("visual_cover", t.first());
+}
+
+#[test]
+fn visual_contain_with_label() {
+    let l = Label {
+        text: "Lights".into(),
+        size: 14.0,
+        color: Color::WHITE,
+        position: LabelPosition::Bottom,
+    };
+    let t = render_visual(
+        PX,
+        &visual(Fit::Contain, None),
+        Some(&l),
+        Some(&source(240, 120)),
+    );
+    golden("visual_contain_label", t.first());
+}
+
+#[test]
+fn visual_crop_stretch() {
+    let c = Crop {
+        x: 0.5,
+        y: 0.0,
+        w: 0.5,
+        h: 0.5,
+    };
+    let t = render_visual(
+        PX,
+        &visual(Fit::Stretch, Some(c)),
+        None,
+        Some(&source(240, 120)),
+    );
+    golden("visual_crop_stretch", t.first());
+}
+
+#[test]
+fn visual_bg_only_two_line_label() {
+    let l = Label {
+        text: "Backup\nstatus".into(),
+        size: 16.0,
+        color: Color([255, 220, 0]),
+        position: LabelPosition::Middle,
+    };
+    let t = render_visual(PX, &visual(Fit::Cover, None), Some(&l), None);
+    golden("visual_bg_label", t.first());
+}
+
+#[test]
+fn live_full() {
+    let s = TileState {
+        title: Some("NAS".into()),
+        lines: vec![
+            Line {
+                text: "1.2 TB free".into(),
+                color: None,
+            },
+            Line {
+                text: "RAID ok".into(),
+                color: Some(Color([0, 255, 120])),
+            },
+        ],
+        progress: Some(0.62),
+        bg: Some(Color([16, 24, 48])),
+        fg: Some(Color::WHITE),
+        image: None,
+    };
+    golden("live_full", render_live(PX, &s, None, None).first());
+}
+
+#[test]
+fn device_encoding_round_trips() {
+    let t = render_visual(PX, &visual(Fit::Cover, None), None, Some(&source(240, 120)));
+    let img = t.first();
+    let jpeg = encode_for_device(Kind::Mk2, img);
+    assert_eq!(&jpeg[..3], &[0xFF, 0xD8, 0xFF], "JPEG");
+    let back = match decode(&jpeg).unwrap() {
+        Decoded::Still(i) => image::DynamicImage::ImageRgba8(i).into_rgb8(),
+        Decoded::Animated(_) => panic!("still expected"),
+    };
+    // The MK.2 wants the image rotated 180°: undo it and compare.
+    let back = image::imageops::rotate180(&back);
+    let err: u64 = img
+        .as_raw()
+        .iter()
+        .zip(back.as_raw())
+        .map(|(a, b)| a.abs_diff(*b) as u64)
+        .sum();
+    let mean = err as f64 / img.as_raw().len() as f64;
+    assert!(mean < 4.0, "mean abs error {mean}");
+}

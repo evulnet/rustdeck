@@ -33,3 +33,12 @@ axum = "0.8"
 tower = "0.5"
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
+
+# Image decode/encode is unbearably slow unoptimized; optimize dependencies
+# even in dev/test builds (our own crates stay debuggable).
+[profile.dev.package."*"]
+opt-level = 2
+
+# The GIF loop search is a tight loop; keep it fast in debug GUI builds too.
+[profile.dev.package.sd-render]
+opt-level = 2
