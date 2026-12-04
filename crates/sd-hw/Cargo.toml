@@ -6,3 +6,19 @@ license.workspace = true
 
 [lib]
 path = "src/lib.rs"
+
+[features]
+default = ["hid"]
+# Real-device transport over the OS HID class driver (pure Rust, no hidapi).
+hid = ["dep:async-hid", "dep:futures-lite"]
+
+[dependencies]
+async-hid = { version = "=0.5.3", optional = true }
+futures-lite = { version = "2", optional = true }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[[example]]
+name = "m0_spike"
+required-features = ["hid"]

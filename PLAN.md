@@ -1,7 +1,7 @@
 # rustdeck — Rust daemon + GUI for Elgato Stream Deck
 
-**Status: PLAN (REAL mode — private GitHub repo, branch + PR).** No functionality
-yet; crates are workspace placeholders. This document is the build plan; keep it
+**Status: M0 done (REAL mode; commit straight to `main` until 1.0, then branch + PR).**
+`sd-hw` works on Windows; the other crates are still placeholders. This document is the build plan; keep it
 current as decisions change, and mirror durable decisions into AGENTS.md.
 
 Reference implementation studied: <https://github.com/nekename/opendeck> (GPLv3,
@@ -58,16 +58,20 @@ the LAN. Tokens gate state pushes; a leaked token can at worst spam your tiles.
 
 ### Facts (verified against opendeck + the `elgato-streamdeck` 0.14 crate source)
 
-- Elgato USB VID `0x0fd9`. PIDs: Original `0x0060`, Mini `0x0063`, MK.2 `0x006c`,
+- Elgato USB VID `0x0fd9`. **The PID list below is unverified and conflicts with real
+  hardware: Nick's MK.2 reports `0x00a5`.** Re-derive the table into `docs/` during M0.
+  PIDs: Original `0x0060`, Mini `0x0063`, MK.2 `0x006c`,
   XL `0x006c` (distinguished by key count / endpoint layout), Pedal `0x0067`,
   `+` and `Pedal` have LCD strips (out of scope for v1 — see Non-goals).
-- Transport is **HID report traffic**, 64-byte packets:
-  - **Key state in**: input report id `0x01`; `byte[1]` = key index, `byte[2]` = 0/1 press.
-  - **LED bitmap out**: output report id `0x02` (MK.2/XL) carrying a 72×72
-    **RGB565** bitmap per key, byte-swapped; the **Original** additionally needs a
-    4-byte header `05 33 00 00` before the bitmap and a different slot stride.
-  - **Brightness**: report id `0x03`, value byte at offset 15 (MK.2/XL) / 18 (Original).
-  - Image orientation differs per model (rotation metadata in `info::Kind`).
+- Transport is **HID report traffic**. **Corrected for the MK.2 by M0 (2026-12-04);
+  the authoritative notes are [docs/protocol-mk2.md](docs/protocol-mk2.md):**
+  - **Key state in**: input report `0x01`, `[01 00 count_lo count_hi state×15]`.
+    Every report carries all 15 keys and we diff successive reports.
+  - **Key images out**: output report `0x02`, 1024-byte pages, 8-byte header.
+    The payload is a **72×72 JPEG rotated 180°**, not RGB565; RGB565/BMP belongs
+    to the Original (v1) protocol, which is out of scope until someone owns one.
+  - **Brightness**: *feature* report `03 08 <percent>` (32 bytes). Reset: `03 02`.
+  - **Firmware / serial**: get-feature `0x05` / `0x06`, ASCII at offset 6 / 2.
 - opendeck's usage pattern (`src-tauri/src/elgato.rs`): decode base64 image →
   `image::load_from_memory` → `device.set_button_image(idx, img)`; LCD/touchpoint
   paths for the `+` family. Confirms the crate encapsulates all per-model quirks.
@@ -79,15 +83,20 @@ the LAN. Tokens gate state pushes; a leaked token can at worst spam your tiles.
 
 - **`nusb`** (1.0, pure-Rust cross-platform USB; Windows via WinUSB, Linux via
   raw-usb, macOS via IOKit) + our own HID report framing. Most "pure", most control.
-- **`hid`** crate — pure-Rust HID on all three OSes, less plumbing for us.
+- ~~**`hid`** crate~~: on inspection it is a *hidapi* wrapper (C), so it is out.
+- **`async-hid`** (0.5.3, MIT): pure Rust over the OS HID class driver (Win32 HID,
+  hidraw, IOHIDManager), with input, output and feature reports.
 
 We write our **own ~400-line protocol module** (`sd-hw`) either way; the report
 layouts above are simple and fully documented by the reference. This also frees us
 to add Ajazz/Mirabox support later (same trick `mirajazz` uses).
 
-**M0 spike decides between `nusb` and `hid`** by proving: enumerate VID 0x0fd9,
-read key events, write one full-grid bitmap, set brightness — on Linux at minimum,
-code written to compile on all three.
+**M0 decision (2026-12-04): `async-hid`**, pinned `=0.5.3`, behind `sd-hw`'s own
+blocking `Transport` trait (a reader thread plus a channel, so read timeouts never
+cancel OS reads). `nusb` is rejected: on Windows it needs the deck rebound to
+WinUSB. Proven on Windows 11 with a real MK.2: enumerate, open, firmware and
+serial reads, and accepted brightness and image writes (full grid in 6.5 ms).
+Linux and macOS are written for but unproven.
 
 > Fallback (explicitly authorized deviation if both transports misbehave):
 > `elgato-streamdeck` + `hidapi`. It compiles bundled C — still no system deps,
@@ -98,8 +107,11 @@ code written to compile on all three.
 - **Linux**: ship `udev/99-streamdeck.rules`
   (`SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", MODE="0666"`, or a `plugdev`-style
   group). Installer docs + `streamdeck-cli install-udev`.
-- **Windows**: `nusb` uses WinUSB; a driver may need to be bound (Zadig or
-  `wdi-simple`). Document; investigate `libusb-win32`-free path during M0.
+- **Windows**: the deck enumerates under the inbox `HidUsb` driver (observed
+  2026-12-04 on an MK.2 `0fd9:00a5`). `nusb` would need the driver rebound to
+  WinUSB (Zadig/`wdi-simple`), which locks out Elgato's app and is invasive for
+  users. This weighs strongly toward an HID-class transport (`hid`/`async-hid`
+  style, Win32 HID API via the `windows` crate) over `nusb` on Windows. M0 confirms.
 - **macOS**: IOKit HID, no special permissions for unsigned local apps.
 
 ---
@@ -114,9 +126,9 @@ crates/
   sd-config/            # profile load/save (TOML), schema versioning, atomic writes,
                         # asset store (content-addressed images under data dir)
   sd-render/            # image fit/crop (cover/contain/stretch), text overlay
-                        # (ab_glyph), progress bar, RGB565 encode per model, golden
+                        # (ab_glyph), progress bar, device-format encode (JPEG), golden
                         # image tests
-  sd-hw/                # transport trait + nusb/hid impl + report encoder/decoder,
+  sd-hw/                # transport trait + async-hid impl + report encoder/decoder,
                         # device Kind detection, MockDevice for tests
   sd-daemon/            # streamdeckd: tokio runtime, device task, config watcher,
                         # axum HTTP API (LAN) + localhost IPC (GUI), scheduler
@@ -171,14 +183,15 @@ Default port **60520** (unassigned; confirm at implementation).
 
 - Source of truth: `Profile` + per-tile `TileState` (live tiles) in daemon memory.
 - On change (config edit, state push, device (re)connect): re-render **only dirty
-  tiles** → 72×72 RGB565 buffer → HID write. Full-grid refresh ~50 ms budget.
+  tiles** → 72×72 image → device format (JPEG, rotated, for MK.2) → HID write. Full-grid refresh ~50 ms budget.
 - Fit: `image` crate — `resize` with `Lanczos3` + center crop for cover; contain
   composites onto bg. All crop math lives in `sd-render` with unit tests.
 - Text: `ab_glyph` with a bundled TTF (e.g. Inter subset); label overlay on visual
   tiles, full text layout for live tiles. No system font dependency (pure-Rust +
   reproducible rendering).
-- RGB565 encoding (endianness + byte swap per model) is a pure function — golden
-  byte-array tests against values captured from the reference crate during M0.
+- Device-format encoding (MK.2: rotate 180° + JPEG) is a pure function in
+  `sd-render`. `sd-hw` takes the encoded bytes and only frames them into reports
+  (golden byte tests live in `sd-hw::codec`).
 
 ## 6. GUI (iced)
 
@@ -211,7 +224,7 @@ what you see is what the daemon has.
   implements the transport trait for daemon tests. **Hardware tests behind
   `STREAMDECK_HW_TEST=1`** — skipped by default, run manually with a deck attached.
 - `sd-render`: golden PNG tests (committed expected 72×72 outputs) for fit modes,
-  text, progress, RGB565 round-trip.
+  text, progress, rotate+JPEG encode (decode back, compare within tolerance).
 - `sd-daemon`: axum request tests (auth 401/403, rate limit 429, body cap),
   profile-diff → minimal-refresh logic via MockDevice.
 - `sd-config`: TOML round-trip, atomic write, schema-version migration test.
@@ -222,17 +235,24 @@ what you see is what the daemon has.
 
 - **M0 — Hardware spike (gated go/no-go).** `sd-hw` on real hardware: enumerate,
   key events, paint grid a test pattern, brightness. Decide `nusb` vs `hid`.
+  **Status: DONE on Windows 11 (2026-12-04).** `async-hid` chosen. Orientation,
+  numbering, brightness and key presses were verified by Nick at the deck, and the
+  hw tier passes. Linux and macOS remain unproven (M6).
   Capture golden bytes for protocol tests. *The deck is not on the primary dev
   box — M0 runs on the machine that has it (repo is fully portable; everything
   before/after M0 is hermetic via MockDevice).*
 - **M1 — Core types + config.** `sd-proto`, `sd-config` with tests; example profile TOML.
 - **M2 — Rendering.** `sd-render` complete with golden tests; CLI `paint` subcommand
   (paints an image file on key N) as the first end-to-end proof.
+- **M2 — also:** CLI `brightness <0-100>` (device brightness is a first-class
+  feature Nick asked for).
 - **M3 — Daemon.** Device task + MockDevice, local IPC, profile hot-reload, press →
-  command/http actions.
+  command/http actions. Brightness is persisted in config, restored on (re)connect,
+  and settable over local IPC (not over the LAN API: that stays state-only).
 - **M4 — Network API + CLI.** Tokens, state push, rate limits, `streamdeck-cli`
   (`token create`, `push-tile`, `status`). Test with curl from another box.
-- **M5 — GUI.** Grid editor, crop dialog, inspector, simulate-push.
+- **M5 — GUI.** Grid editor, crop dialog, inspector, simulate-push, brightness
+  slider (live, through IPC).
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on
   those machines), tray icon / autostart, per-model geometry for Mini/XL.
 
@@ -251,8 +271,9 @@ what you see is what the daemon has.
 1. ~~GUI toolkit~~ — **resolved: iced** (Nick).
 2. **Pure Rust strictness**: confirmed — own protocol on `nusb`/`hid`, with the
    documented hidapi fallback only if M0 forces it.
-3. **Which deck(s) do you own** (Original/MK.2/Mini/XL/+/Pedal)? M0 needs one on
-   this Linux box; MK.2 assumed for golden tests until proven.
+3. ~~Which deck~~: **resolved: Stream Deck MK.2 (`0fd9:00a5`)** on Nick's Windows
+   workstation (2026-12-04). M0 runs there, so Windows is the first platform
+   proven rather than Linux.
 4. **Port 60520** for the LAN API — OK?
 5. **LAN TLS**: **resolved — plain HTTP + bearer token on the house LAN for v1**
    (Nick, 2025-12); rustls/self-signed post-MVP. Token scopes + rate limits are

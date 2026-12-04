@@ -3,7 +3,8 @@
 ## Project mode: REAL
 
 GitHub-hosted, **private until Nick confirms visibility**, org `evulnet`, repo
-`rustdeck`, default branch `main`. `gh auth status` must show
+`rustdeck`, default branch `main`. **Until 1.0, commit and push straight to `main`**
+(Nick, 2026-12-04: "it's just us"); switch to branch + PR at 1.0. `gh auth status` must show
 `nkavassalis` before any push. `scripts/gate.sh` (fmt + clippy -D warnings +
 full workspace tests + secret scan) must be green before any push or handoff.
 Browser tier: N/A — no web UI (the iced GUI is tested manually + via daemon
@@ -41,18 +42,23 @@ docs/               per-model protocol quirks captured during the M0 spike
 
 ## How to run
 
-Not yet runnable (plan stage). Once code exists: `cargo run -p sd-daemon`, etc. —
-update this section at M0.
+Only the M0 hardware spike runs so far (needs a deck; it paints a test pattern,
+sweeps brightness, logs key presses, and resets the deck on exit):
+
+```bash
+cargo run -p sd-hw --release --example m0_spike -- 120   # listen seconds, max 900
+```
 
 ## How to run the tests
 
 ```bash
 cargo test --workspace          # hermetic; MockDevice, no hardware needed
-STREAMDECK_HW_TEST=1 cargo test -p sd-hw   # needs a physical deck attached
+STREAMDECK_HW_TEST=1 cargo test -p sd-hw --test hw -- --nocapture   # needs a deck
 scripts/gate.sh                 # fmt + clippy -D warnings + tests + secret scan
 ```
 
-Current state: zero tests (no code yet). The gate script is wired and works.
+Current state: `sd-hw` has 18 hermetic tests (codec goldens, Deck over
+MockTransport) and 1 hardware test (prints SKIP without the env var).
 
 ## Design decisions (and why — don't undo casually)
 
@@ -66,7 +72,9 @@ Current state: zero tests (no code yet). The gate script is wired and works.
   ask-first action per house rules.
 - **Tokens stored as SHA-256 hashes only**, plaintext shown once at creation;
   constant-time compare; per-tile-pattern scopes; per-tile rate limits.
-- **Own HID protocol module, pure Rust** (`nusb` or `hid` crate). No `hidapi`
+- **Own HID protocol module, pure Rust**, on `async-hid` (pinned `=0.5.3`, chosen
+  at M0; `nusb` needs WinUSB rebinding on Windows, and the `hid` crate is a
+  hidapi wrapper). Image bytes arrive pre-encoded; `sd-hw` only frames them. No `hidapi`
   C fallback unless M0 forces it and Nick signs off (PLAN.md §2).
 - **opendeck is GPL** — read it for protocol facts, never copy code. Protocol
   findings must be re-derived into `docs/` as our own notes.
@@ -78,15 +86,24 @@ Current state: zero tests (no code yet). The gate script is wired and works.
 
 ## Unverified / not yet done
 
-- No functionality yet — crates are placeholders (workspace builds, fmt/clippy/
-  tests green as of the plan commit).
-- `nusb` vs `hid` crate on all three OSes: unknown until the M0 spike with a
-  physical deck (Nick must connect one to this box).
-- Windows driver binding (WinUSB) story: unknown.
+- Only `sd-hw` has code; every other crate is still a placeholder.
+- `sd-hw` is proven on Windows 11 only (M0 done 2026-12-04: the hw tier passes, and
+  Nick visually verified images, orientation, numbering, brightness and key presses).
+  Linux (hidraw + udev rules) and macOS are written for but never run.
+- Windows driver binding: observed 2026-12-04 the deck is bound to the inbox
+  `HidUsb` driver (input.inf). `nusb` needs WinUSB, i.e. rebinding the driver
+  (Zadig), which would break Elgato's own app and is a system change on Nick's
+  workstation. Prefer a transport that talks to the HID class driver on Windows.
 - Port 60520 collision check: not done.
-- Which Stream Deck model Nick owns: unknown; golden tests assume MK.2 until M0.
-- The deck is NOT on this dev box — Nick will run M0 (and the hw tier) on another
-  machine. Anything `sd-hw`-related is unproven until then.
+- Model: **Stream Deck MK.2, USB `0fd9:00a5`** (product string "Stream Deck
+  MK.2"), found on Nick's Windows workstation 2026-12-04. PID 0x00a5 is not the
+  0x0080 usually listed for MK.2 (probably a later hardware revision). Detect
+  the model from the PID table *and* the product string, never from the PID alone.
+- The deck is NOT on this dev box. It is plugged into Nick's Windows 11
+  workstation (reachable over SSH; access details live
+  outside the repo). It is Nick's daily machine: read-only probes are fine, but
+  building there, writing to the deck, or installing anything needs Nick's OK.
+  Anything `sd-hw`-related is unproven until it runs there.
 
 ## Do not touch
 
