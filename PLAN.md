@@ -98,6 +98,13 @@ WinUSB. Proven on Windows 11 with a real MK.2: enumerate, open, firmware and
 serial reads, and accepted brightness and image writes (full grid in 6.5 ms).
 Linux and macOS are written for but unproven.
 
+> **Outbound TLS (M3, 2026-12-04):** HTTP press actions use `reqwest` with
+> rustls on the `ring` provider. ring contains C and assembly, so it is the
+> first non-pure-Rust dependency. It sits only on the outbound-HTTPS action
+> path, and it builds with just the C compiler MSVC/Xcode/gcc already provide
+> (aws-lc, reqwest's default, needs more tooling). The HID path and the CLI stay
+> pure Rust (the CLI's `ureq` has no TLS: the LAN API is plain HTTP in v1).
+
 > Fallback (explicitly authorized deviation if both transports misbehave):
 > `elgato-streamdeck` + `hidapi`. It compiles bundled C — still no system deps,
 > but not pure Rust. Decision recorded here if taken.
@@ -252,10 +259,10 @@ what you see is what the daemon has.
   and the GUI/CLI offer to trim it: `sd-render::gif::suggest_loop` finds the
   ≤300-frame window with the least visible wrap, and `trim` re-encodes it, shrunk
   to fit 144 px.
-- **M3 — Daemon.** Device task + MockDevice, local IPC, profile hot-reload, press →
+- **M3 — Daemon. DONE (2026-12-04).** Device task + MockDevice, local IPC, profile hot-reload, press →
   command/http actions. Brightness is persisted in config, restored on (re)connect,
   and settable over local IPC (not over the LAN API: that stays state-only).
-- **M4 — Network API + CLI.** Tokens, state push, rate limits, `streamdeck-cli`
+- **M4 — Network API + CLI. DONE (2026-12-04).** Tokens, state push, rate limits, `streamdeck-cli`
   (`token create`, `push-tile`, `status`). Test with curl from another box.
 - **M5 — GUI.** Grid editor, crop dialog, inspector, simulate-push, brightness
   slider (live, through IPC).

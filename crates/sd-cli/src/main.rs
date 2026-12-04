@@ -1,12 +1,14 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use base64::Engine;
 use clap::{Parser, Subcommand};
+use sd_cli::lan::{default_url, LanClient, TOKEN_ENV};
 use sd_cli::{direct, gif};
 use sd_config::ipc::IpcClient;
 use sd_config::Paths;
 use sd_proto::ipc::{IpcRequest, IpcResponse};
-use sd_proto::{Fit, Label};
+use sd_proto::{Color, Fit, Label, Line, ProfileName, TileId, TileState};
 
 #[derive(Parser)]
 #[command(
@@ -37,9 +39,90 @@ enum Cmd {
     },
     /// Set device brightness 0-100 (persisted when the daemon is running).
     Brightness { percent: u8 },
+    /// Clear every key back to the device's idle screen (direct to device).
+    Reset,
     /// Check animated GIFs against the key limits, and trim them.
     #[command(subcommand)]
     Gif(GifCmd),
+    /// Daemon status (local).
+    Status,
+    /// LAN API status of a daemon, local or remote (no token needed).
+    RemoteStatus {
+        #[arg(long, default_value_t = default_url())]
+        url: String,
+    },
+    /// Push live tile state to a daemon's LAN API (works from any machine).
+    PushTile {
+        id: TileId,
+        #[arg(long, default_value_t = default_url())]
+        url: String,
+        /// Token (or set STREAMDECK_TOKEN).
+        #[arg(long, env = TOKEN_ENV, hide_env_values = true)]
+        token: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        /// A text line; repeat for more (max 4). Color with `#rrggbb:text`.
+        #[arg(long = "line")]
+        lines: Vec<String>,
+        /// 0.0-1.0.
+        #[arg(long)]
+        progress: Option<f32>,
+        #[arg(long, value_parser = parse_color)]
+        bg: Option<Color>,
+        #[arg(long, value_parser = parse_color)]
+        fg: Option<Color>,
+        /// Image file shown behind the text.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Manage LAN API tokens (local).
+    #[command(subcommand)]
+    Token(TokenCmd),
+    /// Store an image in the daemon's asset store and print its id (local).
+    #[command(subcommand)]
+    Asset(AssetCmd),
+    /// List, show and switch profiles (local).
+    #[command(subcommand)]
+    Profile(ProfileCmd),
+}
+
+#[derive(Subcommand)]
+enum TokenCmd {
+    /// Create a token. The secret is printed once; only its hash is kept.
+    Create {
+        #[arg(long)]
+        label: String,
+        /// Tile-id pattern this token may update: `nas.disk`, `nas.*` or `*`. Repeatable.
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<String>,
+    },
+    List,
+    Revoke {
+        label: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum AssetCmd {
+    /// Add an image. A GIF over 300 frames / 4 MB is refused; pass --trim to
+    /// store the suggested loop instead.
+    Add {
+        file: PathBuf,
+        #[arg(long)]
+        trim: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    List,
+    /// Print a profile as TOML (default: the active one).
+    Show {
+        name: Option<ProfileName>,
+    },
+    Switch {
+        name: ProfileName,
+    },
 }
 
 #[derive(Subcommand)]
@@ -62,6 +145,34 @@ fn parse_fit(s: &str) -> Result<Fit, String> {
         .into_iter()
         .find(|f| f.to_string() == s)
         .ok_or_else(|| "fit must be cover, contain or stretch".into())
+}
+
+fn parse_color(s: &str) -> Result<Color, String> {
+    Color::parse(s).ok_or_else(|| "want #rrggbb".into())
+}
+
+fn parse_line(s: &str) -> Line {
+    match s.split_once(':') {
+        Some((c, text)) if c.starts_with('#') => match Color::parse(c) {
+            Some(color) => Line {
+                text: text.to_string(),
+                color: Some(color),
+            },
+            None => Line {
+                text: s.to_string(),
+                color: None,
+            },
+        },
+        _ => Line {
+            text: s.to_string(),
+            color: None,
+        },
+    }
+}
+
+/// Like [`ipc`] but a missing daemon is an error.
+fn daemon(req: IpcRequest) -> Result<IpcResponse, String> {
+    ipc(req)?.ok_or_else(|| "the daemon (streamdeckd) is not running".to_string())
 }
 
 fn read(p: &PathBuf) -> Result<Vec<u8>, String> {
@@ -109,6 +220,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("brightness {percent}% (no daemon running: not saved)");
             }
         }
+        Cmd::Reset => {
+            direct::open()?.reset().map_err(|e| e.to_string())?;
+            println!("deck reset");
+        }
         Cmd::Gif(GifCmd::Check { file }) => {
             let (info, sugg) = gif::check(&read(&file)?)?;
             println!("{}", gif::describe(&info));
@@ -145,8 +260,166 @@ fn run(cli: Cli) -> Result<(), String> {
                 gif::describe(&info)
             );
         }
+        Cmd::Status => match daemon(IpcRequest::Status)? {
+            IpcResponse::Status { status: s } => {
+                println!(
+                    "streamdeckd {} up {}s, profile {:?}",
+                    s.version,
+                    s.uptime_secs,
+                    s.active_profile.as_str()
+                );
+                match s.device {
+                    Some(d) => println!(
+                        "device: {} ({} keys, firmware {})",
+                        d.model,
+                        d.key_count,
+                        d.firmware.unwrap_or_else(|| "?".into())
+                    ),
+                    None => println!("device: not connected"),
+                }
+                println!("lan api: {}", s.lan_listen.unwrap_or_else(|| "off".into()));
+            }
+            r => return Err(format!("unexpected reply {r:?}")),
+        },
+        Cmd::RemoteStatus { url } => {
+            let s = LanClient::new(&url, None)?.status()?;
+            println!(
+                "streamdeckd {} up {}s; device {} ({} keys)",
+                s.version,
+                s.uptime_secs,
+                if s.device_connected {
+                    "connected"
+                } else {
+                    "not connected"
+                },
+                s.key_count
+            );
+        }
+        Cmd::PushTile {
+            id,
+            url,
+            token,
+            title,
+            lines,
+            progress,
+            bg,
+            fg,
+            image,
+        } => {
+            let image = match image {
+                Some(p) => Some(base64::engine::general_purpose::STANDARD.encode(read(&p)?)),
+                None => None,
+            };
+            let state = TileState {
+                image,
+                title,
+                lines: lines.iter().map(|l| parse_line(l)).collect(),
+                progress,
+                bg,
+                fg,
+            };
+            state.validate().map_err(|e| e.to_string())?;
+            LanClient::new(&url, token)?.push(&id, &state)?;
+            println!("pushed {id}");
+        }
+        Cmd::Token(TokenCmd::Create { label, scopes }) => {
+            match daemon(IpcRequest::CreateToken { label, scopes })? {
+                IpcResponse::TokenCreated { token, info } => {
+                    println!("{token}");
+                    eprintln!(
+                        "token {:?} for {:?}. This is the only time it is shown; store it now.",
+                        info.label, info.scopes
+                    );
+                }
+                r => return Err(format!("unexpected reply {r:?}")),
+            }
+        }
+        Cmd::Token(TokenCmd::List) => match daemon(IpcRequest::ListTokens)? {
+            IpcResponse::Tokens { tokens } => {
+                if tokens.is_empty() {
+                    println!("no tokens");
+                }
+                for t in tokens {
+                    let used = t
+                        .last_used
+                        .map(|u| format!("last used {u}"))
+                        .unwrap_or_else(|| "never used".into());
+                    println!(
+                        "{:<24} {:<30} created {} {used}",
+                        t.label,
+                        t.scopes.join(","),
+                        t.created
+                    );
+                }
+            }
+            r => return Err(format!("unexpected reply {r:?}")),
+        },
+        Cmd::Token(TokenCmd::Revoke { label }) => {
+            daemon(IpcRequest::RevokeToken {
+                label: label.clone(),
+            })?;
+            println!("revoked {label}");
+        }
+        Cmd::Asset(AssetCmd::Add { file, trim }) => {
+            let data_b64 = base64::engine::general_purpose::STANDARD.encode(read(&file)?);
+            match daemon(IpcRequest::PutAsset {
+                data_b64: data_b64.clone(),
+            })? {
+                IpcResponse::Asset { id } => println!("{id}"),
+                IpcResponse::GifOverLimit { limit: l } => {
+                    eprintln!(
+                        "GIF has {} frames / {:.1} MB; the limit is {} frames / {} MB.",
+                        l.frames,
+                        l.bytes as f64 / 1048576.0,
+                        l.max_frames,
+                        l.max_bytes / 1048576
+                    );
+                    eprintln!(
+                        "suggested loop: frames {}..{} (seam similarity {:.0}%)",
+                        l.suggested_start,
+                        l.suggested_end,
+                        l.similarity * 100.0
+                    );
+                    if !trim {
+                        return Err(
+                            "not stored; rerun with --trim to store the suggested loop".into()
+                        );
+                    }
+                    let req = IpcRequest::PutAssetTrimmed {
+                        data_b64,
+                        start: l.suggested_start,
+                        end: l.suggested_end,
+                    };
+                    match daemon(req)? {
+                        IpcResponse::Asset { id } => println!("{id}"),
+                        r => return Err(format!("unexpected reply {r:?}")),
+                    }
+                }
+                r => return Err(format!("unexpected reply {r:?}")),
+            }
+        }
+        Cmd::Profile(ProfileCmd::List) => match daemon(IpcRequest::ListProfiles)? {
+            IpcResponse::Profiles { names, active } => {
+                for n in names {
+                    println!("{} {n}", if n == active { "*" } else { " " });
+                }
+            }
+            r => return Err(format!("unexpected reply {r:?}")),
+        },
+        Cmd::Profile(ProfileCmd::Show { name }) => match daemon(IpcRequest::GetProfile { name })? {
+            IpcResponse::Profile { profile } => print!("{}", toml_pretty(&profile)?),
+            r => return Err(format!("unexpected reply {r:?}")),
+        },
+        Cmd::Profile(ProfileCmd::Switch { name }) => {
+            daemon(IpcRequest::SwitchProfile { name: name.clone() })?;
+            println!("switched to {name}");
+        }
     }
     Ok(())
+}
+
+fn toml_pretty(p: &sd_proto::Profile) -> Result<String, String> {
+    toml::to_string_pretty(p).map_err(|e| e.to_string())
 }
 
 fn main() -> ExitCode {

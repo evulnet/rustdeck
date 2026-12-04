@@ -1,1 +1,118 @@
-//! streamdeckd daemon (placeholder; bin added at M3).
+//! `streamdeckd`: owns the device, renders tiles, serves local IPC (GUI/CLI,
+//! full control) and the LAN API (tile state only).
+
+pub mod actions;
+pub mod core;
+pub mod device;
+pub mod ipc;
+pub mod lan;
+pub mod render;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use sd_config::Paths;
+use tokio::task::JoinHandle;
+
+pub use crate::core::{Core, Daemon};
+pub use crate::ipc::IpcMode;
+
+pub struct Options {
+    pub paths: Paths,
+    /// Use this mock device instead of real hardware.
+    pub mock: Option<sd_hw::mock::MockTransport>,
+    /// Write `key-NN.png` previews here after each render (handy with `mock`).
+    pub mock_dump: Option<PathBuf>,
+    pub ipc: IpcMode,
+}
+
+pub struct Running {
+    pub daemon: Arc<Daemon>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Running {
+    /// Stop tasks, reset the deck to its idle screen, remove the IPC endpoint.
+    pub fn shutdown(self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+        if let Err(e) = self.daemon.core().tokens.flush() {
+            eprintln!("tokens: {e}");
+        }
+        self.daemon.device.send(device::Command::Shutdown);
+        let paths = self.daemon.core().paths.clone();
+        let _ = std::fs::remove_file(sd_config::ipc::socket_path(&paths));
+        let _ = std::fs::remove_file(sd_config::ipc::endpoint_file(&paths));
+    }
+}
+
+pub async fn start(opts: Options) -> std::io::Result<Running> {
+    let core = Core::load(opts.paths).map_err(std::io::Error::other)?;
+    let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = match opts.mock {
+        Some(m) => device::spawn(device::MockConnector(m), ev_tx),
+        None => device::spawn(device::HidConnector, ev_tx),
+    };
+    let d = Daemon::new(core, handle, opts.mock_dump);
+    let serve_ipc = ipc::bind(d.clone(), opts.ipc).await?;
+    let mut tasks = vec![
+        tokio::spawn(d.clone().event_loop(ev_rx)),
+        tokio::spawn(d.clone().render_loop()),
+        tokio::spawn(serve_ipc),
+        tokio::spawn(lan_supervisor(d.clone())),
+    ];
+    let flusher = d.clone();
+    tasks.push(tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            if let Err(e) = flusher.core().tokens.flush() {
+                eprintln!("tokens: {e}");
+            }
+        }
+    }));
+    d.refresh.notify_one();
+    Ok(Running { daemon: d, tasks })
+}
+
+/// Runs the LAN listener per settings; rebinds when `lan_restart` fires.
+async fn lan_supervisor(d: Arc<Daemon>) {
+    loop {
+        let lan = d.core().settings.lan.clone();
+        let mut server = None;
+        if lan.enabled {
+            match lan.listen.parse::<SocketAddr>() {
+                Err(_) => eprintln!("lan: bad listen address {:?}; LAN API off", lan.listen),
+                Ok(addr) => match tokio::net::TcpListener::bind(addr).await {
+                    Err(e) => eprintln!("lan: cannot listen on {addr}: {e}; LAN API off"),
+                    Ok(l) => {
+                        let bound = l.local_addr().ok();
+                        if let Some(b) = bound {
+                            if b.ip().is_loopback() {
+                                eprintln!("lan: http://{b}/api/v1 (loopback only)");
+                            } else {
+                                eprintln!("lan: http://{b}/api/v1, reachable from the network (plain HTTP, token auth)");
+                            }
+                        }
+                        d.core().lan_bound = bound;
+                        let app = lan::router(d.clone());
+                        server = Some(tokio::spawn(async move {
+                            if let Err(e) = axum::serve(l, app).await {
+                                eprintln!("lan: server error: {e}");
+                            }
+                        }));
+                    }
+                },
+            }
+        } else {
+            eprintln!("lan: disabled");
+        }
+        d.lan_restart.notified().await;
+        if let Some(s) = server {
+            s.abort();
+        }
+        d.core().lan_bound = None;
+    }
+}

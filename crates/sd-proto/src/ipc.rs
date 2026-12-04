@@ -30,9 +30,16 @@ pub enum IpcRequest {
     SetBrightness {
         percent: u8,
     },
-    /// Store image bytes (PNG/JPEG/GIF, sniffed) in the asset store.
+    /// Store image bytes (PNG/JPEG/GIF, sniffed) in the asset store. A GIF over
+    /// the key-animation limits gets [`IpcResponse::GifOverLimit`] instead.
     PutAsset {
         data_b64: String,
+    },
+    /// Trim a GIF to frames `start..end` (shrunk to fit), then store it.
+    PutAssetTrimmed {
+        data_b64: String,
+        start: usize,
+        end: usize,
     },
     GetAsset {
         id: AssetId,
@@ -82,6 +89,11 @@ pub enum IpcResponse {
     Asset {
         id: AssetId,
     },
+    /// The GIF was not stored: it exceeds the limits. Offer to trim it to the
+    /// suggested loop (then send `PutAssetTrimmed`).
+    GifOverLimit {
+        limit: GifLimit,
+    },
     AssetData {
         data_b64: String,
     },
@@ -102,6 +114,18 @@ pub enum IpcResponse {
     Settings {
         settings: DaemonSettings,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GifLimit {
+    pub frames: usize,
+    pub bytes: usize,
+    pub max_frames: usize,
+    pub max_bytes: usize,
+    pub suggested_start: usize,
+    pub suggested_end: usize,
+    /// 0..=1; how invisible the suggested loop's wrap is.
+    pub similarity: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

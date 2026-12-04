@@ -1,0 +1,154 @@
+//! Drive the real `streamdeck-cli` binary against an in-process mock daemon.
+
+use std::process::Command;
+
+use sd_config::Paths;
+use sd_daemon::{start, IpcMode, Options};
+use sd_proto::{Content, Profile, ProfileName, Tile, TileId};
+
+fn cli(home: &std::path::Path, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_streamdeck-cli"))
+        .args(args)
+        .env("RUSTDECK_HOME", home)
+        .env_remove("STREAMDECK_TOKEN")
+        .env_remove("STREAMDECK_URL")
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn token_push_status_profile_asset() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let paths = Paths::under(&home);
+    let mut s = sd_proto::ipc::DaemonSettings::default();
+    s.lan.listen = "127.0.0.1:0".into();
+    sd_config::settings::save(&paths.settings_file(), &s).unwrap();
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(Tile {
+        key: 4,
+        content: Content::Live {
+            id: TileId::new("nas.disk").unwrap(),
+        },
+        label: None,
+        action: None,
+    });
+    sd_config::ProfileStore::new(paths.profiles_dir())
+        .save(&p)
+        .unwrap();
+    let running = start(Options {
+        paths,
+        mock: Some(Default::default()),
+        mock_dump: None,
+        ipc: IpcMode::platform_default(),
+    })
+    .await
+    .unwrap();
+    let d = running.daemon.clone();
+    let url = loop {
+        if let Some(a) = d.core().lan_bound {
+            break format!("http://{a}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+
+    let h = home.clone();
+    let u = url.clone();
+    tokio::task::spawn_blocking(move || {
+        let (ok, out, _) = cli(&h, &["status"]);
+        assert!(ok && out.contains("device: Mk2"), "{out}");
+
+        let (ok, token, err) = cli(
+            &h,
+            &["token", "create", "--label", "nas", "--scope", "nas.*"],
+        );
+        assert!(ok, "{err}");
+        let token = token.trim().to_string();
+        assert!(token.starts_with("sd1_") && err.contains("only time"));
+
+        let (ok, out, _) = cli(&h, &["token", "list"]);
+        assert!(
+            ok && out.contains("nas.*") && !out.contains(&token[4..]),
+            "list never shows secrets: {out}"
+        );
+
+        let push = |id: &str, tok: &str| {
+            cli(
+                &h,
+                &[
+                    "push-tile",
+                    id,
+                    "--url",
+                    &u,
+                    "--token",
+                    tok,
+                    "--title",
+                    "NAS",
+                    "--line",
+                    "#00ff00:1.2 TB free",
+                    "--progress",
+                    "0.6",
+                ],
+            )
+        };
+        let (ok, out, err) = push("nas.disk", &token);
+        assert!(ok && out.contains("pushed"), "{err}");
+        let (ok, _, err) = push("backup.x", &token);
+        assert!(!ok && err.contains("403"), "{err}");
+        let (ok, _, err) = push("nas.disk", "sd1_bad");
+        assert!(!ok && err.contains("401"), "{err}");
+        let (ok, _, err) = cli(
+            &h,
+            &[
+                "push-tile",
+                "nas.disk",
+                "--url",
+                &u,
+                "--token",
+                &token,
+                "--progress",
+                "2",
+            ],
+        );
+        assert!(!ok && err.contains("progress"), "{err}");
+
+        let (ok, out, _) = cli(&h, &["remote-status", "--url", &u]);
+        assert!(ok && out.contains("connected"), "{out}");
+
+        let (ok, out, _) = cli(&h, &["profile", "list"]);
+        assert!(ok && out.contains("* default"), "{out}");
+        let (ok, out, _) = cli(&h, &["profile", "show"]);
+        assert!(ok && out.contains("nas.disk"), "{out}");
+
+        let img = h.join("a.png");
+        image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9]))
+            .save(&img)
+            .unwrap();
+        let (ok, out, err) = cli(&h, &["asset", "add", img.to_str().unwrap()]);
+        assert!(ok && out.trim().ends_with(".png"), "{err}");
+
+        let (ok, _, _) = cli(&h, &["token", "revoke", "nas"]);
+        assert!(ok);
+        let (ok, _, err) = push("nas.disk", &token);
+        assert!(!ok && err.contains("401"), "{err}");
+    })
+    .await
+    .unwrap();
+    assert!(d
+        .core()
+        .live
+        .contains_key(&TileId::new("nas.disk").unwrap()));
+    running.shutdown();
+}
+
+#[test]
+fn daemon_commands_fail_cleanly_without_a_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ok, _, err) = cli(dir.path(), &["token", "list"]);
+    assert!(!ok && err.contains("not running"), "{err}");
+}

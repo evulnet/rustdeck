@@ -36,6 +36,40 @@ impl MockTransport {
         self.state().disconnected = true;
     }
 
+    /// Queue a key-state report with exactly `pressed` keys down (MK.2 layout).
+    pub fn push_keys(&self, pressed: &[u8]) {
+        let mut r = vec![0u8; 512];
+        r[..4].copy_from_slice(&[0x01, 0x00, 15, 0]);
+        for &k in pressed {
+            if let Some(b) = r.get_mut(4 + usize::from(k)) {
+                *b = 1;
+            }
+        }
+        self.push_input(r);
+    }
+
+    /// Image reports per key since the last [`MockTransport::clear`].
+    pub fn image_writes_per_key(&self) -> std::collections::BTreeMap<u8, usize> {
+        let mut m = std::collections::BTreeMap::new();
+        for r in self
+            .state()
+            .outputs
+            .iter()
+            .filter(|r| r.first() == Some(&0x02))
+        {
+            if r[3] == 1 {
+                *m.entry(r[2]).or_insert(0) += 1;
+            }
+        }
+        m
+    }
+
+    pub fn clear(&self) {
+        let mut st = self.state();
+        st.outputs.clear();
+        st.features.clear();
+    }
+
     /// Output reports written so far.
     pub fn outputs(&self) -> Vec<Vec<u8>> {
         self.state().outputs.clone()

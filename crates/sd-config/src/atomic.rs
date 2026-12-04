@@ -1,7 +1,7 @@
 //! Crash-safe file replacement: write a temp file in the same directory, fsync,
 //! rename over the target. Readers see the old or the new file, never half.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,7 +42,7 @@ fn write_atomic_mode(path: &Path, bytes: &[u8], private: bool) -> std::io::Resul
         drop(f);
         fs::rename(&tmp, path)?;
         #[cfg(unix)]
-        File::open(dir)?.sync_all()?;
+        fs::File::open(dir)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

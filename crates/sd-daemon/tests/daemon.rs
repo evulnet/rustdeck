@@ -1,0 +1,623 @@
+//! End-to-end daemon tests over MockTransport: real IPC (Unix socket or TCP
+//! + key), real LAN HTTP on an ephemeral loopback port, real rendering.
+
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use sd_config::ipc::IpcClient;
+use sd_config::Paths;
+use sd_daemon::{start, IpcMode, Options, Running};
+use sd_hw::mock::MockTransport;
+use sd_proto::ipc::{DaemonSettings, IpcRequest as Q, IpcResponse as R};
+use sd_proto::{Action, Color, Content, Label, Profile, ProfileName, Tile, TileId};
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    paths: Paths,
+    mock: MockTransport,
+    running: Option<Running>,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if let Some(r) = self.running.take() {
+            r.shutdown();
+        }
+    }
+}
+
+async fn harness_with(mode: IpcMode, settings: Option<DaemonSettings>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let mut s = settings.unwrap_or_default();
+    s.lan.listen = "127.0.0.1:0".into();
+    sd_config::settings::save(&paths.settings_file(), &s).unwrap();
+    let mock = MockTransport::default();
+    let running = start(Options {
+        paths: paths.clone(),
+        mock: Some(mock.clone()),
+        mock_dump: None,
+        ipc: mode,
+    })
+    .await
+    .unwrap();
+    let h = Harness {
+        _dir: dir,
+        paths,
+        mock,
+        running: Some(running),
+    };
+    // Initial paint of all 15 keys after connect.
+    h.wait_for(
+        || h.mock.image_writes_per_key().len() == 15,
+        "initial paint",
+    )
+    .await;
+    h
+}
+
+async fn harness() -> Harness {
+    harness_with(IpcMode::platform_default(), None).await
+}
+
+impl Harness {
+    async fn ipc(&self, q: Q) -> R {
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || {
+            IpcClient::connect(&paths).unwrap().request(&q).unwrap()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn ok(&self, q: Q) {
+        let r = self.ipc(q).await;
+        assert_eq!(r, R::Ok);
+    }
+
+    async fn wait_for(&self, mut f: impl FnMut() -> bool, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn lan(&self) -> String {
+        let addr = self
+            .running
+            .as_ref()
+            .unwrap()
+            .daemon
+            .core()
+            .lan_bound
+            .expect("lan bound");
+        format!("http://{addr}/api/v1")
+    }
+
+    async fn token(&self, label: &str, scopes: &[&str]) -> String {
+        match self
+            .ipc(Q::CreateToken {
+                label: label.into(),
+                scopes: scopes.iter().map(|s| s.to_string()).collect(),
+            })
+            .await
+        {
+            R::TokenCreated { token, .. } => token,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn labelled(key: u8, text: &str) -> Tile {
+    Tile {
+        label: Some(Label::new(text)),
+        ..Tile::visual(key)
+    }
+}
+
+fn live(key: u8, id: &str) -> Tile {
+    Tile {
+        key,
+        content: Content::Live {
+            id: TileId::new(id).unwrap(),
+        },
+        label: None,
+        action: None,
+    }
+}
+
+#[tokio::test]
+async fn status_and_profile_round_trip() {
+    let h = harness().await;
+    let R::Status { status } = h.ipc(Q::Status).await else {
+        panic!()
+    };
+    assert_eq!((status.rows, status.cols), (3, 5));
+    assert_eq!(status.device.unwrap().key_count, 15);
+    assert!(status.lan_listen.unwrap().starts_with("127.0.0.1:"));
+
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(labelled(3, "Hi"));
+    h.ok(Q::PutProfile { profile: p.clone() }).await;
+    let R::Profile { profile } = h.ipc(Q::GetProfile { name: None }).await else {
+        panic!()
+    };
+    assert_eq!(profile, p);
+    // Persisted by the daemon (single writer).
+    let disk = sd_config::ProfileStore::new(h.paths.profiles_dir())
+        .load(&p.name)
+        .unwrap();
+    assert_eq!(disk, p);
+}
+
+#[tokio::test]
+async fn only_changed_keys_are_repainted() {
+    let h = harness().await;
+    h.mock.clear();
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(labelled(4, "One"));
+    h.ok(Q::PutProfile { profile: p.clone() }).await;
+    h.wait_for(|| !h.mock.image_writes_per_key().is_empty(), "repaint")
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        h.mock
+            .image_writes_per_key()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
+
+    // Re-sending the same profile repaints nothing.
+    h.mock.clear();
+    h.ok(Q::PutProfile { profile: p }).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(h.mock.image_writes_per_key().is_empty());
+}
+
+#[tokio::test]
+async fn brightness_is_sent_and_persisted() {
+    let h = harness().await;
+    h.mock.clear();
+    h.ok(Q::SetBrightness { percent: 33 }).await;
+    h.wait_for(
+        || h.mock.features().iter().any(|f| f[..3] == [0x03, 0x08, 33]),
+        "brightness report",
+    )
+    .await;
+    let R::Profile { profile } = h.ipc(Q::GetProfile { name: None }).await else {
+        panic!()
+    };
+    assert_eq!(profile.brightness, 33);
+    assert!(matches!(
+        h.ipc(Q::SetBrightness { percent: 101 }).await,
+        R::Error { .. }
+    ));
+}
+
+#[tokio::test]
+async fn profiles_switch_and_protect_active() {
+    let h = harness().await;
+    let mut work = Profile::new(ProfileName::new("work").unwrap());
+    work.brightness = 20;
+    h.ok(Q::PutProfile { profile: work }).await;
+    h.ok(Q::SwitchProfile {
+        name: ProfileName::new("work").unwrap(),
+    })
+    .await;
+    let R::Profiles { names, active } = h.ipc(Q::ListProfiles).await else {
+        panic!()
+    };
+    assert_eq!(active.as_str(), "work");
+    assert_eq!(names.len(), 2);
+    assert!(matches!(
+        h.ipc(Q::DeleteProfile {
+            name: ProfileName::new("work").unwrap()
+        })
+        .await,
+        R::Error { .. }
+    ));
+    h.ok(Q::DeleteProfile {
+        name: ProfileName::default(),
+    })
+    .await;
+    let s = sd_config::settings::load(&h.paths.settings_file()).unwrap();
+    assert_eq!(s.active_profile.as_str(), "work");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn physical_press_runs_command_action() {
+    let h = harness().await;
+    let marker = h._dir.path().join("pressed");
+    let mut p = Profile::new(ProfileName::default());
+    let mut t = labelled(2, "Go");
+    t.action = Some(Action::Command {
+        argv: vec!["touch".into(), marker.to_string_lossy().into_owned()],
+        shell: false,
+        cwd: None,
+        env: Default::default(),
+        timeout_secs: 5,
+    });
+    p.set_tile(t);
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.mock.push_keys(&[2]);
+    h.mock.push_keys(&[]);
+    h.wait_for(|| marker.exists(), "action side effect").await;
+
+    // TestAction (the GUI button) reports the outcome.
+    let R::ActionResult { outcome } = h.ipc(Q::TestAction { key: 2 }).await else {
+        panic!()
+    };
+    assert!(outcome.ok, "{outcome:?}");
+    assert!(matches!(
+        h.ipc(Q::TestAction { key: 9 }).await,
+        R::Error { .. }
+    ));
+}
+
+#[tokio::test]
+async fn invalid_profile_is_rejected_and_not_written() {
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::new("bad").unwrap());
+    p.set_tile(Tile::visual(15));
+    assert!(matches!(
+        h.ipc(Q::PutProfile { profile: p }).await,
+        R::Error { .. }
+    ));
+    assert!(!h.paths.profiles_dir().join("bad.toml").exists());
+}
+
+#[tokio::test]
+async fn lan_push_requires_token_and_scope() {
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(live(4, "nas.disk"));
+    p.set_tile(live(5, "backup.status"));
+    h.ok(Q::PutProfile { profile: p }).await;
+    let tok = h.token("nas", &["nas.*"]).await;
+    let c = reqwest::Client::new();
+    let url = format!("{}/tiles/nas.disk/state", h.lan());
+    let body = r##"{"title":"NAS","progress":0.5,"bg":"#002200"}"##;
+
+    // No/invalid token: 401. Out of scope: 403.
+    let r = c.post(&url).body(body).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let r = c
+        .post(&url)
+        .bearer_auth("sd1_nope")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = c
+        .post(format!("{}/tiles/backup.status/state", h.lan()))
+        .bearer_auth(&tok)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+
+    // Good push: stored and rendered on key 4 only.
+    h.mock.clear();
+    let r = c
+        .post(&url)
+        .bearer_auth(&tok)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    h.wait_for(
+        || h.mock.image_writes_per_key().contains_key(&4),
+        "live repaint",
+    )
+    .await;
+    assert!(h
+        .running
+        .as_ref()
+        .unwrap()
+        .daemon
+        .core()
+        .live
+        .contains_key(&TileId::new("nas.disk").unwrap()));
+
+    // The X-StreamDeck-Token header works too; bad state is 422.
+    let r = c
+        .post(&url)
+        .header("x-streamdeck-token", &tok)
+        .body(r#"{"progress":7}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+    let r = c
+        .post(&url)
+        .header("x-streamdeck-token", &tok)
+        .body(r#"{"action":"x"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422, "unknown fields are refused");
+
+    // Listing shows only in-scope tiles; status needs no token.
+    let r: serde_json::Value = c
+        .get(format!("{}/tiles", h.lan()))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r, serde_json::json!([{"id": "nas.disk", "key": 4}]));
+    let r = c.get(format!("{}/status", h.lan())).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+
+    // Revoked tokens stop working.
+    h.ok(Q::RevokeToken {
+        label: "nas".into(),
+    })
+    .await;
+    let r = c
+        .post(&url)
+        .bearer_auth(&tok)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn lan_rate_limit_and_body_cap() {
+    let h = harness().await;
+    let tok = h.token("all", &["*"]).await;
+    let c = reqwest::Client::new();
+    let url = format!("{}/tiles/spam/state", h.lan());
+    let mut codes = Vec::new();
+    for _ in 0..12 {
+        codes.push(
+            c.post(&url)
+                .bearer_auth(&tok)
+                .body(r#"{"title":"x"}"#)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+        );
+    }
+    assert!(codes[..8].iter().all(|&s| s == 204), "{codes:?}");
+    assert!(codes.contains(&429), "{codes:?}");
+
+    let big = format!(r#"{{"image":"{}"}}"#, "A".repeat(3 * 1024 * 1024));
+    let r = c
+        .post(format!("{}/tiles/big/state", h.lan()))
+        .bearer_auth(&tok)
+        .body(big)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 413);
+}
+
+/// The security invariant: nothing on the LAN listener can trigger an action
+/// or touch config, with or without a valid token.
+#[tokio::test]
+async fn lan_has_no_action_or_config_routes() {
+    let h = harness().await;
+    let tok = h.token("all", &["*"]).await;
+    let c = reqwest::Client::new();
+    let attempts = [
+        ("POST", "/tiles/x/press"),
+        ("POST", "/tiles/x/action"),
+        ("POST", "/keys/0/press"),
+        ("POST", "/actions/run"),
+        ("POST", "/ipc"),
+        ("PUT", "/profiles/default"),
+        ("POST", "/profiles"),
+        ("POST", "/tokens"),
+        ("POST", "/brightness"),
+        ("PUT", "/settings"),
+        ("PUT", "/tiles/x/state"),
+        ("DELETE", "/tiles/x/state"),
+        ("POST", "/status"),
+    ];
+    for (m, path) in attempts {
+        let req = c
+            .request(m.parse().unwrap(), format!("{}{path}", h.lan()))
+            .bearer_auth(&tok)
+            .body(r#"{"op":"test_action","key":0}"#);
+        let code = req.send().await.unwrap().status().as_u16();
+        assert!(code == 404 || code == 405, "{m} {path} -> {code}");
+    }
+}
+
+#[tokio::test]
+async fn lan_rebinds_on_settings_change_and_can_be_disabled() {
+    let h = harness().await;
+    let R::Settings { settings: mut s } = h.ipc(Q::GetSettings).await else {
+        panic!()
+    };
+    s.lan.enabled = false;
+    h.ok(Q::PutSettings {
+        settings: s.clone(),
+    })
+    .await;
+    h.wait_for(
+        || {
+            h.running
+                .as_ref()
+                .unwrap()
+                .daemon
+                .core()
+                .lan_bound
+                .is_none()
+        },
+        "lan off",
+    )
+    .await;
+    s.lan.enabled = true;
+    h.ok(Q::PutSettings {
+        settings: s.clone(),
+    })
+    .await;
+    h.wait_for(
+        || {
+            h.running
+                .as_ref()
+                .unwrap()
+                .daemon
+                .core()
+                .lan_bound
+                .is_some()
+        },
+        "lan on",
+    )
+    .await;
+    s.lan.listen = "not an address".into();
+    assert!(matches!(
+        h.ipc(Q::PutSettings { settings: s }).await,
+        R::Error { .. }
+    ));
+}
+
+#[tokio::test]
+async fn simulate_push_and_previews() {
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(live(0, "sim"));
+    h.ok(Q::PutProfile { profile: p }).await;
+    let state = sd_proto::TileState {
+        bg: Some(Color([200, 0, 0])),
+        ..Default::default()
+    };
+    h.ok(Q::SimulatePush {
+        id: TileId::new("sim").unwrap(),
+        state,
+    })
+    .await;
+    let mut red = false;
+    for _ in 0..100 {
+        let R::Previews { keys } = h.ipc(Q::Previews).await else {
+            panic!()
+        };
+        assert_eq!(keys.len(), 15);
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(keys[0].as_ref().unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&png).unwrap().into_rgb8();
+        if img.get_pixel(36, 36).0 == [200, 0, 0] {
+            red = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(red, "preview shows the simulated state");
+}
+
+#[tokio::test]
+async fn assets_and_gif_limits() {
+    let h = harness().await;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    // A still PNG is stored.
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(10, 10, image::Rgb([1, 2, 3]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let R::Asset { id } = h
+        .ipc(Q::PutAsset {
+            data_b64: b64(&png),
+        })
+        .await
+    else {
+        panic!()
+    };
+    let R::AssetData { data_b64 } = h.ipc(Q::GetAsset { id }).await else {
+        panic!()
+    };
+    assert_eq!(data_b64, b64(&png));
+    // Garbage is refused.
+    assert!(matches!(
+        h.ipc(Q::PutAsset {
+            data_b64: b64(b"\x89PNG\r\n\x1a\nnope")
+        })
+        .await,
+        R::Error { .. }
+    ));
+
+    // A 320-frame GIF is over the limit: the daemon suggests a loop instead.
+    let frames = (0..320).map(|k| {
+        let v = ((k % 32) * 8) as u8;
+        (
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([v, 0, 0, 255])),
+            Duration::from_millis(40),
+        )
+    });
+    let gif = sd_render::gif::encode_gif(frames).unwrap();
+    let R::GifOverLimit { limit } = h
+        .ipc(Q::PutAsset {
+            data_b64: b64(&gif),
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!((limit.frames, limit.max_frames), (320, 300));
+    assert!(limit.suggested_end - limit.suggested_start <= 300);
+    let R::Asset { id } = h
+        .ipc(Q::PutAssetTrimmed {
+            data_b64: b64(&gif),
+            start: limit.suggested_start,
+            end: limit.suggested_end,
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert!(id.is_gif());
+
+    // An animated tile keeps repainting its key (the device thread plays it).
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(Tile {
+        key: 7,
+        content: Content::Visual {
+            image: Some(id),
+            fit: sd_proto::Fit::Cover,
+            bg: Color::BLACK,
+            crop: None,
+        },
+        label: None,
+        action: None,
+    });
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.wait_for(
+        || h.mock.image_writes_per_key().get(&7).copied().unwrap_or(0) >= 5,
+        "animation frames",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn tcp_ipc_requires_the_key() {
+    let h = harness_with(IpcMode::Tcp, None).await;
+    // Works with the key from the endpoint file.
+    assert!(matches!(h.ipc(Q::Status).await, R::Status { .. }));
+    // A client without the key gets nothing.
+    let ep = sd_config::ipc::read_tcp_endpoint(&sd_config::ipc::endpoint_file(&h.paths)).unwrap();
+    let bad = sd_config::ipc::Endpoint::Tcp {
+        addr: ([127, 0, 0, 1], ep.port).into(),
+        key: "0".repeat(64),
+    };
+    let r = tokio::task::spawn_blocking(move || {
+        IpcClient::connect_to(&bad).unwrap().request(&Q::Status)
+    })
+    .await
+    .unwrap();
+    assert!(r.is_err(), "{r:?}");
+}

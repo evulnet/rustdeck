@@ -35,3 +35,22 @@ pub trait Transport: Send {
         timeout: Duration,
     ) -> Result<Option<usize>, TransportError>;
 }
+
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn write_output(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        (**self).write_output(report)
+    }
+    fn write_feature(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        (**self).write_feature(report)
+    }
+    fn read_feature(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
+        (**self).read_feature(buf)
+    }
+    fn read_input(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<usize>, TransportError> {
+        (**self).read_input(buf, timeout)
+    }
+}

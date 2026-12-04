@@ -1,0 +1,124 @@
+//! Turns profile + live state into per-key device frames via `sd-render`, with
+//! a content-hash cache so unchanged keys are neither re-rendered nor re-sent.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use base64::Engine;
+use sd_config::AssetStore;
+use sd_hw::Kind;
+use sd_proto::{Content, Profile, Tile, TileId, TileState};
+use sd_render::decode::{decode_with, Decoded};
+use sd_render::gif::MAX_FRAMES;
+use sd_render::{encode_for_device, encode_png, render_live, render_visual, RenderedTile};
+
+use crate::device::KeyFrames;
+
+pub struct RenderedKey {
+    pub hash: u64,
+    pub frames: KeyFrames,
+    pub preview_png_b64: String,
+}
+
+#[derive(Default)]
+pub struct RenderCache {
+    by_hash: HashMap<u64, Arc<RenderedKey>>,
+}
+
+fn key_hash(kind: Kind, tile: Option<&Tile>, state: Option<&TileState>) -> u64 {
+    let mut h = DefaultHasher::new();
+    format!("{kind:?}").hash(&mut h);
+    serde_json::to_string(&tile)
+        .unwrap_or_default()
+        .hash(&mut h);
+    serde_json::to_string(&state)
+        .unwrap_or_default()
+        .hash(&mut h);
+    h.finish()
+}
+
+fn decode_capped(bytes: &[u8]) -> Option<Decoded> {
+    decode_with(bytes, MAX_FRAMES, |f| f).ok()
+}
+
+impl RenderCache {
+    /// Render every key of `kind`. Cheap for keys whose inputs are unchanged.
+    pub fn render_all(
+        &mut self,
+        kind: Kind,
+        profile: &Profile,
+        live: &HashMap<TileId, TileState>,
+        assets: &AssetStore,
+    ) -> Vec<Arc<RenderedKey>> {
+        let mut next = HashMap::new();
+        let out = (0..kind.key_count())
+            .map(|key| {
+                let tile = profile.tile(key);
+                let state = match tile.map(|t| &t.content) {
+                    Some(Content::Live { id }) => live.get(id),
+                    _ => None,
+                };
+                let hash = key_hash(kind, tile, state);
+                let r = match self.by_hash.get(&hash) {
+                    Some(r) => r.clone(),
+                    None => Arc::new(render_key(kind, tile, state, assets, hash)),
+                };
+                next.insert(hash, r.clone());
+                r
+            })
+            .collect();
+        self.by_hash = next;
+        out
+    }
+}
+
+fn render_key(
+    kind: Kind,
+    tile: Option<&Tile>,
+    state: Option<&TileState>,
+    assets: &AssetStore,
+    hash: u64,
+) -> RenderedKey {
+    let px = kind.key_px();
+    let rendered: RenderedTile = match tile {
+        None => render_visual(px, &Content::default_visual(), None, None),
+        Some(t) => match &t.content {
+            Content::Visual { image, .. } => {
+                let decoded = image.as_ref().and_then(|id| match assets.get(id) {
+                    Ok(b) => decode_capped(&b).or_else(|| {
+                        eprintln!("key {}: could not decode asset {id}", t.key);
+                        None
+                    }),
+                    Err(e) => {
+                        eprintln!("key {}: {e}", t.key);
+                        None
+                    }
+                });
+                render_visual(px, &t.content, t.label.as_ref(), decoded.as_ref())
+            }
+            Content::Live { .. } => {
+                let empty = TileState::default();
+                let s = state.unwrap_or(&empty);
+                let decoded = s
+                    .image
+                    .as_ref()
+                    .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                    .and_then(|b| decode_capped(&b));
+                render_live(px, s, decoded.as_ref(), t.label.as_ref())
+            }
+        },
+    };
+    let preview = base64::engine::general_purpose::STANDARD.encode(encode_png(rendered.first()));
+    let frames = rendered
+        .frames
+        .iter()
+        .map(|(img, d)| (encode_for_device(kind, img), *d))
+        .collect();
+    RenderedKey {
+        hash,
+        frames: Arc::new(frames),
+        preview_png_b64: preview,
+    }
+}

@@ -42,12 +42,18 @@ docs/               per-model protocol quirks captured during the M0 spike
 
 ## How to run
 
-Only the M0 hardware spike runs so far (needs a deck; it paints a test pattern,
-sweeps brightness, logs key presses, and resets the deck on exit):
-
 ```bash
-cargo run -p sd-hw --release --example m0_spike -- 120   # listen seconds, max 900
+cargo run -p sd-daemon -- --mock --mock-dump /tmp/keys    # daemon, simulated deck, PNG per key
+cargo run -p sd-daemon                                    # daemon on the real deck
+cargo run -p sd-cli -- status                             # streamdeck-cli over local IPC
+cargo run -p sd-cli -- token create --label nas --scope 'nas.*'
+cargo run -p sd-cli -- push-tile nas.disk --token sd1_… --title NAS --progress 0.6
+cargo run -p sd-gui                                       # streamdeck-ui (needs the daemon)
 ```
+
+`--home DIR` (daemon) / `RUSTDECK_HOME=DIR` (everything) keeps all state in one
+directory, so a test instance never touches your real config. The M0 spike is
+still there: `cargo run -p sd-hw --release --example m0_spike -- 120`.
 
 ## How to run the tests
 
@@ -57,8 +63,10 @@ STREAMDECK_HW_TEST=1 cargo test -p sd-hw --test hw -- --nocapture   # needs a de
 scripts/gate.sh                 # fmt + clippy -D warnings + tests + secret scan
 ```
 
-Current state: `sd-hw` has 18 hermetic tests (codec goldens, Deck over
-MockTransport) and 1 hardware test (prints SKIP without the env var).
+Current state: every crate has hermetic tests. Daemon and CLI tests run the
+real daemon on a MockTransport with real IPC and real loopback HTTP. Golden
+images are in `crates/sd-render/tests/golden` (regenerate with `UPDATE_GOLDENS=1`
+and look at them before committing).
 
 ## Design decisions (and why — don't undo casually)
 
@@ -86,7 +94,6 @@ MockTransport) and 1 hardware test (prints SKIP without the env var).
 
 ## Unverified / not yet done
 
-- Only `sd-hw` has code; every other crate is still a placeholder.
 - `sd-hw` is proven on Windows 11 only (M0 done 2026-12-04: the hw tier passes, and
   Nick visually verified images, orientation, numbering, brightness and key presses).
   Linux (hidraw + udev rules) and macOS are written for but never run.
