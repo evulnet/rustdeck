@@ -1,4 +1,4 @@
-# streamdeck
+# rustdeck
 
 Pure-Rust daemon + GUI for driving an Elgato Stream Deck on Windows/Linux/macOS.
 

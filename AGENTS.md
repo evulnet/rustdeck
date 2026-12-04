@@ -1,9 +1,9 @@
-# AGENTS.md — working on streamdeck
+# AGENTS.md — working on rustdeck
 
 ## Project mode: REAL
 
-GitHub-hosted, **private**, default branch `main` (org: `nkavassalis` — pending
-Nick's confirmation before repo creation). `gh auth status` must show
+GitHub-hosted, **private until Nick confirms visibility**, org `evulnet`, repo
+`rustdeck`, default branch `main`. `gh auth status` must show
 `nkavassalis` before any push. `scripts/gate.sh` (fmt + clippy -D warnings +
 full workspace tests + secret scan) must be green before any push or handoff.
 Browser tier: N/A — no web UI (the iced GUI is tested manually + via daemon

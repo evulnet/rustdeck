@@ -1,4 +1,4 @@
-# StreamDeck — Rust daemon + GUI for Elgato Stream Deck
+# rustdeck — Rust daemon + GUI for Elgato Stream Deck
 
 **Status: PLAN (REAL mode — private GitHub repo, branch + PR).** No functionality
 yet; crates are workspace placeholders. This document is the build plan; keep it
@@ -128,10 +128,10 @@ docs/                   # protocol notes, per-model quirks learned in M0
 
 ### Storage (house-style: boring, inspectable)
 
-- `~/.config/streamdeck/profiles/*.toml` — human-editable profiles (one file each).
-- `~/.config/streamdeck/tokens.json` — token **hashes** only (SHA-256 of the
+- `~/.config/rustdeck/profiles/*.toml` — human-editable profiles (one file each).
+- `~/.config/rustdeck/tokens.json` — token **hashes** only (SHA-256 of the
   32-byte random token), with label + scopes; plaintext token shown once at creation.
-- `~/.local/share/streamdeck/assets/<sha256>.<ext>` — content-addressed image assets.
+- `~/.local/share/rustdeck/assets/<sha256>.<ext>` — content-addressed image assets.
 - No SQLite needed in v1; if we ever need history (e.g. live-tile event log), add
   SQLite(WAL) then, in `state/`.
 
@@ -254,9 +254,12 @@ what you see is what the daemon has.
 3. **Which deck(s) do you own** (Original/MK.2/Mini/XL/+/Pedal)? M0 needs one on
    this Linux box; MK.2 assumed for golden tests until proven.
 4. **Port 60520** for the LAN API — OK?
-5. **LAN TLS**: is plain HTTP + token acceptable on the house LAN for v1
-   (recommended), TLS post-MVP?
-6. **Mode**: REAL, private (Nick, 2025-12). Org still to confirm: `nkavassalis`
-   (default) vs `evulnet`.
+5. **LAN TLS**: **resolved — plain HTTP + bearer token on the house LAN for v1**
+   (Nick, 2025-12); rustls/self-signed post-MVP. Token scopes + rate limits are
+   the mitigation; the invariant in §1 keeps blast radius to tile spam.
+6. **Mode**: REAL, org `evulnet`, repo `rustdeck` (Nick, 2025-12). Visibility:
+   public vs private — Nick asked for a recommendation; assistant recommended
+   public (generic OSS tool, secret-scanned); **explicit confirm still pending**.
+   Default if unresolved: private.
 7. Command actions run as the daemon user with its env — acceptable for v1
    (no sandboxing), documented in GUI next to the command editor.
