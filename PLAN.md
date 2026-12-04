@@ -1,7 +1,8 @@
 # StreamDeck — Rust daemon + GUI for Elgato Stream Deck
 
-**Status: PLAN. No code yet.** This document is the build plan; keep it current as
-decisions change, and mirror durable decisions into AGENTS.md.
+**Status: PLAN (REAL mode — private GitHub repo, branch + PR).** No functionality
+yet; crates are workspace placeholders. This document is the build plan; keep it
+current as decisions change, and mirror durable decisions into AGENTS.md.
 
 Reference implementation studied: <https://github.com/nekename/opendeck> (GPLv3,
 Tauri/TypeScript frontend + Rust `src-tauri`). We use it **as a protocol reference
@@ -217,7 +218,9 @@ what you see is what the daemon has.
 
 - **M0 — Hardware spike (gated go/no-go).** `sd-hw` on real hardware: enumerate,
   key events, paint grid a test pattern, brightness. Decide `nusb` vs `hid`.
-  Capture golden bytes for protocol tests. *Needs Nick's deck connected to this box.*
+  Capture golden bytes for protocol tests. *The deck is not on the primary dev
+  box — M0 runs on the machine that has it (repo is fully portable; everything
+  before/after M0 is hermetic via MockDevice).*
 - **M1 — Core types + config.** `sd-proto`, `sd-config` with tests; example profile TOML.
 - **M2 — Rendering.** `sd-render` complete with golden tests; CLI `paint` subcommand
   (paints an image file on key N) as the first end-to-end proof.
@@ -249,7 +252,7 @@ what you see is what the daemon has.
 4. **Port 60520** for the LAN API — OK?
 5. **LAN TLS**: is plain HTTP + token acceptable on the house LAN for v1
    (recommended), TLS post-MVP?
-6. **Mode**: seeded SIMPLE (local-only, guard refuses pushes). When you want it on
-   GitHub, say so explicitly and we promote to REAL (org + private confirmed then).
+6. **Mode**: REAL, private (Nick, 2025-12). Org still to confirm: `nkavassalis`
+   (default) vs `evulnet`.
 7. Command actions run as the daemon user with its env — acceptable for v1
    (no sandboxing), documented in GUI next to the command editor.

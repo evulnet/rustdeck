@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sd-proto",
+    "crates/sd-config",
+    "crates/sd-render",
+    "crates/sd-hw",
+    "crates/sd-daemon",
+    "crates/sd-gui",
+    "crates/sd-cli",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "MIT"

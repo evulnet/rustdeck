@@ -2,7 +2,7 @@
 
 Pure-Rust daemon + GUI for driving an Elgato Stream Deck on Windows/Linux/macOS.
 
-**Status: planning.** Read [PLAN.md](PLAN.md) first — nothing here runs yet.
+**Status: planning (REAL, private).** Read [PLAN.md](PLAN.md) first — nothing here runs yet.
 
 - `streamdeckd` — owns the USB device, renders tiles, receives token-authenticated
   state pushes from other machines (NAS disk free, backup status, agent status).

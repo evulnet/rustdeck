@@ -1,11 +1,16 @@
 # AGENTS.md — working on streamdeck
 
-## Project mode: SIMPLE
+## Project mode: REAL
 
-Local-only repo, no remote, pre-push hook installed and must stay
-(`.meta-local-only` + `.githooks/pre-push` refuse network pushes). If Nick
-promotes this to REAL, update this section, confirm org + visibility with him,
-and run `scripts/gate.sh` before any push.
+GitHub-hosted, **private**, default branch `main` (org: `nkavassalis` — pending
+Nick's confirmation before repo creation). `gh auth status` must show
+`nkavassalis` before any push. `scripts/gate.sh` (fmt + clippy -D warnings +
+full workspace tests + secret scan) must be green before any push or handoff.
+Browser tier: N/A — no web UI (the iced GUI is tested manually + via daemon
+IPC tests; note the skip in the handoff, don't silently drop it).
+Hardware tier needs a physical deck: `STREAMDECK_HW_TEST=1 cargo test -p sd-hw`
+— a skip is not a pass; run it on the box that has the deck before calling
+`sd-hw` done.
 
 ## Purpose
 
@@ -70,15 +75,18 @@ Current state: zero tests (no code yet). The gate script is wired and works.
 
 ## Unverified / not yet done
 
-- Nothing is verified yet — no code exists.
+- No functionality yet — crates are placeholders (workspace builds, fmt/clippy/
+  tests green as of the plan commit).
 - `nusb` vs `hid` crate on all three OSes: unknown until the M0 spike with a
   physical deck (Nick must connect one to this box).
 - Windows driver binding (WinUSB) story: unknown.
 - Port 60520 collision check: not done.
 - Which Stream Deck model Nick owns: unknown; golden tests assume MK.2 until M0.
+- The deck is NOT on this dev box — Nick will run M0 (and the hw tier) on another
+  machine. Anything `sd-hw`-related is unproven until then.
 
 ## Do not touch
 
-- `.githooks/pre-push` and `.meta-local-only` (SIMPLE-mode push guard).
+- `.githooks/pre-push` (REAL-mode gate-enforcing push guard).
 - `scripts/secret-scan.sh` (wired into gate).
 - The network-can't-trigger-commands invariant (above).
