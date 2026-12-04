@@ -270,6 +270,13 @@ what you see is what the daemon has.
   `herdr agent list`. It is read-only towards herdr and state-only towards rustdeck.
 - **M5 — GUI. DONE (2026-12-04).** Grid editor, crop dialog, inspector, simulate-push, brightness
   slider (live, through IPC).
+- **Open checks before calling M2–M5 verified** (Nick, at the deck, next session):
+  1. M2 on the real deck: still image on key 0, a GIF on key 7, brightness 40 → 70,
+     then `streamdeck-cli reset` (key 0 still shows an old test image).
+  2. `streamdeckd` + `streamdeck-ui` end-to-end on Windows with the real deck
+     (needs Nick's OK on that machine).
+  3. GUI mouse interaction: crop drag/zoom and file drop.
+  4. Then remove the scratch checkout on the Windows box (when Nick says).
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on
   those machines), tray icon / autostart, per-model geometry for Mini/XL.
 
