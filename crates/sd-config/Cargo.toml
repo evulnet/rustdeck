@@ -6,3 +6,14 @@ license.workspace = true
 
 [lib]
 path = "src/lib.rs"
+
+[dependencies]
+sd-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

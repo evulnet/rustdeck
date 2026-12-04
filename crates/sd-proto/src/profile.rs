@@ -1,0 +1,572 @@
+//! Profiles: the per-key configuration. Stored as TOML, one file per profile.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{invalid, AssetId, Color, Invalid, ProfileName, TileId};
+
+/// Current profile schema. Bump with a migration in `sd-config`.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Highest key index any supported model has, plus one.
+pub const MAX_KEYS: u8 = 64;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    #[serde(default = "schema_v")]
+    pub schema: u32,
+    pub name: ProfileName,
+    /// Device backlight, 0..=100.
+    #[serde(default = "default_brightness")]
+    pub brightness: u8,
+    #[serde(default)]
+    pub tiles: Vec<Tile>,
+}
+
+fn schema_v() -> u32 {
+    SCHEMA_VERSION
+}
+
+fn default_brightness() -> u8 {
+    70
+}
+
+impl Profile {
+    pub fn new(name: ProfileName) -> Self {
+        Profile {
+            schema: SCHEMA_VERSION,
+            name,
+            brightness: default_brightness(),
+            tiles: Vec::new(),
+        }
+    }
+
+    pub fn tile(&self, key: u8) -> Option<&Tile> {
+        self.tiles.iter().find(|t| t.key == key)
+    }
+
+    /// Insert or replace the tile on `tile.key`; keeps tiles sorted by key.
+    pub fn set_tile(&mut self, tile: Tile) {
+        self.tiles.retain(|t| t.key != tile.key);
+        self.tiles.push(tile);
+        self.tiles.sort_by_key(|t| t.key);
+    }
+
+    pub fn clear_tile(&mut self, key: u8) {
+        self.tiles.retain(|t| t.key != key);
+    }
+
+    /// The key showing live tile `id`, if any.
+    pub fn key_for_live(&self, id: &TileId) -> Option<u8> {
+        self.tiles.iter().find_map(|t| match &t.content {
+            Content::Live { id: i } if i == id => Some(t.key),
+            _ => None,
+        })
+    }
+
+    pub fn live_ids(&self) -> impl Iterator<Item = (&TileId, u8)> {
+        self.tiles.iter().filter_map(|t| match &t.content {
+            Content::Live { id } => Some((id, t.key)),
+            _ => None,
+        })
+    }
+
+    /// Structural checks. `key_count` is the attached model's key count.
+    pub fn validate(&self, key_count: u8) -> Result<(), Invalid> {
+        if self.schema != SCHEMA_VERSION {
+            return invalid(format!(
+                "schema {} (expected {SCHEMA_VERSION})",
+                self.schema
+            ));
+        }
+        if self.brightness > 100 {
+            return invalid("brightness must be 0..=100");
+        }
+        let mut keys = HashSet::new();
+        let mut live = HashSet::new();
+        for t in &self.tiles {
+            if t.key >= key_count.min(MAX_KEYS) {
+                return invalid(format!(
+                    "key {} out of range (device has {key_count})",
+                    t.key
+                ));
+            }
+            if !keys.insert(t.key) {
+                return invalid(format!("key {} configured twice", t.key));
+            }
+            if let Content::Live { id } = &t.content {
+                if !live.insert(id.clone()) {
+                    return invalid(format!("live tile id {id} used on two keys"));
+                }
+            }
+            t.validate()
+                .map_err(|e| Invalid(format!("key {}: {e}", t.key)))?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tile {
+    pub key: u8,
+    #[serde(flatten)]
+    pub content: Content,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Label>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+}
+
+impl Tile {
+    pub fn visual(key: u8) -> Tile {
+        Tile {
+            key,
+            content: Content::default_visual(),
+            label: None,
+            action: None,
+        }
+    }
+
+    fn validate(&self) -> Result<(), Invalid> {
+        if let Content::Visual { crop: Some(c), .. } = &self.content {
+            c.validate()?;
+        }
+        if let Some(l) = &self.label {
+            l.validate()?;
+        }
+        if let Some(a) = &self.action {
+            a.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// What a key shows. Tagged by `kind` in TOML (`kind = "visual"` / `"live"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Content {
+    /// A still or animated (GIF) image from the asset store, fitted to the key.
+    Visual {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<AssetId>,
+        #[serde(default)]
+        fit: Fit,
+        #[serde(default = "black")]
+        bg: Color,
+        /// Region of the source image to use, before fitting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crop: Option<Crop>,
+    },
+    /// Rendered from state pushed over the network (or simulated from the GUI).
+    Live { id: TileId },
+}
+
+fn black() -> Color {
+    Color::BLACK
+}
+
+impl Content {
+    pub fn default_visual() -> Content {
+        Content::Visual {
+            image: None,
+            fit: Fit::Cover,
+            bg: Color::BLACK,
+            crop: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    /// Scale to fill, center-crop the overflow.
+    #[default]
+    Cover,
+    /// Scale to fit inside, letterbox on `bg`.
+    Contain,
+    /// Scale each axis independently.
+    Stretch,
+}
+
+impl Fit {
+    pub const ALL: [Fit; 3] = [Fit::Cover, Fit::Contain, Fit::Stretch];
+}
+
+impl std::fmt::Display for Fit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Fit::Cover => "cover",
+            Fit::Contain => "contain",
+            Fit::Stretch => "stretch",
+        })
+    }
+}
+
+/// Normalized source rectangle: all values in 0..=1, `x + w <= 1`, `y + h <= 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Crop {
+    pub const FULL: Crop = Crop {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+    const EPS: f32 = 1e-4;
+
+    pub fn validate(&self) -> Result<(), Invalid> {
+        let all = [self.x, self.y, self.w, self.h];
+        if all.iter().any(|v| !v.is_finite() || *v < 0.0 || *v > 1.0) {
+            return invalid("crop values must be within 0..=1");
+        }
+        if self.w < 0.01 || self.h < 0.01 {
+            return invalid("crop is too small");
+        }
+        if self.x + self.w > 1.0 + Self::EPS || self.y + self.h > 1.0 + Self::EPS {
+            return invalid("crop extends past the image");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub text: String,
+    /// Pixel size of the text, 6..=48.
+    #[serde(default = "label_size")]
+    pub size: f32,
+    #[serde(default = "white")]
+    pub color: Color,
+    #[serde(default)]
+    pub position: LabelPosition,
+}
+
+fn label_size() -> f32 {
+    14.0
+}
+
+fn white() -> Color {
+    Color::WHITE
+}
+
+impl Label {
+    pub fn new(text: impl Into<String>) -> Label {
+        Label {
+            text: text.into(),
+            size: label_size(),
+            color: Color::WHITE,
+            position: LabelPosition::Bottom,
+        }
+    }
+
+    fn validate(&self) -> Result<(), Invalid> {
+        if self.text.chars().count() > 64 {
+            return invalid("label longer than 64 characters");
+        }
+        if !(6.0..=48.0).contains(&self.size) {
+            return invalid("label size must be 6..=48");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelPosition {
+    Top,
+    Middle,
+    #[default]
+    Bottom,
+}
+
+impl LabelPosition {
+    pub const ALL: [LabelPosition; 3] = [
+        LabelPosition::Top,
+        LabelPosition::Middle,
+        LabelPosition::Bottom,
+    ];
+}
+
+impl std::fmt::Display for LabelPosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            LabelPosition::Top => "top",
+            LabelPosition::Middle => "middle",
+            LabelPosition::Bottom => "bottom",
+        })
+    }
+}
+
+/// What a *physical* key press does. Never reachable from the network.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Action {
+    /// Run a local program. `argv[0]` is the program; no shell unless `shell = true`
+    /// (then `argv` is joined with spaces and passed to `sh -c` / `cmd /C`).
+    Command {
+        argv: Vec<String>,
+        #[serde(default)]
+        shell: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        #[serde(default = "default_timeout")]
+        timeout_secs: u64,
+    },
+    /// Make an HTTP request. `body` and header values may use `{{tile.*}}`.
+    Http {
+        #[serde(default)]
+        method: HttpMethod,
+        url: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default = "default_timeout")]
+        timeout_secs: u64,
+    },
+}
+
+fn default_timeout() -> u64 {
+    10
+}
+
+impl Action {
+    pub fn timeout_secs(&self) -> u64 {
+        match self {
+            Action::Command { timeout_secs, .. } | Action::Http { timeout_secs, .. } => {
+                *timeout_secs
+            }
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Invalid> {
+        if !(1..=300).contains(&self.timeout_secs()) {
+            return invalid("timeout must be 1..=300 seconds");
+        }
+        match self {
+            Action::Command { argv, .. } => {
+                if argv.is_empty() || argv[0].trim().is_empty() {
+                    return invalid("command needs a program in argv[0]");
+                }
+            }
+            Action::Http { url, headers, .. } => {
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return invalid("http url must start with http:// or https://");
+                }
+                for k in headers.keys() {
+                    if k.is_empty()
+                        || !k
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                    {
+                        return invalid(format!("bad header name {k:?}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    #[default]
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl HttpMethod {
+    pub const ALL: [HttpMethod; 4] = [
+        HttpMethod::Get,
+        HttpMethod::Post,
+        HttpMethod::Put,
+        HttpMethod::Delete,
+    ];
+}
+
+impl std::fmt::Display for HttpMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            HttpMethod::Get => "GET",
+            HttpMethod::Post => "POST",
+            HttpMethod::Put => "PUT",
+            HttpMethod::Delete => "DELETE",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = r##"
+name = "default"
+brightness = 60
+
+[[tiles]]
+key = 0
+kind = "visual"
+image = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"
+fit = "contain"
+bg = "#102030"
+crop = { x = 0.1, y = 0.0, w = 0.5, h = 0.5 }
+label = { text = "Lights", position = "top" }
+action = { type = "http", method = "POST", url = "http://ha.lan/api", body = "{\"on\":true}" }
+
+[[tiles]]
+key = 4
+kind = "live"
+id = "nas.disk"
+action = { type = "command", argv = ["notify-send", "hi"] }
+"##;
+
+    #[test]
+    fn parses_example_toml_with_defaults() {
+        let p: Profile = toml::from_str(EXAMPLE).unwrap();
+        assert_eq!(p.schema, SCHEMA_VERSION);
+        assert_eq!(p.brightness, 60);
+        let t0 = p.tile(0).unwrap();
+        match &t0.content {
+            Content::Visual { fit, bg, crop, .. } => {
+                assert_eq!(*fit, Fit::Contain);
+                assert_eq!(*bg, Color([0x10, 0x20, 0x30]));
+                assert_eq!(crop.unwrap().w, 0.5);
+            }
+            other => panic!("{other:?}"),
+        }
+        let l = t0.label.as_ref().unwrap();
+        assert_eq!(
+            (l.size, l.color, l.position),
+            (14.0, Color::WHITE, LabelPosition::Top)
+        );
+        assert!(matches!(
+            t0.action,
+            Some(Action::Http {
+                method: HttpMethod::Post,
+                timeout_secs: 10,
+                ..
+            })
+        ));
+        assert_eq!(p.key_for_live(&TileId::new("nas.disk").unwrap()), Some(4));
+        p.validate(15).unwrap();
+    }
+
+    #[test]
+    fn toml_round_trip() {
+        let p: Profile = toml::from_str(EXAMPLE).unwrap();
+        let s = toml::to_string(&p).unwrap();
+        let q: Profile = toml::from_str(&s).unwrap();
+        assert_eq!(p, q);
+    }
+
+    #[test]
+    fn json_round_trip() {
+        let p: Profile = toml::from_str(EXAMPLE).unwrap();
+        let q: Profile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(p, q);
+    }
+
+    #[test]
+    fn validation_rejects_bad_profiles() {
+        let base: Profile = toml::from_str(EXAMPLE).unwrap();
+        let mut p = base.clone();
+        p.tiles.push(Tile::visual(0));
+        assert!(p.validate(15).unwrap_err().0.contains("twice"));
+
+        let mut p = base.clone();
+        p.tiles.push(Tile::visual(15));
+        assert!(p.validate(15).unwrap_err().0.contains("out of range"));
+
+        let mut p = base.clone();
+        p.tiles.push(Tile {
+            key: 5,
+            content: Content::Live {
+                id: TileId::new("nas.disk").unwrap(),
+            },
+            label: None,
+            action: None,
+        });
+        assert!(p.validate(15).unwrap_err().0.contains("two keys"));
+
+        let mut p = base.clone();
+        p.brightness = 101;
+        assert!(p.validate(15).is_err());
+
+        let mut t = Tile::visual(6);
+        t.action = Some(Action::Command {
+            argv: vec![],
+            shell: false,
+            cwd: None,
+            env: BTreeMap::new(),
+            timeout_secs: 5,
+        });
+        let mut p = base.clone();
+        p.set_tile(t);
+        assert!(p.validate(15).unwrap_err().0.contains("argv"));
+
+        let mut t = Tile::visual(6);
+        t.action = Some(Action::Http {
+            method: HttpMethod::Get,
+            url: "file:///etc/passwd".into(),
+            headers: BTreeMap::new(),
+            body: None,
+            timeout_secs: 5,
+        });
+        let mut p = base.clone();
+        p.set_tile(t);
+        assert!(p.validate(15).unwrap_err().0.contains("http"));
+
+        let mut t = Tile::visual(6);
+        t.content = Content::Visual {
+            image: None,
+            fit: Fit::Cover,
+            bg: Color::BLACK,
+            crop: Some(Crop {
+                x: 0.6,
+                y: 0.0,
+                w: 0.6,
+                h: 0.5,
+            }),
+        };
+        let mut p = base;
+        p.set_tile(t);
+        assert!(p.validate(15).unwrap_err().0.contains("crop"));
+    }
+
+    #[test]
+    fn unknown_action_type_is_rejected() {
+        let src = "name = \"x\"\n[[tiles]]\nkey = 0\nkind = \"visual\"\naction = { type = \"shell\", cmd = \"rm -rf /\" }\n";
+        assert!(toml::from_str::<Profile>(src).is_err());
+    }
+
+    #[test]
+    fn set_tile_replaces_and_sorts() {
+        let mut p = Profile::new(ProfileName::default());
+        p.set_tile(Tile::visual(3));
+        p.set_tile(Tile::visual(1));
+        p.set_tile(Tile {
+            label: Some(Label::new("x")),
+            ..Tile::visual(3)
+        });
+        assert_eq!(
+            p.tiles.iter().map(|t| t.key).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert!(p.tile(3).unwrap().label.is_some());
+        p.clear_tile(1);
+        assert_eq!(p.tiles.len(), 1);
+    }
+}

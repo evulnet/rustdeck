@@ -1,12 +1,36 @@
-//! Shared types (Profile, Tile, Action, TileState, API). See PLAN.md §3.
+//! Shared serde types for every rustdeck binary: profiles, tiles, actions, live
+//! tile state, the LAN API and the local IPC protocol. Pure data plus
+//! validation; no I/O.
 
-#[cfg(test)]
-mod tests {
-    #[derive(PartialEq, Debug)]
-    struct TileId(&'static str);
+pub mod api;
+pub mod color;
+pub mod ids;
+pub mod ipc;
+pub mod profile;
+pub mod state;
 
-    #[test]
-    fn workspace_smoke() {
-        assert_eq!(TileId("nas.disk_free"), TileId("nas.disk_free")); // real type tests at M1
+pub use color::Color;
+pub use ids::{AssetId, IdError, ProfileName, TileId};
+pub use profile::{
+    Action, Content, Crop, Fit, HttpMethod, Label, LabelPosition, Profile, Tile, SCHEMA_VERSION,
+};
+pub use state::{Line, TileState};
+
+/// Default LAN API port (PLAN.md §4).
+pub const DEFAULT_LAN_PORT: u16 = 60520;
+
+/// A validation failure, with a human-readable reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalid(pub String);
+
+impl std::fmt::Display for Invalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
+}
+
+impl std::error::Error for Invalid {}
+
+pub(crate) fn invalid<T>(msg: impl Into<String>) -> Result<T, Invalid> {
+    Err(Invalid(msg.into()))
 }

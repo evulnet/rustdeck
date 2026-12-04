@@ -1,0 +1,31 @@
+# Example rustdeck profile. Copy to <config>/profiles/default.toml.
+# Images are asset ids (sha256 of the file + extension). Normally the GUI
+# imports them for you; `streamdeck-cli asset add <file>` prints an id.
+
+schema = 1
+name = "default"
+brightness = 70          # 0..=100
+
+# A visual tile: image fitted to the key, a label, and an HTTP press action.
+[[tiles]]
+key = 0
+kind = "visual"
+fit = "cover"            # cover | contain | stretch
+bg = "#000000"
+label = { text = "Lights", size = 14, color = "#ffffff", position = "bottom" }
+action = { type = "http", method = "POST", url = "http://homeassistant.lan:8123/api/services/light/toggle", headers = { Authorization = "Bearer CHANGE-ME" }, body = '{"entity_id":"light.office"}' }
+
+# A live tile: content is pushed from another machine with
+#   streamdeck-cli push-tile nas.disk --title NAS --line "1.2 TB free" --progress 0.62
+[[tiles]]
+key = 4
+kind = "live"
+id = "nas.disk"
+
+# A command action: argv, no shell unless shell = true.
+[[tiles]]
+key = 14
+kind = "visual"
+bg = "#202040"
+label = { text = "Lock", position = "middle", size = 18 }
+action = { type = "command", argv = ["loginctl", "lock-session"], timeout_secs = 5 }

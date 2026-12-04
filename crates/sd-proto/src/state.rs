@@ -1,0 +1,132 @@
+//! Live tile state: what network clients push. State only, never actions.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{invalid, Color, Invalid};
+
+pub const MAX_TEXT_CHARS: usize = 64;
+pub const MAX_LINES: usize = 4;
+/// Base64 image cap (≈1.5 MiB decoded); the HTTP body cap is 2 MiB.
+pub const MAX_IMAGE_B64: usize = 2_000_000;
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TileState {
+    /// Base64 PNG/JPEG/GIF (first frame used), fitted with cover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Line>,
+    /// 0.0..=1.0, drawn as a bar along the bottom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<Color>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+}
+
+impl TileState {
+    pub fn validate(&self) -> Result<(), Invalid> {
+        if let Some(t) = &self.title {
+            if t.chars().count() > MAX_TEXT_CHARS {
+                return invalid(format!("title longer than {MAX_TEXT_CHARS} characters"));
+            }
+        }
+        if self.lines.len() > MAX_LINES {
+            return invalid(format!("at most {MAX_LINES} lines"));
+        }
+        if self
+            .lines
+            .iter()
+            .any(|l| l.text.chars().count() > MAX_TEXT_CHARS)
+        {
+            return invalid(format!("line longer than {MAX_TEXT_CHARS} characters"));
+        }
+        if let Some(p) = self.progress {
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return invalid("progress must be within 0..=1");
+            }
+        }
+        if let Some(img) = &self.image {
+            if img.len() > MAX_IMAGE_B64 {
+                return invalid("image too large");
+            }
+        }
+        Ok(())
+    }
+
+    /// Value for `{{tile.<field>}}` interpolation in HTTP actions.
+    pub fn field(&self, name: &str) -> Option<String> {
+        match name {
+            "title" => self.title.clone(),
+            "progress" => self.progress.map(|p| p.to_string()),
+            "bg" => self.bg.map(|c| c.to_string()),
+            "fg" => self.fg.map(|c| c.to_string()),
+            _ => {
+                let idx: usize = name.strip_prefix("lines.")?.parse().ok()?;
+                self.lines.get(idx).map(|l| l.text.clone())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_validates() {
+        let s: TileState = serde_json::from_str(
+            r##"{"title":"NAS","lines":[{"text":"1.2 TB free","color":"#00ff00"}],"progress":0.4,"bg":"#000000"}"##,
+        )
+        .unwrap();
+        s.validate().unwrap();
+        assert_eq!(s.field("lines.0").as_deref(), Some("1.2 TB free"));
+        assert_eq!(s.field("progress").as_deref(), Some("0.4"));
+        assert_eq!(s.field("lines.9"), None);
+        assert_eq!(s.field("nope"), None);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_bad_values() {
+        assert!(serde_json::from_str::<TileState>(r#"{"action":"run"}"#).is_err());
+        let bad = [
+            TileState {
+                progress: Some(1.5),
+                ..Default::default()
+            },
+            TileState {
+                progress: Some(f32::NAN),
+                ..Default::default()
+            },
+            TileState {
+                title: Some("x".repeat(65)),
+                ..Default::default()
+            },
+            TileState {
+                lines: vec![
+                    Line {
+                        text: "a".into(),
+                        color: None
+                    };
+                    5
+                ],
+                ..Default::default()
+            },
+        ];
+        for s in bad {
+            assert!(s.validate().is_err(), "{s:?}");
+        }
+    }
+}
