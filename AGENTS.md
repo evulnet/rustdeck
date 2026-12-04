@@ -70,6 +70,9 @@ Current state: zero tests (no code yet). The gate script is wired and works.
   C fallback unless M0 forces it and Nick signs off (PLAN.md §2).
 - **opendeck is GPL** — read it for protocol facts, never copy code. Protocol
   findings must be re-derived into `docs/` as our own notes.
+- **GUI is iced** (Nick's pick). Pin the version; expect breaking changes between
+  minors and upgrade deliberately. The crop/pan widget is a custom `Widget`
+  impl — budget for it, don't fake it with buttons.
 - All fit/crop/RGB565 math in `sd-render` as pure functions with golden tests —
   the daemon should contain no image math.
 

@@ -182,8 +182,12 @@ Default port **60520** (unassigned; confirm at implementation).
 
 ## 6. GUI (iced)
 
-**iced 0.14** (pure Rust, wgpu-backed). Chosen over slint (DSL lock-in) and egui
-(immediate-mode pain for a form-heavy editor). Fallback if iced fights us: `slint`.
+**iced 0.14** (pure Rust, wgpu-backed) — **chosen by Nick, 2025-12**. Rejected:
+slint (GPLv3/commercial license, DSL friction for the custom crop widget) and
+egui (tool-UI look; fine but we want the more polished app). Accepted costs:
+iced's minor-version API churn (pin the version; upgrade deliberately) and
+writing the crop/pan widget against the `Widget` trait. If iced becomes a
+blocker, escalate before rewriting the GUI in anything.
 
 Screens:
 1. **Grid editor** — visual mock of the device (per-model geometry). Click a key →
@@ -244,7 +248,7 @@ what you see is what the daemon has.
 
 ## 10. Decisions & open questions for Nick
 
-1. **GUI toolkit**: iced recommended (above). OK, or prefer slint/egui?
+1. ~~GUI toolkit~~ — **resolved: iced** (Nick).
 2. **Pure Rust strictness**: confirmed — own protocol on `nusb`/`hid`, with the
    documented hidapi fallback only if M0 forces it.
 3. **Which deck(s) do you own** (Original/MK.2/Mini/XL/+/Pedal)? M0 needs one on
