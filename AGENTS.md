@@ -2,7 +2,7 @@
 
 ## Project mode: REAL
 
-GitHub-hosted, **private until Nick confirms visibility**, org `evulnet`, repo
+GitHub-hosted, **public** (Nick confirmed 2026-12-04), org `evulnet`, repo
 `rustdeck`, default branch `main`. **Until 1.0, commit and push straight to `main`**
 (Nick, 2026-12-04: "it's just us"); switch to branch + PR at 1.0. `gh auth status` must show
 `nkavassalis` before any push. `scripts/gate.sh` (fmt + clippy -D warnings +

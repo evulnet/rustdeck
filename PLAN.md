@@ -278,9 +278,8 @@ what you see is what the daemon has.
 5. **LAN TLS**: **resolved — plain HTTP + bearer token on the house LAN for v1**
    (Nick, 2025-12); rustls/self-signed post-MVP. Token scopes + rate limits are
    the mitigation; the invariant in §1 keeps blast radius to tile spam.
-6. **Mode**: REAL, org `evulnet`, repo `rustdeck` (Nick, 2025-12). Visibility:
-   public vs private — Nick asked for a recommendation; assistant recommended
-   public (generic OSS tool, secret-scanned); **explicit confirm still pending**.
-   Default if unresolved: private.
+6. **Mode**: REAL, org `evulnet`, repo `rustdeck` (Nick, 2025-12). **Visibility:
+   resolved: public** (Nick confirmed 2026-12-04). Never commit host details,
+   keys or device serials.
 7. Command actions run as the daemon user with its env — acceptable for v1
    (no sandboxing), documented in GUI next to the command editor.
