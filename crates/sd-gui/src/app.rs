@@ -162,6 +162,10 @@ pub struct App {
     after_save: Option<Box<Message>>,
     /// `lan.allow` as typed: comma-separated.
     lan_allow: String,
+    /// The icon library is open, choosing for this.
+    icons_for: Option<IconTarget>,
+    /// The library's previews, rendered on first open.
+    icon_previews: Vec<(&'static str, img::Handle)>,
     /// The profile's cooldown as typed (ms).
     profile_cooldown: String,
     /// Decoded images the picker's previews need (tile image, rule icons).
@@ -213,6 +217,7 @@ pub enum Reply {
     RuleIcon(usize),
     LiveIcon,
     Live,
+    IconFor(IconTarget),
     AssetForPicker(AssetId),
 }
 
@@ -323,6 +328,10 @@ pub enum Message {
     RuleTest(String),
     RuleIconPicked(usize, Option<PathBuf>),
     PickLiveIcon,
+    /// Open the built-in icon library for a key's image or icon.
+    OpenIcons(IconTarget),
+    IconChosen(&'static str),
+    CloseIcons,
     LiveIconPicked(Option<PathBuf>),
     ClearLiveIcon,
     /// From the Incoming list: the next key clicked shows this id.
@@ -412,6 +421,17 @@ fn parse_picker_target(s: &str) -> Option<ColorTarget> {
     })
 }
 
+/// Where an icon from the library goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconTarget {
+    /// A visual key's image.
+    Image,
+    /// A live tile's resting icon.
+    Resting,
+    /// Rule `n`'s icon.
+    Rule(usize),
+}
+
 /// A deck in the top-bar picker.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeckChoice {
@@ -453,7 +473,9 @@ impl App {
         {
             crate::ipc::set_deck(Some(d));
         }
-        let app = App {
+        // Dev hook: open on the icon library (for headless screenshots).
+        let icons_hook = std::env::var_os("RUSTDECK_UI_ICONS").is_some();
+        let mut app = App {
             tab: hooks.tab.unwrap_or(Tab::Keys),
             selected: hooks.key,
             hooks,
@@ -480,6 +502,8 @@ impl App {
             leaving: None,
             after_save: None,
             lan_allow: String::new(),
+            icons_for: None,
+            icon_previews: Vec::new(),
             profile_cooldown: String::new(),
             trim: None,
             outcome: None,
@@ -504,6 +528,10 @@ impl App {
             rule_test: String::new(),
             restore_pending: None,
         };
+        if icons_hook {
+            app.icon_previews = icon_previews();
+            app.icons_for = Some(IconTarget::Resting);
+        }
         let mut tasks = vec![app.reload_all()];
         if let Some(p) = app.hooks.image.clone() {
             tasks.push(Task::done(Message::Picked(Some(p))));
@@ -1149,6 +1177,23 @@ impl App {
             },
             Message::LiveIconPicked(None) => {}
             Message::ClearLiveIcon => self.form.image = None,
+            Message::OpenIcons(t) => {
+                if self.icon_previews.is_empty() {
+                    self.icon_previews = icon_previews();
+                }
+                self.icons_for = Some(t);
+            }
+            Message::CloseIcons => self.icons_for = None,
+            Message::IconChosen(name) => {
+                if let (Some(t), Some(svg)) = (self.icons_for.take(), sd_render::icons::get(name)) {
+                    return ask(
+                        Q::PutAsset {
+                            data_b64: B64.encode(svg.as_bytes()),
+                        },
+                        Reply::IconFor(t),
+                    );
+                }
+            }
             Message::SelectKey(k)
                 if self.selected == Some(k)
                     && self.placing.is_none()
@@ -1817,6 +1862,22 @@ impl App {
                 self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
             }
             (Reply::Live, R::Live { tiles }) => self.live_list = tiles,
+            (Reply::IconFor(t), R::Asset { id }) => {
+                match t {
+                    IconTarget::Image => {
+                        self.form.image = Some(id);
+                        self.form.fit = Fit::Contain;
+                        self.form.crop = None;
+                    }
+                    IconTarget::Resting => self.form.image = Some(id),
+                    IconTarget::Rule(i) => {
+                        if let Some(r) = self.form.rules.get_mut(i) {
+                            r.icon = Some(id);
+                        }
+                    }
+                }
+                return self.fetch_rule_icons();
+            }
             (Reply::RuleIcon(_), R::GifOverLimit { .. }) => {
                 self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
             }
@@ -1879,7 +1940,9 @@ impl App {
             );
         }
         let tabs = tabs.push(text(self.status_line()).size(13));
-        let body: Element<_> = if let Some(next) = &self.leaving {
+        let body: Element<_> = if self.icons_for.is_some() {
+            self.view_icons()
+        } else if let Some(next) = &self.leaving {
             let key = self.selected.map(|k| k.to_string()).unwrap_or_default();
             let (doing, go) = match next.as_ref() {
                 Message::CloseRequested(_) => ("quit".to_string(), "quit"),
@@ -2134,8 +2197,11 @@ impl App {
                     ),
                     None => "no image (background color only)".into(),
                 };
-                let mut btns =
-                    row![button("Choose image…").on_press(Message::PickImage)].spacing(6);
+                let mut btns = row![
+                    button("Choose image…").on_press(Message::PickImage),
+                    button("Icon library…").on_press(Message::OpenIcons(IconTarget::Image)),
+                ]
+                .spacing(6);
                 if f.image.is_some() {
                     btns = btns.push(button("Crop…").on_press(Message::EditCrop));
                 }
@@ -2179,6 +2245,7 @@ impl App {
                 let mut icon_row = row![
                     text(icon_line).size(13),
                     button("Choose icon…").on_press(Message::PickLiveIcon),
+                    button("Library…").on_press(Message::OpenIcons(IconTarget::Resting)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center);
@@ -2413,6 +2480,7 @@ impl App {
                 .into(),
                 None => row![
                     button("Choose…").on_press(Message::Rule(i, RuleEdit::PickIcon)),
+                    button("Library…").on_press(Message::OpenIcons(IconTarget::Rule(i))),
                     text(if self.form.image.is_some() {
                         "(the resting icon)"
                     } else {
@@ -2575,6 +2643,31 @@ impl App {
         ]
         .spacing(24)
         .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn view_icons(&self) -> Element<'_, Message> {
+        let grid = iced::widget::Row::with_children(self.icon_previews.iter().map(|(name, h)| {
+            button(
+                column![img(h.clone()).width(40).height(40), text(*name).size(11),]
+                    .spacing(4)
+                    .align_x(Alignment::Center),
+            )
+            .width(86)
+            .on_press(Message::IconChosen(name))
+            .style(button::text)
+            .into()
+        }))
+        .spacing(8)
+        .wrap()
+        .vertical_spacing(8);
+        column![
+            text("Icon library").size(18),
+            text("Simple shapes on a transparent background: a tint fills them with its colour, and a background shows around them. Picking one adds it like any other image.").size(12),
+            scrollable(container(grid).max_width(900)).height(Length::Fill),
+            button("Cancel").on_press(Message::CloseIcons).style(button::secondary),
+        ]
+        .spacing(10)
         .into()
     }
 
@@ -2929,6 +3022,21 @@ fn labeled<'a>(label: &'a str, w: Element<'a, Message>) -> Element<'a, Message> 
         .into()
 }
 
+/// The icon library's previews: light grey on transparent, for the dark theme.
+fn icon_previews() -> Vec<(&'static str, img::Handle)> {
+    sd_render::icons::ICONS
+        .iter()
+        .filter_map(|(name, svg)| {
+            let i = sd_render::svg::rasterize(svg.as_bytes(), 40).ok()?;
+            let i = sd_render::svg::tint(&i, Color([225, 225, 230]));
+            Some((
+                *name,
+                img::Handle::from_rgba(i.width(), i.height(), i.into_raw()),
+            ))
+        })
+        .collect()
+}
+
 /// "12s ago from nas, value ok".
 fn describe_push(p: &sd_proto::ipc::LivePush) -> String {
     let what = match (&p.value, &p.title) {
@@ -3132,6 +3240,31 @@ mod tests {
             a.leaving.as_deref(),
             Some(Message::SwitchProfile(_))
         ));
+    }
+
+    #[test]
+    fn the_icon_library_fills_the_chosen_slot() {
+        let mut a = app();
+        a.form.kind = KindChoice::Live;
+        a.form.rules.push(Default::default());
+        let _ = a.update(Message::OpenIcons(IconTarget::Rule(0)));
+        assert_eq!(a.icon_previews.len(), sd_render::icons::ICONS.len());
+        let _ = a.update(Message::IconChosen("check"));
+        assert!(a.icons_for.is_none(), "closes once picked");
+        let id = AssetId::new(format!("{}.svg", "d".repeat(64))).unwrap();
+        let _ = a.update(Message::Reply(
+            Reply::IconFor(IconTarget::Rule(0)),
+            Ok(R::Asset { id: id.clone() }),
+        ));
+        assert_eq!(a.form.rules[0].icon.as_ref(), Some(&id));
+        let _ = a.update(Message::Reply(
+            Reply::IconFor(IconTarget::Image),
+            Ok(R::Asset { id: id.clone() }),
+        ));
+        assert_eq!(
+            (a.form.image.as_ref(), a.form.fit),
+            (Some(&id), Fit::Contain)
+        );
     }
 
     #[test]

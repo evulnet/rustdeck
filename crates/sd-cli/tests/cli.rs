@@ -143,6 +143,12 @@ async fn token_push_status_profile_asset() {
             .unwrap();
         let (ok, out, err) = cli(&h, &["asset", "add", img.to_str().unwrap()]);
         assert!(ok && out.trim().ends_with(".png"), "{err}");
+        let (ok, out, _) = cli(&h, &["asset", "icons"]);
+        assert!(ok && out.lines().any(|l| l == "check"), "{out}");
+        let (ok, out, err) = cli(&h, &["asset", "add", "--icon", "check"]);
+        assert!(ok && out.trim().ends_with(".svg"), "{err}");
+        let (ok, _, err) = cli(&h, &["asset", "add", "--icon", "nope"]);
+        assert!(!ok && err.contains("no built-in icon"), "{err}");
 
         // Back up while the token exists...
         let zip = h.join("backup.zip");

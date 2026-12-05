@@ -182,10 +182,17 @@ enum AssetCmd {
     /// Add an image. A GIF over 300 frames / 4 MB is refused; pass --trim to
     /// store the suggested loop instead.
     Add {
-        file: PathBuf,
+        #[arg(required_unless_present = "icon")]
+        file: Option<PathBuf>,
+        /// Add a built-in icon instead of a file (see `asset icons`).
+        #[arg(long, conflicts_with = "file")]
+        icon: Option<String>,
         #[arg(long)]
         trim: bool,
     },
+    /// List the built-in icons: simple shapes on a transparent background,
+    /// which a live rule's tint fills with its colour.
+    Icons,
 }
 
 #[derive(Subcommand)]
@@ -579,8 +586,21 @@ fn run(cli: Cli) -> Result<(), String> {
             })?;
             println!("revoked {label}");
         }
-        Cmd::Asset(AssetCmd::Add { file, trim }) => {
-            let data_b64 = base64::engine::general_purpose::STANDARD.encode(read(&file)?);
+        Cmd::Asset(AssetCmd::Icons) => {
+            for (name, _) in sd_render::icons::ICONS {
+                println!("{name}");
+            }
+        }
+        Cmd::Asset(AssetCmd::Add { file, icon, trim }) => {
+            let bytes = match (file, icon) {
+                (_, Some(name)) => sd_render::icons::get(&name)
+                    .ok_or_else(|| format!("no built-in icon {name:?}; see `asset icons`"))?
+                    .as_bytes()
+                    .to_vec(),
+                (Some(file), None) => read(&file)?,
+                (None, None) => return Err("give a file or --icon".into()),
+            };
+            let data_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
             match daemon(IpcRequest::PutAsset {
                 data_b64: data_b64.clone(),
             })? {

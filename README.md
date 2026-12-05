@@ -72,7 +72,8 @@ under a live key in the GUI.
 Each live tile also has a **resting look** (an icon and background), shown before
 anything is pushed and whenever no rule changes it, so a rule can simply tint
 that icon when the status changes. Icons with a transparent background are
-filled with the tint colour as a shape. Opaque images (photos, any JPEG) get
+filled with the tint colour as a shape (the built-in icon library, or
+`streamdeck-cli asset add --icon check`, has 42 of those). Opaque images (photos, any JPEG) get
 the colour washed over the whole picture, and cover the background. To see what's
 arriving, `streamdeck-cli live` (or the GUI's Live tiles → Incoming) lists every
 id pushed to the daemon, when, by which token, and which key shows it. Ids not

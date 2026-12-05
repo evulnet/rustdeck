@@ -8,6 +8,7 @@ pub mod decode;
 pub mod device;
 pub mod geometry;
 pub mod gif;
+pub mod icons;
 pub mod press;
 pub mod svg;
 pub mod text;
