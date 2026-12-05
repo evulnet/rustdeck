@@ -17,7 +17,9 @@ pub use decode::{decode, Decoded, Frame};
 pub use device::{encode_for_device, encode_png};
 pub use geometry::{crop_rect, fit_plan, FitPlan, Rect};
 pub use press::{press_frame, press_tile};
-pub use tile::{fit_image, render_live, render_live_rule, render_visual, RenderedTile};
+pub use tile::{
+    fit_image, render_live, render_live_tile, render_visual, LiveLook, RenderedTile, WAITING_FG,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderError(pub String);

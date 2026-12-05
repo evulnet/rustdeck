@@ -27,6 +27,9 @@ action = { type = "http", method = "POST", url = "http://homeassistant.lan:8123/
 key = 4
 kind = "live"
 id = "nas.disk"
+# The resting look: shown before the first push and when no rule changes it.
+# icon = "<asset id>"      # a rule's tint recolours this icon
+bg = "#102030"
 rules = [
   { max = 10, bg = "#a01010", text = "NAS FULL" },
   { max = 25, bg = "#a07010" },

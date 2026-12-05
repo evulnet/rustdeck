@@ -110,9 +110,11 @@ impl Profile {
                 Content::Visual {
                     image: Some(id), ..
                 } => vec![id.clone()],
-                Content::Live { rules, .. } => {
-                    rules.iter().filter_map(|r| r.icon.clone()).collect()
-                }
+                Content::Live { icon, rules, .. } => icon
+                    .iter()
+                    .cloned()
+                    .chain(rules.iter().filter_map(|r| r.icon.clone()))
+                    .collect(),
                 Content::Visual { .. } => vec![],
             })
             .collect();
@@ -274,6 +276,13 @@ pub enum Content {
     /// Rendered from state pushed over the network (or simulated from the GUI).
     Live {
         id: TileId,
+        /// The resting icon: shown before anything is pushed and whenever the
+        /// matching rule has no icon of its own (a rule's tint recolours it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<AssetId>,
+        /// The resting background; pushed state and rules override it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bg: Option<Color>,
         /// How pushed values look; the first matching rule applies.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rules: Vec<crate::Rule>,
@@ -612,6 +621,8 @@ action = { type = "command", argv = ["notify-send", "hi"] }
             key: 5,
             content: Content::Live {
                 id: TileId::new("nas.disk").unwrap(),
+                icon: None,
+                bg: None,
                 rules: vec![],
             },
             label: None,

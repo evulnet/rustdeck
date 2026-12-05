@@ -153,31 +153,68 @@ pub fn render_live(
     render_live_fit(px, state, image.map(|d| (d.first(), Fit::Cover)), label)
 }
 
-/// A live tile with its matched rule (see `sd_proto::rules`): the rule's
-/// colours and text, and its `icon` (contained, tinted if asked) in place
-/// of the pushed image.
-pub fn render_live_rule(
+/// A live tile's own look, from the profile: what it shows before anything
+/// is pushed and whenever no rule says otherwise.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LiveLook<'a> {
+    /// The resting icon; a matching rule's icon replaces it.
+    pub icon: Option<&'a Decoded>,
+    /// The resting background; pushed state and rules override it.
+    pub bg: Option<Color>,
+    pub label: Option<&'a Label>,
+}
+
+/// The grey a live tile's id is drawn in while it waits for its first push.
+pub const WAITING_FG: Color = Color([110, 110, 110]);
+
+/// A live tile (see `sd_proto::rules`). Layers, last wins: the tile's
+/// `look`, the pushed `state` (`None` = nothing pushed yet) and its image,
+/// then the matched `rule`'s colours, text and `rule_icon`. A rule's tint
+/// recolours whichever picture ends up shown. With nothing at all to draw,
+/// the tile shows its `id` in grey, so a waiting tile is never just black.
+pub fn render_live_tile(
     px: u32,
-    state: &TileState,
-    rule: Option<&sd_proto::Rule>,
+    id: &str,
+    look: LiveLook<'_>,
+    state: Option<&TileState>,
     state_image: Option<&Decoded>,
-    icon: Option<&Decoded>,
-    label: Option<&Label>,
+    rule: Option<&sd_proto::Rule>,
+    rule_icon: Option<&Decoded>,
 ) -> RenderedTile {
-    let Some(rule) = rule else {
-        return render_live(px, state, state_image, label);
+    let empty = TileState::default();
+    let base = state.unwrap_or(&empty);
+    let mut st = match rule {
+        Some(r) => r.apply(base),
+        None => base.clone(),
     };
-    let st = rule.apply(state);
-    let tinted = match (icon, rule.tint) {
+    if st.bg.is_none() {
+        st.bg = look.bg;
+    }
+    let (picture, fit) = match (rule_icon, state_image, look.icon) {
+        (Some(i), _, _) => (Some(i), Fit::Contain),
+        (None, Some(i), _) => (Some(i), Fit::Cover),
+        (None, None, Some(i)) => (Some(i), Fit::Contain),
+        (None, None, None) => (None, Fit::Contain),
+    };
+    let nothing = picture.is_none()
+        && look.label.is_none()
+        && st.title.as_deref().is_none_or(str::is_empty)
+        && st.lines.is_empty()
+        && st.progress.is_none();
+    if state.is_none() && nothing {
+        st.title = Some(id.to_string());
+        st.fg = st.fg.or(Some(WAITING_FG));
+    }
+    let tinted = match (picture, rule.and_then(|r| r.tint)) {
         (Some(d), Some(c)) => Some(crate::svg::tint(d.first(), c)),
         _ => None,
     };
-    let image = match (icon, &tinted) {
-        (_, Some(t)) => Some((t, Fit::Contain)),
-        (Some(d), None) => Some((d.first(), Fit::Contain)),
-        (None, _) => state_image.map(|d| (d.first(), Fit::Cover)),
+    let image = match (&tinted, picture) {
+        (Some(t), _) => Some((t, fit)),
+        (None, Some(d)) => Some((d.first(), fit)),
+        (None, None) => None,
     };
-    render_live_fit(px, &st, image, label)
+    render_live_fit(px, &st, image, look.label)
 }
 
 fn render_live_fit(

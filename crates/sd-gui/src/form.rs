@@ -301,9 +301,16 @@ impl TileForm {
                 f.bg = bg.to_string();
                 f.crop = *crop;
             }
-            Content::Live { id, rules } => {
+            Content::Live {
+                id,
+                icon,
+                bg,
+                rules,
+            } => {
                 f.kind = KindChoice::Live;
                 f.live_id = id.to_string();
+                f.image = icon.clone();
+                f.bg = bg.map(|c| c.to_string()).unwrap_or_default();
                 f.rules = rules.iter().map(RuleForm::from_rule).collect();
             }
         }
@@ -372,6 +379,8 @@ impl TileForm {
             },
             KindChoice::Live => Content::Live {
                 id: TileId::new(self.live_id.trim()).map_err(|e| e.to_string())?,
+                icon: self.image.clone(),
+                bg: opt_color(&self.bg, "background")?,
                 rules: self.live_rules()?,
             },
         };
@@ -451,6 +460,14 @@ fn color(s: &str, what: &str) -> Result<Color, String> {
     Color::parse(s.trim()).ok_or_else(|| format!("{what} must be #rrggbb"))
 }
 
+/// Empty = none.
+fn opt_color(s: &str, what: &str) -> Result<Option<Color>, String> {
+    match s.trim() {
+        "" => Ok(None),
+        t => color(t, what).map(Some),
+    }
+}
+
 pub fn parse_headers(s: &str) -> Result<BTreeMap<String, String>, String> {
     let mut m = BTreeMap::new();
     for line in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -510,6 +527,8 @@ mod tests {
             key: 2,
             content: Content::Live {
                 id: TileId::new("nas.disk").unwrap(),
+                icon: None,
+                bg: None,
                 rules: vec![],
             },
             label: None,
@@ -531,6 +550,8 @@ mod tests {
             key: 3,
             content: Content::Live {
                 id: TileId::new("svc").unwrap(),
+                icon: Some(AssetId::new(format!("{}.jpg", "c".repeat(64))).unwrap()),
+                bg: Some(Color([1, 2, 3])),
                 rules: vec![
                     Rule {
                         equals: Some(StateValue::Text("ok".into())),

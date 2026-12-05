@@ -13,7 +13,7 @@ use sd_proto::{Content, PressFeedback, Profile, Tile, TileId, TileState};
 use sd_render::decode::{decode_with, Decoded};
 use sd_render::gif::MAX_FRAMES;
 use sd_render::{
-    encode_for_device, encode_png, press_tile, render_live_rule, render_visual, RenderedTile,
+    encode_for_device, encode_png, press_tile, render_live_tile, render_visual, RenderedTile,
 };
 
 use crate::device::KeyFrames;
@@ -155,32 +155,41 @@ fn render_tile(
                 });
                 render_visual(px, &t.content, t.label.as_ref(), decoded.as_ref())
             }
-            Content::Live { rules, .. } => {
-                let empty = TileState::default();
-                let s = state.unwrap_or(&empty);
-                let decoded = s
-                    .image
-                    .as_ref()
+            Content::Live {
+                id,
+                icon,
+                bg,
+                rules,
+            } => {
+                let decoded = state
+                    .and_then(|s| s.image.as_ref())
                     .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
                     .and_then(|b| decode_capped(&b));
-                let value = s.rule_value();
+                let value = state.and_then(|s| s.rule_value());
                 let rule = sd_proto::rules::first_match(rules, value.as_ref());
-                let icon = rule
+                let load = |id: &sd_proto::AssetId, what: &str| match assets.get(id) {
+                    Ok(b) => decode_capped(&b),
+                    Err(e) => {
+                        eprintln!("key {}: {what}: {e}", t.key);
+                        None
+                    }
+                };
+                let rule_icon = rule
                     .and_then(|r| r.icon.as_ref())
-                    .and_then(|id| match assets.get(id) {
-                        Ok(b) => decode_capped(&b),
-                        Err(e) => {
-                            eprintln!("key {}: rule icon: {e}", t.key);
-                            None
-                        }
-                    });
-                render_live_rule(
+                    .and_then(|id| load(id, "rule icon"));
+                let resting = icon.as_ref().and_then(|id| load(id, "icon"));
+                render_live_tile(
                     px,
-                    s,
-                    rule,
+                    id.as_str(),
+                    sd_render::LiveLook {
+                        icon: resting.as_ref(),
+                        bg: *bg,
+                        label: t.label.as_ref(),
+                    },
+                    state,
                     decoded.as_ref(),
-                    icon.as_ref(),
-                    t.label.as_ref(),
+                    rule,
+                    rule_icon.as_ref(),
                 )
             }
         },

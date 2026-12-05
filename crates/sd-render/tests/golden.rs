@@ -169,8 +169,58 @@ fn live_rule_with_tinted_svg_icon() {
     ];
     let rule = sd_proto::rules::first_match(&rules, state.rule_value().as_ref());
     assert_eq!(rule, Some(&rules[0]));
-    let t = sd_render::render_live_rule(PX, &state, rule, None, Some(&icon), None);
+    let t = sd_render::render_live_tile(
+        PX,
+        "nas.disk",
+        sd_render::LiveLook::default(),
+        Some(&state),
+        None,
+        rule,
+        Some(&icon),
+    );
     golden("live_rule_svg_tint", t.first());
+}
+
+/// A photo icon (opaque) as a live tile's resting look, washed by a rule's
+/// tint; and a tile with nothing pushed and no look shows its id in grey.
+#[test]
+fn live_resting_icon_wash_and_waiting() {
+    let photo = sd_render::Decoded::Still(image::RgbaImage::from_fn(60, 60, |x, y| {
+        let v = ((x + y) * 2) as u8;
+        image::Rgba([v, 255 - v, 120, 255])
+    }));
+    let look = sd_render::LiveLook {
+        icon: Some(&photo),
+        bg: Some(Color([30, 30, 60])),
+        label: None,
+    };
+    let rule = sd_proto::Rule {
+        tint: Some(Color([255, 0, 0])),
+        ..sd_proto::Rule::default()
+    };
+    let resting = sd_render::render_live_tile(PX, "x", look, None, None, None, None);
+    let washed = sd_render::render_live_tile(PX, "x", look, None, None, Some(&rule), None);
+    let (r, w) = (resting.first(), washed.first());
+    let c = (PX / 2, PX / 2);
+    assert!(
+        w.get_pixel(c.0, c.1).0[0] > r.get_pixel(c.0, c.1).0[0],
+        "redder"
+    );
+    assert_ne!(
+        r.get_pixel(c.0, c.1).0,
+        [0, 0, 0],
+        "the icon shows before any push"
+    );
+    golden("live_resting_wash", w);
+    let waiting =
+        sd_render::render_live_tile(PX, "test", Default::default(), None, None, None, None);
+    let lit = waiting
+        .first()
+        .pixels()
+        .filter(|p| p.0 != [0, 0, 0])
+        .count();
+    assert!(lit > 20, "the id is drawn");
+    golden("live_waiting", waiting.first());
 }
 
 #[test]

@@ -143,6 +143,8 @@ fn live(key: u8, id: &str) -> Tile {
         key,
         content: Content::Live {
             id: TileId::new(id).unwrap(),
+            icon: None,
+            bg: None,
             rules: vec![],
         },
         ..Tile::visual(key)

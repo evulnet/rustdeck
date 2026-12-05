@@ -149,7 +149,19 @@ async fn lan_supervisor(d: Arc<Daemon>) {
                             }
                         }
                         d.core().lan_bound = bound;
-                        let app = lan::router(d.clone());
+                        // Validated when saved; a hand-edited bad entry fails closed.
+                        let allow = match lan.allow_nets() {
+                            Ok(a) => a,
+                            Err(e) => {
+                                eprintln!("lan: {e}; allowing loopback only");
+                                vec![sd_proto::ipc::AllowNet::parse("127.0.0.1").unwrap()]
+                            }
+                        };
+                        if !allow.is_empty() {
+                            eprintln!("lan: allowed from {}", lan.allow.join(", "));
+                        }
+                        let app = lan::router(d.clone(), allow)
+                            .into_make_service_with_connect_info::<SocketAddr>();
                         server = Some(tokio::spawn(async move {
                             if let Err(e) = axum::serve(l, app).await {
                                 eprintln!("lan: server error: {e}");

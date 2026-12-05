@@ -96,7 +96,9 @@ and look at them before committing).
 - **Daemon is the single config writer and sole device owner.** GUI edits via
   localhost IPC only. Never let the GUI open the HID device.
 - **LAN listener binds 127.0.0.1 by default**; widening the bind is an
-  ask-first action per house rules.
+  ask-first action per house rules. `lan.allow` (IP/CIDR list) is checked in a
+  router middleware before authentication; loopback is always allowed, and a
+  bad hand-edited entry fails closed (loopback only).
 - **Tokens stored as SHA-256 hashes only**, plaintext shown once at creation;
   constant-time compare; per-tile-pattern scopes; per-tile rate limits.
 - **Own HID protocol module, pure Rust**, on `async-hid` (pinned `=0.5.3`, chosen

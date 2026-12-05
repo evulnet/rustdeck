@@ -141,6 +141,8 @@ fn live(key: u8, id: &str) -> Tile {
         key,
         content: Content::Live {
             id: TileId::new(id).unwrap(),
+            icon: None,
+            bg: None,
             rules: vec![],
         },
         label: None,
@@ -508,6 +510,61 @@ async fn lan_has_no_action_or_config_routes() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_allow_list_is_checked_before_the_token() {
+    use axum::body::Body;
+    use axum::extract::connect_info::MockConnectInfo;
+    use sd_proto::ipc::AllowNet;
+    use tower::ServiceExt;
+    let h = harness().await;
+    let d = h.running.as_ref().unwrap().daemon.clone();
+    let allow = vec![AllowNet::parse("192.0.2.0/28").unwrap()];
+    let call = |from: &str, path: &str| {
+        let app = sd_daemon::lan::router(d.clone(), allow.clone()).layer(MockConnectInfo(
+            from.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        let req = axum::http::Request::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        async move { app.oneshot(req).await.unwrap().status().as_u16() }
+    };
+    let push = "/api/v1/tiles/x/state";
+    assert_eq!(
+        call("192.0.2.5:4000", push).await,
+        401,
+        "allowed: on to the token check"
+    );
+    assert_eq!(
+        call("192.0.2.99:4000", push).await,
+        403,
+        "outside the range"
+    );
+    assert_eq!(
+        call("127.0.0.1:4000", push).await,
+        401,
+        "loopback always passes"
+    );
+
+    // Saved through IPC: bad entries are refused, good ones kept.
+    let mut s = match h.ipc(Q::GetSettings).await {
+        R::Settings { settings } => settings,
+        r => panic!("{r:?}"),
+    };
+    s.lan.allow = vec!["192.0.2.300".into()];
+    assert!(matches!(
+        h.ipc(Q::PutSettings {
+            settings: s.clone()
+        })
+        .await,
+        R::Error { .. }
+    ));
+    s.lan.allow = vec![" 192.0.2.45 ".into()];
+    assert!(matches!(h.ipc(Q::PutSettings { settings: s }).await, R::Ok));
+    let saved = sd_config::settings::load(&h.paths.settings_file()).unwrap();
+    assert_eq!(saved.lan.allow, vec!["192.0.2.45".to_string()]);
+}
+
 #[tokio::test]
 async fn lan_rebinds_on_settings_change_and_can_be_disabled() {
     let h = harness().await;
@@ -795,6 +852,8 @@ async fn live_tile_rules_follow_the_pushed_value() {
     p.set_tile(Tile {
         content: Content::Live {
             id: TileId::new("svc").unwrap(),
+            icon: None,
+            bg: None,
             rules: vec![
                 rule("ok", Color([0, 160, 0])),
                 sd_proto::Rule {

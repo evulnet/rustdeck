@@ -69,6 +69,19 @@ pushes data; your config picks the colours. See
 [docs/example-profile.toml](docs/example-profile.toml), or the Rules editor
 under a live key in the GUI.
 
+Each live tile also has a **resting look** (an icon and background), shown before
+anything is pushed and whenever no rule changes it, so a rule can simply tint
+that icon when the status changes. Icons with a transparent background are
+filled with the tint colour as a shape. Opaque images (photos, any JPEG) get
+the colour washed over the whole picture, and cover the background. To see what's
+arriving, `streamdeck-cli live` (or the GUI's Live tiles → Incoming) lists every
+id pushed to the daemon, when, by which token, and which key shows it. Ids not
+on a key can be put on one from there.
+
+To take pushes from other machines, widen the listener and, ideally, limit who
+may call it: `streamdeck-cli lan --listen 192.0.2.5:20520 --allow 192.0.2.7`
+(addresses or CIDR ranges, checked before the token; loopback always may).
+
 No deck handy? `streamdeckd --mock --mock-dump /tmp/keys` simulates one and
 writes a PNG per key.
 

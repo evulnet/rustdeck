@@ -112,6 +112,8 @@ fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> R
             key,
             content: Content::Live {
                 id: tile.clone(),
+                icon: None,
+                bg: None,
                 rules: rustdeck_herdr::default_rules(),
             },
             label: None,

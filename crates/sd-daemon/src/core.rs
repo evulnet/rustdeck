@@ -112,6 +112,8 @@ pub struct Core {
     /// placeholder), so "the default deck" is the same on every run.
     pub decks: Vec<DeckState>,
     pub live: HashMap<TileId, TileState>,
+    /// When each live state arrived and who sent it.
+    pub live_seen: HashMap<TileId, (Instant, String)>,
     pub lan_bound: Option<SocketAddr>,
     pub rate: crate::lan::RateLimiter,
     started: Instant,
@@ -151,6 +153,7 @@ impl Core {
             settings,
             decks,
             live: HashMap::new(),
+            live_seen: HashMap::new(),
             lan_bound: None,
             rate: Default::default(),
             started: Instant::now(),
@@ -279,13 +282,56 @@ impl Core {
     }
 
     /// Store a live state (shared by the LAN API and `SimulatePush`).
-    pub fn push_live(&mut self, id: TileId, state: TileState) -> Result<(), String> {
+    /// `source` is who sent it: a token label, or "simulator".
+    pub fn push_live(&mut self, id: TileId, state: TileState, source: &str) -> Result<(), String> {
         state.validate().map_err(|e| e.to_string())?;
         if !self.live.contains_key(&id) && self.live.len() >= MAX_LIVE_STATES {
             return Err(format!("too many live tiles (max {MAX_LIVE_STATES})"));
         }
+        self.live_seen
+            .insert(id.clone(), (Instant::now(), source.to_string()));
         self.live.insert(id, state);
         Ok(())
+    }
+
+    /// Every live id pushed or on a key, sorted.
+    pub fn live_infos(&self) -> Vec<sd_proto::ipc::LiveInfo> {
+        use sd_proto::ipc::{LiveInfo, LiveKey, LivePush};
+        let mut ids: Vec<TileId> = self.live.keys().cloned().collect();
+        for d in &self.decks {
+            ids.extend(d.profile.live_ids().map(|(id, _)| id.clone()));
+        }
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        ids.dedup();
+        ids.into_iter()
+            .map(|id| {
+                let last = self.live.get(&id).map(|s| {
+                    let (at, source) = self
+                        .live_seen
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| (Instant::now(), "?".into()));
+                    LivePush {
+                        secs_ago: at.elapsed().as_secs(),
+                        source,
+                        value: s.value.clone(),
+                        title: s.title.clone(),
+                    }
+                });
+                let keys = self
+                    .decks
+                    .iter()
+                    .filter(|d| !d.id.is_empty() || self.decks.len() == 1)
+                    .filter_map(|d| {
+                        d.profile.key_for_live(&id).map(|key| LiveKey {
+                            deck: self.deck_info(d).label(),
+                            key,
+                        })
+                    })
+                    .collect();
+                LiveInfo { id, last, keys }
+            })
+            .collect()
     }
 }
 
@@ -583,6 +629,9 @@ impl Daemon {
                     status: c.status(i),
                 }
             }
+            IpcRequest::ListLive => IpcResponse::Live {
+                tiles: self.core().live_infos(),
+            },
             IpcRequest::ListDecks => IpcResponse::Decks {
                 decks: self.core().deck_infos(),
             },
@@ -795,7 +844,7 @@ impl Daemon {
                 Err(e) => err(e),
             },
             IpcRequest::SimulatePush { id, state } => {
-                let r = self.core().push_live(id, state);
+                let r = self.core().push_live(id, state, "simulator");
                 match r {
                     Ok(()) => {
                         self.refresh.notify_one();
@@ -915,6 +964,10 @@ impl Daemon {
                         s.lan.listen
                     ));
                 }
+                if let Err(e) = s.lan.allow_nets() {
+                    return err(e);
+                }
+                s.lan.allow = s.lan.allow.iter().map(|a| a.trim().to_string()).collect();
                 let mut c = self.core();
                 // Profiles and decks change only through their own requests.
                 s.active_profile = c.settings.active_profile.clone();

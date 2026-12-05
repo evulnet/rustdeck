@@ -34,6 +34,8 @@ async fn token_push_status_profile_asset() {
         key: 4,
         content: Content::Live {
             id: TileId::new("nas.disk").unwrap(),
+            icon: None,
+            bg: None,
             rules: vec![],
         },
         label: None,
@@ -101,6 +103,12 @@ async fn token_push_status_profile_asset() {
         };
         let (ok, out, err) = push("nas.disk", &token);
         assert!(ok && out.contains("pushed"), "{err}");
+        let (ok, out, err) = cli(&h, &["live"]);
+        assert!(ok, "{err}");
+        assert!(
+            out.contains("nas.disk") && out.contains("from nas") && out.contains("key 4"),
+            "{out}"
+        );
         let (ok, _, err) = push("backup.x", &token);
         assert!(!ok && err.contains("403"), "{err}");
         let (ok, _, err) = push("nas.disk", "sd1_bad");
@@ -221,6 +229,17 @@ async fn decks_are_listed_named_and_addressed() {
         assert!(ok, "{err}");
         let (ok, _, err) = cli(&h, &["decks", "forget", "Right"]);
         assert!(!ok && err.contains("plugged in"), "{err}");
+
+        let (ok, out, err) = cli(
+            &h,
+            &["lan", "--allow", "192.0.2.45", "--allow", "198.51.100.0/24"],
+        );
+        assert!(ok, "{err}");
+        assert!(out.contains("192.0.2.45, 198.51.100.0/24"), "{out}");
+        let (ok, _, err) = cli(&h, &["lan", "--allow", "nas.local"]);
+        assert!(!ok && err.contains("bad allow entry"), "{err}");
+        let (ok, out, _) = cli(&h, &["lan", "--allow-any"]);
+        assert!(ok && out.contains("anywhere"), "{out}");
     })
     .await
     .unwrap();

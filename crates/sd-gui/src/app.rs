@@ -150,6 +150,12 @@ pub struct App {
     picker: Option<Picker>,
     /// Deck names as typed in Settings, by deck id.
     deck_names: HashMap<String, String>,
+    /// Every live id the daemon knows (Live tab, and the inspector's status).
+    live_list: Vec<sd_proto::ipc::LiveInfo>,
+    /// Waiting for a key click to put this live id on.
+    placing: Option<TileId>,
+    /// `lan.allow` as typed: comma-separated.
+    lan_allow: String,
     /// The profile's cooldown as typed (ms).
     profile_cooldown: String,
     /// Decoded images the picker's previews need (tile image, rule icons).
@@ -199,6 +205,8 @@ pub enum Reply {
     BackupInspected,
     Restored,
     RuleIcon(usize),
+    LiveIcon,
+    Live,
     AssetForPicker(AssetId),
 }
 
@@ -286,6 +294,7 @@ pub enum Message {
     BrightnessRelease,
     LanEnabled(bool),
     LanListen(String),
+    LanAllow(String),
     SaveSettings,
     SwitchProfile(ProfileName),
     NewProfile(String),
@@ -306,6 +315,12 @@ pub enum Message {
     RuleAdd,
     RuleTest(String),
     RuleIconPicked(usize, Option<PathBuf>),
+    PickLiveIcon,
+    LiveIconPicked(Option<PathBuf>),
+    ClearLiveIcon,
+    /// From the Incoming list: the next key clicked shows this id.
+    PlaceLive(TileId),
+    CancelPlace,
     BackupTokens(bool),
     BackupPick,
     BackupTo(Option<PathBuf>),
@@ -446,6 +461,9 @@ impl App {
             picker: None,
             picker_assets: HashMap::new(),
             deck_names: HashMap::new(),
+            live_list: Vec::new(),
+            placing: None,
+            lan_allow: String::new(),
             profile_cooldown: String::new(),
             trim: None,
             outcome: None,
@@ -699,14 +717,15 @@ impl App {
             .find(|t| matches!(&t.content, Content::Live { id: tid, .. } if tid == id))
     }
 
-    /// Fetch the selected key's rule icons we haven't decoded, so the rules
-    /// editor can tell whether a tint will show.
+    /// Fetch the selected key's icons (resting and rules) we haven't
+    /// decoded, so the editor can tell how a tint will look.
     fn fetch_rule_icons(&self) -> Task<Message> {
         let mut ids: Vec<AssetId> = self
             .form
             .rules
             .iter()
             .filter_map(|r| r.icon.clone())
+            .chain(self.form.image.clone())
             .filter(|id| !self.picker_assets.contains_key(id))
             .collect();
         ids.sort();
@@ -717,40 +736,84 @@ impl App {
         )
     }
 
-    /// Why rule `i`'s tint won't look like a flat colour, if it won't.
-    /// `assume_tint`: judge as if a tint were set (the picker is choosing one).
+    /// The icon a live rule shows: its own, else the tile's resting icon.
+    /// `None` rule = the resting look.
+    fn shown_icon(&self, rule: Option<usize>) -> Option<&AssetId> {
+        rule.and_then(|i| self.form.rules.get(i)?.icon.as_ref())
+            .or(self.form.image.as_ref())
+    }
+
+    /// How a tint would look on that icon, once it's decoded.
+    fn icon_effect(&self, rule: Option<usize>) -> Option<sd_render::svg::TintEffect> {
+        let id = self.shown_icon(rule)?;
+        Some(sd_render::svg::tint_effect(
+            self.picker_assets.get(id)?.first(),
+        ))
+    }
+
+    /// A background colour field, or (when an opaque icon covers the whole
+    /// key, so only a tint can show) a note saying so.
+    fn bg_control<'a>(
+        &self,
+        rule: Option<usize>,
+        value: &'a str,
+        on_input: impl Fn(String) -> Message + 'a,
+        open: Message,
+        clear: Message,
+    ) -> Element<'a, Message> {
+        if !self.bg_covered(rule) {
+            return picker::field("#rrggbb", value, 80.0, on_input, open);
+        }
+        let mut r = row![text("covered by the icon").size(12).style(text::secondary)]
+            .spacing(4)
+            .align_y(Alignment::Center);
+        if !value.trim().is_empty() {
+            r = r.push(button(text("clear").size(12)).on_press(clear));
+        }
+        r.into()
+    }
+
+    /// Whether the icon shown covers the background, so a background colour
+    /// can't show (opaque images only take a tint).
+    fn bg_covered(&self, rule: Option<usize>) -> bool {
+        self.icon_effect(rule) == Some(sd_render::svg::TintEffect::Wash)
+    }
+
+    /// What's off about rule `i`'s tint, if anything. `assume_tint`: judge as
+    /// if a tint were set (the picker is choosing one).
     fn tint_note(&self, i: usize, assume_tint: bool) -> Option<String> {
-        use sd_render::svg::{tint_effect, TintEffect};
         let r = self.form.rules.get(i)?;
         if !assume_tint && r.tint.trim().is_empty() {
             return None;
         }
-        let Some(id) = &r.icon else {
+        if self.shown_icon(Some(i)).is_none() {
             return Some(
-                "A tint recolours the rule's icon, and this rule has no icon, so the tint does \
-                 nothing. Pick an icon, or use bg to colour the whole key."
+                "Icon tint needs an icon: pick one for this rule, or a resting icon for the \
+                 tile above, and the tint recolours it."
                     .into(),
             );
-        };
-        match tint_effect(self.picker_assets.get(id)?.first()) {
-            TintEffect::Shape => None,
-            TintEffect::Brightness { dark: true } => Some(
-                "This icon has no transparent background and is mostly dark, so tinted it looks \
-                 nearly black. Use a PNG or SVG with a transparent background, or a lighter image."
-                    .into(),
-            ),
-            TintEffect::Brightness { dark: false } => Some(
-                "This icon has no transparent background (a JPEG never does), so the tint keeps \
-                 its light and dark, like a one-colour photo. For a flat coloured shape, use a \
-                 PNG or SVG with a transparent background."
-                    .into(),
-            ),
         }
+        None
     }
 
     fn picker_note(&self, t: ColorTarget) -> Option<String> {
+        use sd_render::svg::TintEffect;
         match t {
-            ColorTarget::RuleTint(i) => self.tint_note(i, true),
+            ColorTarget::RuleTint(i) => self.tint_note(i, true).or_else(|| {
+                Some(match self.icon_effect(Some(i))? {
+                    TintEffect::Shape => "The icon has a transparent background, so its shape is \
+                                          filled with this colour."
+                        .into(),
+                    TintEffect::Wash => "The icon has no transparency (a photo, or any JPEG), so \
+                                         this colour is washed over the whole picture."
+                        .into(),
+                })
+            }),
+            ColorTarget::RuleFg(i)
+                if self.form.rules.get(i).is_some_and(|r| r.text.trim().is_empty()) =>
+            {
+                Some("Previewed on a sample title. The colour applies to the pushed title and lines, or this rule's Title.".into())
+            }
             _ => None,
         }
     }
@@ -789,13 +852,22 @@ impl App {
             state.bg = c;
             let rule = sd_proto::rules::first_match(rules, state.rule_value().as_ref());
             let icon = asset(rule.and_then(|r| r.icon.as_ref()));
-            sd_render::render_live_rule(
+            let (id, rest_icon, rest_bg) = match tile.map(|t| &t.content) {
+                Some(Content::Live { id, icon, bg, .. }) => (id.as_str(), icon.as_ref(), *bg),
+                _ => ("", None, None),
+            };
+            sd_render::render_live_tile(
                 PX,
-                &state,
-                rule,
+                id,
+                sd_render::LiveLook {
+                    icon: asset(rest_icon),
+                    bg: rest_bg,
+                    label: tile.and_then(|t| t.label.as_ref()),
+                },
+                Some(&state),
                 None,
+                rule,
                 icon,
-                tile.and_then(|t| t.label.as_ref()),
             )
             .first()
             .clone()
@@ -835,8 +907,9 @@ impl App {
                 }
                 KindChoice::Live => {
                     let state = TileState {
-                        // Only what a rule shows: no made-up pushed title.
-                        title: None,
+                        // Only what a rule shows, except a sample title to
+                        // show off a text colour.
+                        title: matches!(t, ColorTarget::RuleFg(_)).then(|| "Sample".to_string()),
                         value: parse_value(&self.rule_test),
                         ..TileState::default()
                     };
@@ -852,13 +925,20 @@ impl App {
                         }),
                     };
                     let icon = asset(rule.as_ref().and_then(|r| r.icon.as_ref()));
-                    sd_render::render_live_rule(
+                    // The resting look's own colour: show it with no rule.
+                    let rule = if t == ColorTarget::Bg { None } else { rule };
+                    sd_render::render_live_tile(
                         PX,
-                        &state,
-                        rule.as_ref(),
+                        f.live_id.trim(),
+                        sd_render::LiveLook {
+                            icon: asset(f.image.as_ref()),
+                            bg: Color::parse(f.bg.trim()),
+                            label: label.as_ref(),
+                        },
+                        Some(&state),
                         None,
+                        rule.as_ref(),
                         icon,
-                        label.as_ref(),
                     )
                     .first()
                     .clone()
@@ -931,10 +1011,14 @@ impl App {
                         .and_then(iced::window::screenshot)
                         .map(Message::Shot);
                 }
-                return Task::batch([
+                let mut polls = vec![
                     ask(Q::Status, Reply::Status),
                     ask(Q::Previews, Reply::Previews),
-                ]);
+                ];
+                if self.tab == Tab::Live || self.form.kind == KindChoice::Live {
+                    polls.push(ask(Q::ListLive, Reply::Live));
+                }
+                return Task::batch(polls);
             }
             Message::Shot(s) => {
                 if let Some(path) = self.hooks.screenshot.clone() {
@@ -950,8 +1034,65 @@ impl App {
                 return iced::exit();
             }
             Message::Reply(kind, result) => return self.on_reply(kind, result),
-            Message::Tab(t) => self.tab = t,
+            Message::Tab(t) => {
+                self.tab = t;
+                if t == Tab::Live {
+                    return ask(Q::ListLive, Reply::Live);
+                }
+            }
+            Message::PlaceLive(id) => {
+                self.notice = Some(format!("Click an empty key to show {id} on it."));
+                self.placing = Some(id);
+                self.tab = Tab::Keys;
+            }
+            Message::CancelPlace => {
+                self.placing = None;
+                self.notice = None;
+            }
+            Message::PickLiveIcon => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Icons", &["svg", "png", "jpg", "jpeg", "gif"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::LiveIconPicked,
+                );
+            }
+            Message::LiveIconPicked(Some(path)) => match std::fs::read(&path) {
+                Ok(bytes) => {
+                    return ask(
+                        Q::PutAsset {
+                            data_b64: B64.encode(&bytes),
+                        },
+                        Reply::LiveIcon,
+                    );
+                }
+                Err(e) => self.error = Some(format!("{}: {e}", path.display())),
+            },
+            Message::LiveIconPicked(None) => {}
+            Message::ClearLiveIcon => self.form.image = None,
             Message::SelectKey(k) => {
+                if let Some(id) = self.placing.take() {
+                    if self.profile.as_ref().and_then(|p| p.tile(k)).is_some() {
+                        self.error = Some(format!(
+                            "key {k} already shows something; click an empty key, or clear this one first"
+                        ));
+                        self.placing = Some(id);
+                        return Task::none();
+                    }
+                    self.selected = Some(k);
+                    self.load_form();
+                    self.form.kind = KindChoice::Live;
+                    self.form.live_id = id.to_string();
+                    self.form.bg = String::new();
+                    self.notice = Some(format!(
+                        "{id} is on key {k}. Give it an icon and rules here."
+                    ));
+                    return self.save_tile();
+                }
                 self.selected = Some(k);
                 self.load_form();
                 if let Some(p) = self.pending_drop.take() {
@@ -1305,8 +1446,21 @@ impl App {
                     s.lan.listen = l;
                 }
             }
+            Message::LanAllow(a) => self.lan_allow = a,
             Message::SaveSettings => {
-                if let Some(s) = self.settings.clone() {
+                if let Some(mut s) = self.settings.clone() {
+                    s.lan.allow = self
+                        .lan_allow
+                        .split([',', ' '])
+                        .map(str::trim)
+                        .filter(|a| !a.is_empty())
+                        .map(String::from)
+                        .collect();
+                    if let Err(e) = s.lan.allow_nets() {
+                        self.error = Some(e);
+                        return Task::none();
+                    }
+                    self.settings = Some(s.clone());
                     return ask(
                         Q::PutSettings { settings: s },
                         Reply::Saved("settings saved"),
@@ -1505,7 +1659,10 @@ impl App {
                 }
             }
             (Reply::Tokens, R::Tokens { tokens }) => self.tokens = tokens,
-            (Reply::Settings, R::Settings { settings }) => self.settings = Some(settings),
+            (Reply::Settings, R::Settings { settings }) => {
+                self.lan_allow = settings.lan.allow.join(", ");
+                self.settings = Some(settings);
+            }
             (Reply::Profiles, R::Profiles { names, .. }) => self.profiles = names,
             (Reply::Saved(what), R::Ok) => {
                 self.notice = Some(what.to_string());
@@ -1564,6 +1721,14 @@ impl App {
                 }
                 return self.fetch_rule_icons();
             }
+            (Reply::LiveIcon, R::Asset { id }) => {
+                self.form.image = Some(id);
+                return self.fetch_rule_icons();
+            }
+            (Reply::LiveIcon, R::GifOverLimit { .. }) => {
+                self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
+            }
+            (Reply::Live, R::Live { tiles }) => self.live_list = tiles,
             (Reply::RuleIcon(_), R::GifOverLimit { .. }) => {
                 self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
             }
@@ -1634,7 +1799,27 @@ impl App {
             self.view_trim(t)
         } else {
             match self.tab {
-                Tab::Keys => self.view_keys(),
+                Tab::Keys => match &self.placing {
+                    None => self.view_keys(),
+                    Some(id) => column![
+                        container(
+                            row![
+                                text(format!("Click an empty key to show {id} on it.")).size(14),
+                                space::horizontal(),
+                                button("Cancel")
+                                    .on_press(Message::CancelPlace)
+                                    .style(button::secondary),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .padding(8)
+                        .style(container::rounded_box)
+                        .width(Length::Fill),
+                        self.view_keys(),
+                    ]
+                    .spacing(8)
+                    .into(),
+                },
                 Tab::Live => self.view_live(),
                 Tab::Tokens => self.view_tokens(),
                 Tab::Settings => self.view_settings(),
@@ -1853,8 +2038,40 @@ impl App {
             }
             KindChoice::Live => {
                 c = c.push(labeled("Tile id", text_input("nas.disk", &f.live_id).on_input(Message::LiveId).width(220).into())).push(
-                    text("Other machines push state to this id: POST /api/v1/tiles/<id>/state with a token whose scope covers it.").size(12),
+                    text("Other machines push state to this id: POST /api/v1/tiles/<id>/state with a token whose scope covers it. The Live tiles tab lists what's arriving.").size(12),
                 );
+                let seen = self
+                    .live_list
+                    .iter()
+                    .find(|t| t.id.as_str() == f.live_id.trim());
+                c = c.push(
+                    text(match seen.and_then(|t| t.last.as_ref()) {
+                        Some(p) => format!("Last push: {}", describe_push(p)),
+                        None => "Nothing pushed to this id since the daemon started.".into(),
+                    })
+                    .size(13),
+                );
+                let icon_line = match &f.image {
+                    Some(id) => format!("icon {}…", &id.as_str()[..8]),
+                    None => "no icon".into(),
+                };
+                let mut icon_row = row![
+                    text(icon_line).size(13),
+                    button("Choose icon…").on_press(Message::PickLiveIcon),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                if f.image.is_some() {
+                    icon_row = icon_row.push(button("×").on_press(Message::ClearLiveIcon));
+                }
+                c = c
+                    .push(text("Resting look").size(16))
+                    .push(text("Shown before the first push and whenever no rule changes it. Rules below change it for particular values; a rule's tint recolours this icon.").size(12))
+                    .push(labeled("Icon", icon_row.into()))
+                    .push(labeled(
+                        "Background",
+                        self.bg_control(None, &f.bg, Message::Bg, Message::OpenPicker(ColorTarget::Bg), Message::Bg(String::new())),
+                    ));
                 c = c.push(self.view_rules());
             }
         }
@@ -2025,7 +2242,7 @@ impl App {
         let rules = &self.form.rules;
         let mut c = column![
             text("Rules").size(16),
-            text("Tried in order against the pushed `value` (or the title if there's none); the first match sets the look. Empty fields keep what was pushed.").size(12),
+            text("Tried in order against the pushed `value` (or the title if there's none); the first match changes the look. Empty fields keep the resting look and what was pushed.").size(12),
         ]
         .spacing(6);
         for (i, r) in rules.iter().enumerate() {
@@ -2061,9 +2278,18 @@ impl App {
                 .spacing(4)
                 .align_y(Alignment::Center)
                 .into(),
-                None => button("Icon…")
-                    .on_press(Message::Rule(i, RuleEdit::PickIcon))
-                    .into(),
+                None => row![
+                    button("Choose…").on_press(Message::Rule(i, RuleEdit::PickIcon)),
+                    text(if self.form.image.is_some() {
+                        "(the resting icon)"
+                    } else {
+                        "(none)"
+                    })
+                    .size(12),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
             };
             let head = row![
                 text(format!("{}.", i + 1)).width(22),
@@ -2082,37 +2308,46 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center);
+            let small = |t: &'static str| text(t).size(13);
             let look = row![
-                text("show").width(48),
-                picker::field(
-                    "bg #rrggbb",
+                small("Background"),
+                self.bg_control(
+                    Some(i),
                     &r.bg,
-                    90.0,
                     e(RuleEdit::Bg),
                     Message::OpenPicker(ColorTarget::RuleBg(i)),
+                    Message::Rule(i, RuleEdit::Bg(String::new())),
                 ),
+                small("Text colour"),
                 picker::field(
-                    "text #rrggbb",
+                    "#rrggbb",
                     &r.fg,
-                    90.0,
+                    80.0,
                     e(RuleEdit::Fg),
                     Message::OpenPicker(ColorTarget::RuleFg(i)),
                 ),
-                text_input("title text", &r.text)
+                small("Title"),
+                text_input("as pushed", &r.text)
                     .on_input(e(RuleEdit::Text))
                     .width(110),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            let look2 = row![
+                small("Icon"),
                 icon,
+                small("Icon tint"),
                 picker::field(
-                    "tint #rrggbb",
+                    "#rrggbb",
                     &r.tint,
-                    90.0,
+                    80.0,
                     e(RuleEdit::Tint),
                     Message::OpenPicker(ColorTarget::RuleTint(i)),
                 ),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
-            let mut rule_col = column![head, look].spacing(6);
+            let mut rule_col = column![head, look, look2].spacing(6);
             if let Some(n) = self.tint_note(i, false) {
                 rule_col = rule_col.push(text(n).size(12).style(text::warning));
             }
@@ -2216,18 +2451,54 @@ impl App {
             .as_ref()
             .map(|p| p.live_ids().map(|(id, _)| id.clone()).collect())
             .unwrap_or_default();
-        let list = if ids.is_empty() {
-            column![text("No live tiles in this profile. On the Keys tab, set a key to \"Live\" and give it an id.").size(13)]
+        let list = if self.live_list.is_empty() {
+            column![text("Nothing has been pushed since the daemon started, and no key shows a live tile. Create a token on the Tokens tab and push from another machine (see below); the ids it sends show up here, ready to put on a key.").size(13).width(700)]
         } else {
-            ids.iter().fold(column![].spacing(4), |c, id| {
-                let key = self
-                    .profile
-                    .as_ref()
-                    .and_then(|p| p.key_for_live(id))
-                    .unwrap_or(0);
-                c.push(text(format!("{id}  → key {key}")).font(iced::Font::MONOSPACE))
+            self.live_list.iter().fold(column![].spacing(6), |c, t| {
+                let last = match &t.last {
+                    Some(p) => describe_push(p),
+                    None => "waiting for its first push".into(),
+                };
+                let place: Element<_> = if t.keys.is_empty() {
+                    button(text("Put on key…").size(13))
+                        .on_press(Message::PlaceLive(t.id.clone()))
+                        .into()
+                } else {
+                    text(
+                        t.keys
+                            .iter()
+                            .map(|k| {
+                                if self.status.as_ref().is_some_and(|s| s.decks.len() > 1) {
+                                    format!("{} key {}", k.deck, k.key)
+                                } else {
+                                    format!("key {}", k.key)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    )
+                    .size(13)
+                    .into()
+                };
+                c.push(
+                    row![
+                        text(t.id.to_string())
+                            .font(iced::Font::MONOSPACE)
+                            .width(220),
+                        text(last).size(13).width(Length::Fill),
+                        place,
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
             })
         };
+        let list = column![
+            text("Incoming").size(16),
+            text("Every live tile id the daemon has been sent or shows: when it last arrived and which token sent it. Ids not on a key yet can be put on one.").size(12),
+            list,
+        ]
+        .spacing(8);
         let s = &self.sim;
         column![
             text("Live tiles").size(18),
@@ -2397,7 +2668,15 @@ impl App {
                         .on_input(Message::LanListen)
                         .width(220)
                         .into(),
-                ));
+                ))
+                .push(labeled(
+                    "Allow from",
+                    text_input("anyone (e.g. 192.0.2.45, 192.0.2.0/24)", &self.lan_allow)
+                        .on_input(Message::LanAllow)
+                        .width(340)
+                        .into(),
+                ))
+                .push(text("Addresses or ranges that may call the API, checked before the token. Empty: anyone who can reach it. This machine always may.").size(12));
             if wide {
                 c = c.push(
                     text("⚠ Not loopback: other machines can reach the API. It's plain HTTP; tokens limit it to pushing tile state.").size(13),
@@ -2517,6 +2796,24 @@ fn labeled<'a>(label: &'a str, w: Element<'a, Message>) -> Element<'a, Message> 
         .into()
 }
 
+/// "12s ago from nas, value ok".
+fn describe_push(p: &sd_proto::ipc::LivePush) -> String {
+    let what = match (&p.value, &p.title) {
+        (Some(v), _) => format!("value {}", v.as_text()),
+        (None, Some(t)) => format!("title {t:?}"),
+        (None, None) => "no value".into(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!(
+        "{} from {}, {what}",
+        ago(now.saturating_sub(p.secs_ago)),
+        p.source
+    )
+}
+
 fn ago(unix: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2565,17 +2862,50 @@ mod tests {
     #[test]
     fn a_tint_with_nothing_to_tint_is_flagged() {
         let mut a = app();
+        a.form.kind = KindChoice::Live;
         a.form.rules.push(Default::default());
         assert!(a.tint_note(0, false).is_none(), "no tint, nothing to say");
         a.form.rules[0].tint = "#20c040".into();
-        assert!(a.tint_note(0, false).unwrap().contains("no icon"));
+        assert!(a.tint_note(0, false).unwrap().contains("needs an icon"));
+        // The tile's resting icon counts: the tint recolours it.
         let id = AssetId::new(format!("{}.jpg", "b".repeat(64))).unwrap();
-        a.form.rules[0].icon = Some(id.clone());
-        assert!(a.tint_note(0, false).is_none(), "not decoded yet: no guess");
-        let dark = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 10, 10, 255]));
-        a.picker_assets.insert(id, sd_render::Decoded::Still(dark));
-        assert!(a.tint_note(0, false).unwrap().contains("nearly black"));
-        assert!(a.picker_note(ColorTarget::RuleTint(0)).is_some());
+        a.form.image = Some(id.clone());
+        assert!(a.tint_note(0, false).is_none());
+        assert!(!a.bg_covered(Some(0)), "not decoded yet: no guess");
+        let photo = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 10, 10, 255]));
+        a.picker_assets.insert(id, sd_render::Decoded::Still(photo));
+        assert!(a.bg_covered(Some(0)), "an opaque icon hides the background");
+        assert!(a.bg_covered(None));
+        assert!(a
+            .picker_note(ColorTarget::RuleTint(0))
+            .unwrap()
+            .contains("washed"));
+    }
+
+    #[test]
+    fn put_on_key_needs_an_empty_key_then_makes_a_live_tile() {
+        let mut a = app();
+        let mut p = Profile::new(sd_proto::ProfileName::default());
+        p.set_tile(sd_proto::Tile {
+            key: 2,
+            content: Content::default_visual(),
+            label: None,
+            action: None,
+            press_feedback: None,
+            cooldown_ms: None,
+        });
+        a.profile = Some(p);
+        let id = TileId::new("herdr.agent").unwrap();
+        let _ = a.update(Message::PlaceLive(id.clone()));
+        assert_eq!(a.tab, Tab::Keys);
+        let _ = a.update(Message::SelectKey(2));
+        assert!(a.error.is_some(), "key 2 is taken");
+        assert_eq!(a.placing.as_ref(), Some(&id), "still placing");
+        let _ = a.update(Message::SelectKey(5));
+        assert!(a.placing.is_none());
+        assert_eq!(a.selected, Some(5));
+        assert_eq!(a.form.kind, KindChoice::Live);
+        assert_eq!(a.form.live_id, "herdr.agent");
     }
 
     #[test]

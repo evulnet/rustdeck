@@ -117,6 +117,27 @@ enum Cmd {
     /// List, name and forget decks. Each deck keeps its own profile.
     #[command(subcommand)]
     Decks(DecksCmd),
+    /// Every live tile id the daemon has been sent or shows: when it was
+    /// last pushed, by which token, and which keys show it (local).
+    Live,
+    /// Show or change the LAN API listener (local). With no options, shows it.
+    Lan {
+        /// `ip:port` to listen on, e.g. 0.0.0.0:20520 or this machine's LAN IP.
+        /// Anything but loopback makes the API reachable from the network.
+        #[arg(long)]
+        listen: Option<String>,
+        /// Only these addresses / CIDR ranges may call the API, e.g.
+        /// `--allow 192.0.2.45 --allow 192.0.2.0/24`. Loopback always may.
+        #[arg(long)]
+        allow: Vec<String>,
+        /// Remove the allow list: anyone who can reach the listener may call it.
+        #[arg(long, conflicts_with = "allow")]
+        allow_any: bool,
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        #[arg(long)]
+        disable: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -283,6 +304,53 @@ fn run(cli: Cli) -> Result<(), String> {
     let _ = DECK.set(cli.deck.clone());
     match cli.cmd {
         Cmd::Decks(c) => decks(c)?,
+        Cmd::Live => match daemon(IpcRequest::ListLive)? {
+            IpcResponse::Live { tiles } if tiles.is_empty() => {
+                println!("nothing pushed yet, and no key shows a live tile")
+            }
+            IpcResponse::Live { tiles } => print_live(&tiles),
+            r => return Err(format!("unexpected reply {r:?}")),
+        },
+        Cmd::Lan {
+            listen,
+            allow,
+            allow_any,
+            enable,
+            disable,
+        } => {
+            let mut s = match daemon(IpcRequest::GetSettings)? {
+                IpcResponse::Settings { settings } => settings,
+                r => return Err(format!("unexpected reply {r:?}")),
+            };
+            let change = listen.is_some() || !allow.is_empty() || allow_any || enable || disable;
+            if let Some(l) = listen {
+                s.lan.listen = l;
+            }
+            if !allow.is_empty() {
+                s.lan.allow = allow;
+            }
+            if allow_any {
+                s.lan.allow.clear();
+            }
+            if enable || disable {
+                s.lan.enabled = enable;
+            }
+            if change {
+                daemon(IpcRequest::PutSettings {
+                    settings: s.clone(),
+                })?;
+            }
+            println!(
+                "LAN API {} on {}",
+                if s.lan.enabled { "on" } else { "off" },
+                s.lan.listen
+            );
+            if s.lan.allow.is_empty() {
+                println!("allowed from: anywhere that can reach it (token still required)");
+            } else {
+                println!("allowed from: {} (and loopback)", s.lan.allow.join(", "));
+            }
+        }
         Cmd::Paint {
             image,
             key,
@@ -567,6 +635,50 @@ fn run(cli: Cli) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn print_live(tiles: &[sd_proto::ipc::LiveInfo]) {
+    let mut decks: Vec<&str> = tiles
+        .iter()
+        .flat_map(|t| t.keys.iter().map(|k| k.deck.as_str()))
+        .collect();
+    decks.sort();
+    decks.dedup();
+    for t in tiles {
+        let last = match &t.last {
+            None => "never pushed".to_string(),
+            Some(p) => {
+                let what = match (&p.value, &p.title) {
+                    (Some(v), _) => format!("value {}", v.as_text()),
+                    (None, Some(t)) => format!("title {t:?}"),
+                    (None, None) => "no value".into(),
+                };
+                format!("{} ago from {}, {what}", ago(p.secs_ago), p.source)
+            }
+        };
+        let keys = if t.keys.is_empty() {
+            "not on any key".to_string()
+        } else {
+            t.keys
+                .iter()
+                .map(|k| match decks.len() {
+                    0 | 1 => format!("key {}", k.key),
+                    _ => format!("{} key {}", k.deck, k.key),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        println!("{:<28} {last:<44} {keys}", t.id.as_str());
+    }
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
+    }
 }
 
 fn print_decks(decks: &[sd_proto::ipc::DeckInfo], current: Option<&str>) {

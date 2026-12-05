@@ -60,54 +60,45 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Result<RgbaImage, RenderError> {
     Ok(out)
 }
 
+/// How strongly a colour wash covers an opaque image.
+pub const WASH: f32 = 0.5;
+
 /// Recolour an icon. An image with transparency keeps its shape (alpha) and
-/// becomes `color`; an opaque one keeps its brightness, in `color`.
+/// becomes `color`; an opaque one (a photo, any JPEG) gets a wash of `color`
+/// over the whole picture, so its detail still shows.
 pub fn tint(img: &RgbaImage, color: Color) -> RgbaImage {
-    let [r, g, b] = color.0;
-    let has_alpha = has_transparency(img);
+    let shape = tint_effect(img) == TintEffect::Shape;
+    let c = color.0.map(f32::from);
     let mut out = img.clone();
     for p in out.pixels_mut() {
-        let [pr, pg, pb, a] = p.0;
-        p.0 = if has_alpha {
-            [r, g, b, a]
+        let [r, g, b, a] = p.0;
+        p.0 = if shape {
+            [color.0[0], color.0[1], color.0[2], a]
         } else {
-            let lum =
-                (0.2126 * f32::from(pr) + 0.7152 * f32::from(pg) + 0.0722 * f32::from(pb)) / 255.0;
-            let s = |c: u8| (f32::from(c) * lum).round() as u8;
-            [s(r), s(g), s(b), a]
+            let mix = |v: u8, c: f32| (f32::from(v) * (1.0 - WASH) + c * WASH).round() as u8;
+            [mix(r, c[0]), mix(g, c[1]), mix(b, c[2]), a]
         };
     }
     out
 }
 
-fn has_transparency(img: &RgbaImage) -> bool {
-    img.pixels().any(|p| p.0[3] < 250)
-}
-
 /// What [`tint`] will do to an image, so an editor can say so up front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TintEffect {
-    /// It has transparency: the shape is filled with the colour.
+    /// It has transparency: the shape is filled with the colour, and a
+    /// background colour shows around it.
     Shape,
-    /// It's opaque: its light and dark are kept, in the colour. `dark` means
-    /// it's mostly dark, so the result will look nearly black.
-    Brightness { dark: bool },
+    /// It's opaque: the colour is washed over the whole picture, and it
+    /// covers whatever background is behind it.
+    Wash,
 }
 
 pub fn tint_effect(img: &RgbaImage) -> TintEffect {
-    if has_transparency(img) {
-        return TintEffect::Shape;
+    if img.pixels().any(|p| p.0[3] < 250) {
+        TintEffect::Shape
+    } else {
+        TintEffect::Wash
     }
-    let n = (img.width() as f64 * img.height() as f64).max(1.0);
-    let mean = img
-        .pixels()
-        .map(|p| {
-            let [r, g, b, _] = p.0.map(f64::from);
-            (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-        })
-        .sum::<f64>()
-        / n;
-    TintEffect::Brightness { dark: mean < 0.3 }
 }
 
 #[cfg(test)]
@@ -175,10 +166,8 @@ mod tests {
     fn tint_effect_is_predicted() {
         let shape = rasterize(CIRCLE.as_bytes(), 20).unwrap();
         assert_eq!(tint_effect(&shape), TintEffect::Shape);
-        let dark = RgbaImage::from_pixel(4, 4, image::Rgba([20, 20, 30, 255]));
-        assert_eq!(tint_effect(&dark), TintEffect::Brightness { dark: true });
-        let light = RgbaImage::from_pixel(4, 4, image::Rgba([220, 210, 200, 255]));
-        assert_eq!(tint_effect(&light), TintEffect::Brightness { dark: false });
+        let photo = RgbaImage::from_pixel(4, 4, image::Rgba([20, 20, 30, 255]));
+        assert_eq!(tint_effect(&photo), TintEffect::Wash);
     }
 
     #[test]
@@ -192,11 +181,11 @@ mod tests {
             image::Rgba(if x == 0 { [255; 4] } else { [0, 0, 0, 255] })
         });
         let t = tint(&opaque, Color([200, 100, 0]));
+        assert_eq!(t.get_pixel(0, 0).0, [228, 178, 128, 255], "white, washed");
         assert_eq!(
-            t.get_pixel(0, 0).0,
-            [200, 100, 0, 255],
-            "white takes the colour"
+            t.get_pixel(1, 0).0,
+            [100, 50, 0, 255],
+            "black takes the colour too: a dark photo never tints to black"
         );
-        assert_eq!(t.get_pixel(1, 0).0, [0, 0, 0, 255], "black stays black");
     }
 }

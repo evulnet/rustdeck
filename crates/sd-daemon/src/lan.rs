@@ -22,12 +22,30 @@ pub const MAX_BODY: usize = 2 * 1024 * 1024;
 pub const RATE_PER_SEC: f64 = 4.0;
 pub const RATE_BURST: f64 = 8.0;
 
-pub fn router(d: Arc<Daemon>) -> Router {
+pub fn router(d: Arc<Daemon>, allow: Vec<sd_proto::ipc::AllowNet>) -> Router {
+    let allow = Arc::new(allow);
     Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/tiles", get(list_tiles))
         .route("/api/v1/tiles/{id}/state", post(push_state))
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(axum::middleware::from_fn(
+            move |peer: axum::extract::ConnectInfo<std::net::SocketAddr>,
+                  req: axum::extract::Request,
+                  next: axum::middleware::Next| {
+                let allow = allow.clone();
+                async move {
+                    // Before anything else, the token included.
+                    if !sd_proto::ipc::lan_allows(&allow, peer.0.ip()) {
+                        return error(
+                            StatusCode::FORBIDDEN,
+                            format!("{} is not in lan.allow", peer.0.ip()),
+                        );
+                    }
+                    next.run(req).await
+                }
+            },
+        ))
         .with_state(d)
 }
 
@@ -161,7 +179,7 @@ async fn push_state(
                 format!("rate limit: {RATE_PER_SEC}/s per tile"),
             );
         }
-        if let Err(e) = c.push_live(id, state) {
+        if let Err(e) = c.push_live(id, state, &token.label) {
             let code = if e.starts_with("too many") {
                 StatusCode::TOO_MANY_REQUESTS
             } else {

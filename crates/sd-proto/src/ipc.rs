@@ -86,6 +86,9 @@ pub enum IpcRequest {
     },
     /// Every deck the daemon knows: attached now, or remembered from before.
     ListDecks,
+    /// Every live tile id: pushed to the daemon (on a key or not) or on a
+    /// key of some deck's profile, with the last push and who sent it.
+    ListLive,
     /// Give a deck a name (`None` clears it). `deck` is an id or a name.
     RenameDeck {
         deck: String,
@@ -168,6 +171,39 @@ pub enum IpcResponse {
     Decks {
         decks: Vec<DeckInfo>,
     },
+    Live {
+        tiles: Vec<LiveInfo>,
+    },
+}
+
+/// A live tile id, as `ListLive` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveInfo {
+    pub id: crate::TileId,
+    /// The last push, if any since the daemon started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LivePush>,
+    /// Where it's shown: one entry per deck and key.
+    #[serde(default)]
+    pub keys: Vec<LiveKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LivePush {
+    pub secs_ago: u64,
+    /// The token's label, or "simulator" for the GUI's simulated pushes.
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<crate::StateValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveKey {
+    /// The deck's label (its name, or model and serial tail).
+    pub deck: String,
+    pub key: u8,
 }
 
 /// One deck, attached or remembered.
@@ -335,6 +371,76 @@ pub struct LanSettings {
     /// Loopback by default. Binding wider is the user's explicit choice.
     #[serde(default = "default_listen")]
     pub listen: String,
+    /// Addresses or CIDR ranges (`192.0.2.45`, `192.0.2.0/24`, `fd00::/8`)
+    /// allowed to call the LAN API. Empty = anyone who can reach the
+    /// listener. Loopback is always allowed. Checked before the token.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+}
+
+impl LanSettings {
+    /// `allow`, parsed; the first bad entry is an error.
+    pub fn allow_nets(&self) -> Result<Vec<AllowNet>, String> {
+        self.allow.iter().map(|s| AllowNet::parse(s)).collect()
+    }
+}
+
+/// One `lan.allow` entry: an address and prefix length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllowNet {
+    pub addr: std::net::IpAddr,
+    pub prefix: u8,
+}
+
+impl AllowNet {
+    pub fn parse(s: &str) -> Result<AllowNet, String> {
+        let s = s.trim();
+        let bad = || format!("bad allow entry {s:?} (want an IP or CIDR, e.g. 192.0.2.0/24)");
+        let (a, p) = match s.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (s, None),
+        };
+        let addr: std::net::IpAddr = a.parse().map_err(|_| bad())?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match p {
+            None => max,
+            Some(p) => p.parse::<u8>().ok().filter(|p| *p <= max).ok_or_else(bad)?,
+        };
+        Ok(AllowNet { addr, prefix })
+    }
+
+    pub fn contains(&self, ip: std::net::IpAddr) -> bool {
+        use std::net::IpAddr;
+        let ip = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+            v4 => v4,
+        };
+        let (a, b, bits) = match (self.addr, ip) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => (
+                u128::from(u32::from(a)) << 96,
+                u128::from(u32::from(b)) << 96,
+                self.prefix,
+            ),
+            (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a), u128::from(b), self.prefix),
+            _ => return false,
+        };
+        if bits == 0 {
+            return true;
+        }
+        let mask = u128::MAX << (128 - u32::from(bits));
+        a & mask == b & mask
+    }
+}
+
+/// Whether `ip` may call the LAN API under `allow` (empty = everyone).
+pub fn lan_allows(allow: &[AllowNet], ip: std::net::IpAddr) -> bool {
+    let local = match ip {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map_or(ip.is_loopback(), |v4| v4.is_loopback()),
+        _ => ip.is_loopback(),
+    };
+    allow.is_empty() || local || allow.iter().any(|n| n.contains(ip))
 }
 
 fn yes() -> bool {
@@ -350,6 +456,7 @@ impl Default for LanSettings {
         LanSettings {
             enabled: true,
             listen: default_listen(),
+            allow: Vec::new(),
         }
     }
 }
@@ -357,6 +464,31 @@ impl Default for LanSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allow_list_matches_addresses_and_ranges() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let nets = |v: &[&str]| {
+            v.iter()
+                .map(|s| AllowNet::parse(s).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let one = nets(&["192.0.2.45"]);
+        assert!(lan_allows(&one, ip("192.0.2.45")));
+        assert!(!lan_allows(&one, ip("192.0.2.46")));
+        assert!(lan_allows(&one, ip("127.0.0.1")), "loopback always");
+        assert!(lan_allows(&one, ip("::ffff:192.0.2.45")), "v4-mapped");
+        let range = nets(&["192.0.2.0/24", "fd00::/8"]);
+        assert!(lan_allows(&range, ip("192.0.2.200")));
+        assert!(!lan_allows(&range, ip("192.0.3.1")));
+        assert!(lan_allows(&range, ip("fd12::1")));
+        assert!(!lan_allows(&range, ip("fe80::1")));
+        assert!(lan_allows(&[], ip("203.0.113.9")), "empty = anyone");
+        assert!(lan_allows(&nets(&["0.0.0.0/0"]), ip("8.8.8.8")));
+        for bad in ["192.0.2", "192.0.2.0/33", "nas", "::/129", ""] {
+            assert!(AllowNet::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn wire_format_is_tagged() {
