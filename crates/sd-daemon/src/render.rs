@@ -63,12 +63,14 @@ impl RenderCache {
         profile: &Profile,
         live: &HashMap<TileId, TileState>,
         stale: &HashSet<TileId>,
+        toggled: &HashSet<u8>,
         assets: &AssetStore,
     ) -> Vec<Arc<RenderedKey>> {
         let mut next = HashMap::new();
         let out = (0..kind.key_count())
             .map(|key| {
-                let tile = profile.tile(key);
+                let flipped = shown(profile, toggled, key);
+                let tile = flipped.as_ref().or(profile.tile(key));
                 let (state, is_stale) = match tile.map(|t| &t.content) {
                     Some(Content::Live { id, .. }) => (live.get(id), stale.contains(id)),
                     _ => (None, false),
@@ -90,6 +92,17 @@ impl RenderCache {
     }
 }
 
+/// Key `key`'s tile in its second state, if it is a toggle that is on.
+fn shown(profile: &Profile, toggled: &HashSet<u8>, key: u8) -> Option<Tile> {
+    if !toggled.contains(&key) {
+        return None;
+    }
+    profile
+        .tile(key)
+        .filter(|t| t.toggle.is_some())
+        .map(Tile::toggled)
+}
+
 /// Every frame of key `key` as PNGs, for the GUI's animated preview. Rendered
 /// on demand (not kept), since only an open GUI ever asks.
 pub fn preview_frames(
@@ -97,10 +110,12 @@ pub fn preview_frames(
     profile: &Profile,
     live: &HashMap<TileId, TileState>,
     stale: &HashSet<TileId>,
+    toggled: &HashSet<u8>,
     assets: &AssetStore,
     key: u8,
 ) -> Vec<(Vec<u8>, std::time::Duration)> {
-    let tile = profile.tile(key);
+    let flipped = shown(profile, toggled, key);
+    let tile = flipped.as_ref().or(profile.tile(key));
     let (state, is_stale) = match tile.map(|t| &t.content) {
         Some(Content::Live { id, .. }) => (live.get(id), stale.contains(id)),
         _ => (None, false),

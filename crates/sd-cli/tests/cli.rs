@@ -43,6 +43,8 @@ async fn token_push_status_profile_asset() {
         action: None,
         press_feedback: None,
         cooldown_ms: None,
+        long_press: None,
+        toggle: None,
     });
     sd_config::ProfileStore::new(paths.profiles_dir())
         .save(&p)

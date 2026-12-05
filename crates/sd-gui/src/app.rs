@@ -167,6 +167,7 @@ pub struct App {
     icon_previews: Vec<(&'static str, img::Handle)>,
     /// The profile's cooldown as typed (ms).
     profile_cooldown: String,
+    profile_long_press: String,
     /// Decoded images the picker's previews need (tile image, rule icons).
     picker_assets: HashMap<AssetId, sd_render::Decoded>,
     trim: Option<TrimPrompt>,
@@ -215,6 +216,7 @@ pub enum Reply {
     Restored,
     RuleIcon(usize),
     LiveIcon,
+    ToggleImage,
     Live,
     IconFor(IconTarget),
     AssetForPicker(AssetId),
@@ -269,6 +271,14 @@ pub enum Message {
     Press(PressChoice),
     ProfilePress(PressFeedback),
     Cooldown(String),
+    ToggleOn(bool),
+    ToggleBg(String),
+    ToggleLabel(String),
+    PickToggleImage,
+    ToggleImagePicked(Option<PathBuf>),
+    ClearToggleImage,
+    ProfileLongPress(String),
+    ProfileLongPressSave,
     ProfileCooldown(String),
     ProfileCooldownSave,
     EditCrop,
@@ -409,6 +419,7 @@ fn parse_picker_target(s: &str) -> Option<ColorTarget> {
         "rule-bg" => ColorTarget::RuleBg(n),
         "rule-fg" => ColorTarget::RuleFg(n),
         "rule-tint" => ColorTarget::RuleTint(n),
+        "toggle-bg" => ColorTarget::ToggleBg,
         _ => return None,
     })
 }
@@ -418,17 +429,23 @@ fn parse_picker_target(s: &str) -> Option<ColorTarget> {
 pub enum Slot {
     /// The normal press.
     Main,
+    /// Holding the key.
+    Long,
+    /// A toggle key's press while in its second state.
+    Second,
 }
 
 fn slot_form(f: &mut TileForm, slot: Slot) -> &mut crate::form::ActionForm {
     match slot {
         Slot::Main => &mut f.action,
+        Slot::Long => &mut f.long_press,
+        Slot::Second => &mut f.toggle_action,
     }
 }
 
 impl Slot {
-    pub const COUNT: usize = 1;
-    pub const ALL: [Slot; Slot::COUNT] = [Slot::Main];
+    pub const COUNT: usize = 3;
+    pub const ALL: [Slot; Slot::COUNT] = [Slot::Main, Slot::Long, Slot::Second];
     fn i(self) -> usize {
         self as usize
     }
@@ -483,6 +500,8 @@ pub enum IconTarget {
     Resting,
     /// Rule `n`'s icon.
     Rule(usize),
+    /// A toggle key's second-state image.
+    Toggle,
 }
 
 /// A deck in the top-bar picker.
@@ -507,6 +526,7 @@ fn color_message(t: ColorTarget, hex: String) -> Message {
         ColorTarget::RuleBg(i) => Message::Rule(i, RuleEdit::Bg(hex)),
         ColorTarget::RuleFg(i) => Message::Rule(i, RuleEdit::Fg(hex)),
         ColorTarget::RuleTint(i) => Message::Rule(i, RuleEdit::Tint(hex)),
+        ColorTarget::ToggleBg => Message::ToggleBg(hex),
     }
 }
 
@@ -556,6 +576,7 @@ impl App {
             icons_for: None,
             icon_previews: Vec::new(),
             profile_cooldown: String::new(),
+            profile_long_press: String::new(),
             trim: None,
             outcome: None,
             tokens: Vec::new(),
@@ -656,6 +677,8 @@ impl App {
     fn act(&self, slot: Slot) -> &crate::form::ActionForm {
         match slot {
             Slot::Main => &self.form.action,
+            Slot::Long => &self.form.long_press,
+            Slot::Second => &self.form.toggle_action,
         }
     }
 
@@ -811,6 +834,7 @@ impl App {
             ColorTarget::RuleBg(i) => rule(i, |r| &r.bg),
             ColorTarget::RuleFg(i) => rule(i, |r| &r.fg),
             ColorTarget::RuleTint(i) => rule(i, |r| &r.tint),
+            ColorTarget::ToggleBg => self.form.toggle_bg.clone(),
         }
     }
 
@@ -961,6 +985,7 @@ impl App {
         self.form
             .image
             .iter()
+            .chain(self.form.toggle_image.iter())
             .cloned()
             .chain(self.form.rules.iter().filter_map(|r| r.icon.clone()))
             .collect()
@@ -1017,6 +1042,20 @@ impl App {
                     }
                 }
                 ColorTarget::SimBg => {}
+                ColorTarget::ToggleBg => {
+                    // Preview the second state.
+                    f.toggle_bg = hex;
+                    if !f.toggle_bg.trim().is_empty() {
+                        f.bg = f.toggle_bg.clone();
+                    }
+                    if let Some(i) = f.toggle_image.clone() {
+                        f.image = Some(i);
+                        f.crop = None;
+                    }
+                    if !f.toggle_label.trim().is_empty() {
+                        f.label_text = f.toggle_label.clone();
+                    }
+                }
             }
             let label = (!f.label_text.trim().is_empty()).then(|| sd_proto::Label {
                 text: f.label_text.clone(),
@@ -1336,6 +1375,57 @@ impl App {
             },
             Message::Press(c) => self.form.press = c,
             Message::Cooldown(s) => self.form.cooldown = s,
+            Message::ToggleOn(on) => self.form.toggle_on = on,
+            Message::ToggleBg(s) => self.form.toggle_bg = s,
+            Message::ToggleLabel(s) => self.form.toggle_label = s,
+            Message::ClearToggleImage => self.form.toggle_image = None,
+            Message::PickToggleImage => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Images", &["svg", "png", "jpg", "jpeg", "gif"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::ToggleImagePicked,
+                );
+            }
+            Message::ToggleImagePicked(Some(path)) => match std::fs::read(&path) {
+                Ok(bytes) => {
+                    return ask(
+                        Q::PutAsset {
+                            data_b64: B64.encode(&bytes),
+                        },
+                        Reply::ToggleImage,
+                    );
+                }
+                Err(e) => self.error = Some(format!("{}: {e}", path.display())),
+            },
+            Message::ToggleImagePicked(None) => {}
+            Message::ProfileLongPress(s) => self.profile_long_press = s,
+            Message::ProfileLongPressSave => {
+                let ms = match self.profile_long_press.trim() {
+                    "" => sd_proto::profile::DEFAULT_LONG_PRESS_MS,
+                    s => match s.parse::<u32>() {
+                        Ok(ms) if (200..=5000).contains(&ms) => ms,
+                        _ => {
+                            self.error = Some("long press: 200 to 5000 ms".into());
+                            return Task::none();
+                        }
+                    },
+                };
+                if let Some(p) = &self.profile {
+                    let mut p = p.clone();
+                    p.long_press_ms = ms;
+                    self.profile = Some(p.clone());
+                    self.profile_long_press = ms.to_string();
+                    return ask(
+                        Q::PutProfile { profile: p },
+                        Reply::Saved("long press saved"),
+                    );
+                }
+            }
             Message::ProfileCooldown(s) => self.profile_cooldown = s,
             Message::ProfileCooldownSave => {
                 let ms = match crate::form::parse_cooldown(&self.profile_cooldown) {
@@ -1789,6 +1879,7 @@ impl App {
             (Reply::Profile, R::Profile { profile }) => {
                 self.brightness = profile.brightness;
                 self.profile_cooldown = profile.cooldown_ms.to_string();
+                self.profile_long_press = profile.long_press_ms.to_string();
                 self.profile = Some(profile);
                 if self.crop.is_none() {
                     self.load_form();
@@ -1921,6 +2012,10 @@ impl App {
                 }
                 return self.fetch_rule_icons();
             }
+            (Reply::ToggleImage, R::Asset { id }) => self.form.toggle_image = Some(id),
+            (Reply::ToggleImage, R::GifOverLimit { .. }) => {
+                self.error = Some("that GIF is too big (300 frames / 4 MB)".into());
+            }
             (Reply::LiveIcon, R::Asset { id }) => {
                 self.form.image = Some(id);
                 return self.fetch_rule_icons();
@@ -1937,6 +2032,7 @@ impl App {
                         self.form.crop = None;
                     }
                     IconTarget::Resting => self.form.image = Some(id),
+                    IconTarget::Toggle => self.form.toggle_image = Some(id),
                     IconTarget::Rule(i) => {
                         if let Some(r) = self.form.rules.get_mut(i) {
                             r.icon = Some(id);
@@ -2211,6 +2307,21 @@ impl App {
                 .into(),
             ),
             text("After a key's action runs, pressing it again within this time does nothing, so a script can't be fired in a burst. Keys can override it.").size(12).width(480),
+            labeled(
+                "Long press",
+                row![
+                    text_input("500", &self.profile_long_press)
+                        .on_input(Message::ProfileLongPress)
+                        .on_submit(Message::ProfileLongPressSave)
+                        .width(80),
+                    text("ms"),
+                    button("Save").on_press(Message::ProfileLongPressSave),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            ),
+            text("How long a key with a long-press action must be held. Such keys run their normal action on release instead of on press.").size(12).width(480),
         ]
         .spacing(10)
         .width(Length::Shrink);
@@ -2408,6 +2519,10 @@ impl App {
                     .into(),
                 ));
             c = c.push(self.view_action(Slot::Main, "Action"));
+            c = c.push(self.view_action(Slot::Long, "Long press"));
+            if f.kind == KindChoice::Visual {
+                c = c.push(self.view_toggle());
+            }
         }
         let mut actions = row![
             button("Apply")
@@ -2437,6 +2552,54 @@ impl App {
             }
         }
         c.padding(4).into()
+    }
+
+    /// A visual key's second state: on, its look and its action.
+    fn view_toggle(&self) -> Element<'_, Message> {
+        let f = &self.form;
+        let mut c = column![checkbox(f.toggle_on)
+            .label("Toggle key (two states)")
+            .on_toggle(Message::ToggleOn)]
+        .spacing(8);
+        if !f.toggle_on {
+            return c.into();
+        }
+        let img_line = match &f.toggle_image {
+            Some(id) => format!("image {}…", &id.as_str()[..8]),
+            None => "same image".into(),
+        };
+        let mut btns = row![
+            text(img_line).size(13),
+            button("Choose…").on_press(Message::PickToggleImage),
+            button("Library…").on_press(Message::OpenIcons(IconTarget::Toggle)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if f.toggle_image.is_some() {
+            btns = btns.push(button("×").on_press(Message::ClearToggleImage));
+        }
+        c = c
+            .push(text("Each press runs the current state's action and flips to the other state. Empty fields keep the first state's look.").size(12))
+            .push(labeled("Image", btns.into()))
+            .push(labeled(
+                "Background",
+                picker::field(
+                    "same",
+                    &f.toggle_bg,
+                    100.0,
+                    Message::ToggleBg,
+                    Message::OpenPicker(ColorTarget::ToggleBg),
+                ),
+            ))
+            .push(labeled(
+                "Label",
+                text_input("same", &f.toggle_label)
+                    .on_input(Message::ToggleLabel)
+                    .width(220)
+                    .into(),
+            ))
+            .push(self.view_action(Slot::Second, "Second state's action"));
+        c.into()
     }
 
     /// One of the key's actions: the kind, then its fields.
@@ -3283,6 +3446,8 @@ mod tests {
                 }),
                 press_feedback: None,
                 cooldown_ms: None,
+                long_press: None,
+                toggle: None,
             });
         }
         a.profile = Some(p);
@@ -3420,6 +3585,8 @@ mod tests {
             action: None,
             press_feedback: None,
             cooldown_ms: None,
+            long_press: None,
+            toggle: None,
         });
         a.profile = Some(p);
         let id = TileId::new("herdr.agent").unwrap();

@@ -3,7 +3,7 @@
 //! A restored state is shown greyed out ("stale") until its pusher sends a
 //! fresh one: the daemon can't know whether it is still true.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,7 +19,16 @@ const MAX_SAVED_IMAGE_B64: usize = 256 * 1024;
 struct Saved {
     #[serde(default)]
     live: BTreeMap<String, SavedLive>,
+    /// Toggle keys in their second state: (deck id, profile, key).
+    #[serde(default)]
+    toggled: Vec<(String, String, u8)>,
 }
+
+/// Toggle keys in their second state: (deck id, profile, key).
+pub type Toggled = HashSet<(String, String, u8)>;
+
+/// More toggled keys than this in the file means it isn't ours.
+const MAX_TOGGLED: usize = 4096;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SavedLive {
@@ -28,7 +37,7 @@ struct SavedLive {
     source: String,
 }
 
-pub fn load(path: &Path, max: usize) -> HashMap<TileId, (TileState, Seen)> {
+pub fn load(path: &Path, max: usize) -> (HashMap<TileId, (TileState, Seen)>, Toggled) {
     let saved: Saved = match std::fs::read(path) {
         Ok(b) => match serde_json::from_slice(&b) {
             Ok(s) => s,
@@ -37,12 +46,13 @@ pub fn load(path: &Path, max: usize) -> HashMap<TileId, (TileState, Seen)> {
                     "{}: {e}; starting without saved live states",
                     path.display()
                 );
-                return HashMap::new();
+                return Default::default();
             }
         },
-        Err(_) => return HashMap::new(),
+        Err(_) => return Default::default(),
     };
-    saved
+    let toggled = saved.toggled.into_iter().take(MAX_TOGGLED).collect();
+    let live = saved
         .live
         .into_iter()
         .filter_map(|(id, s)| {
@@ -56,13 +66,15 @@ pub fn load(path: &Path, max: usize) -> HashMap<TileId, (TileState, Seen)> {
             Some((id, (s.state, seen)))
         })
         .take(max)
-        .collect()
+        .collect();
+    (live, toggled)
 }
 
 pub fn save(
     path: &Path,
     live: &HashMap<TileId, TileState>,
     seen: &HashMap<TileId, Seen>,
+    toggled: &Toggled,
 ) -> std::io::Result<()> {
     let saved = Saved {
         live: live
@@ -94,6 +106,11 @@ pub fn save(
                 )
             })
             .collect(),
+        toggled: {
+            let mut t: Vec<_> = toggled.iter().cloned().collect();
+            t.sort();
+            t
+        },
     };
     let bytes = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     if let Some(dir) = path.parent() {

@@ -14,7 +14,7 @@ pub use color::Color;
 pub use ids::{AssetId, IdError, ProfileName, TileId};
 pub use profile::{
     Action, Content, Crop, Fit, HttpMethod, Label, LabelPosition, PressFeedback, Profile, Tile,
-    SCHEMA_VERSION,
+    Toggle, SCHEMA_VERSION,
 };
 pub use rules::{Rule, StateValue};
 pub use state::{Line, TileState};

@@ -29,8 +29,19 @@ pub struct Profile {
     /// override it. Press feedback still shows.
     #[serde(default = "default_cooldown_ms")]
     pub cooldown_ms: u32,
+    /// Holding a key at least this long runs its `long_press` action
+    /// (keys without one are unaffected).
+    #[serde(default = "default_long_press_ms")]
+    pub long_press_ms: u32,
     #[serde(default)]
     pub tiles: Vec<Tile>,
+}
+
+pub const DEFAULT_LONG_PRESS_MS: u32 = 500;
+pub const LONG_PRESS_RANGE_MS: std::ops::RangeInclusive<u32> = 200..=5000;
+
+fn default_long_press_ms() -> u32 {
+    DEFAULT_LONG_PRESS_MS
 }
 
 pub const DEFAULT_COOLDOWN_MS: u32 = 250;
@@ -93,6 +104,7 @@ impl Profile {
             brightness: default_brightness(),
             press_feedback: PressFeedback::default(),
             cooldown_ms: DEFAULT_COOLDOWN_MS,
+            long_press_ms: DEFAULT_LONG_PRESS_MS,
             tiles: Vec::new(),
         }
     }
@@ -117,6 +129,11 @@ impl Profile {
                     .collect(),
                 Content::Visual { .. } => vec![],
             })
+            .chain(
+                self.tiles
+                    .iter()
+                    .filter_map(|t| t.toggle.as_ref()?.image.clone()),
+            )
             .collect();
         ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         ids.dedup();
@@ -178,6 +195,13 @@ impl Profile {
             return invalid("brightness must be 0..=100");
         }
         let too_long = |ms: u32| ms > MAX_COOLDOWN_MS;
+        if !LONG_PRESS_RANGE_MS.contains(&self.long_press_ms) {
+            return invalid(format!(
+                "long_press_ms must be {}..={}",
+                LONG_PRESS_RANGE_MS.start(),
+                LONG_PRESS_RANGE_MS.end()
+            ));
+        }
         if too_long(self.cooldown_ms)
             || self
                 .tiles
@@ -227,6 +251,29 @@ pub struct Tile {
     /// Overrides the profile's `cooldown_ms` for this key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown_ms: Option<u32>,
+    /// Runs instead of `action` when the key is held for the profile's
+    /// `long_press_ms`. With one set, `action` runs on release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_press: Option<Action>,
+    /// Makes this a toggle key: each press runs the current state's action
+    /// and flips to the other state. Visual keys only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle: Option<Box<Toggle>>,
+}
+
+/// A toggle key's second state. Unset fields are the first state's.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Toggle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<AssetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Label>,
+    /// What a press does while the key is in this state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
 }
 
 impl Tile {
@@ -238,6 +285,8 @@ impl Tile {
             action: None,
             press_feedback: None,
             cooldown_ms: None,
+            long_press: None,
+            toggle: None,
         }
     }
 
@@ -267,7 +316,46 @@ impl Tile {
         if let Some(a) = &self.action {
             a.validate()?;
         }
+        if let Some(a) = &self.long_press {
+            a.validate()?;
+        }
+        if let Some(t) = &self.toggle {
+            if !matches!(self.content, Content::Visual { .. }) {
+                return invalid(format!("key {}: only image keys can toggle", self.key));
+            }
+            if let Some(l) = &t.label {
+                l.validate()?;
+            }
+            if let Some(a) = &t.action {
+                a.validate()?;
+            }
+        }
         Ok(())
+    }
+
+    /// The tile as its toggle's second state shows it: the second state's
+    /// image, background and label over the first's. Same key and actions.
+    pub fn toggled(&self) -> Tile {
+        let mut t = self.clone();
+        if let (
+            Some(tg),
+            Content::Visual {
+                image, bg, crop, ..
+            },
+        ) = (&self.toggle, &mut t.content)
+        {
+            if tg.image.is_some() {
+                *image = tg.image.clone();
+                *crop = None;
+            }
+            if let Some(c) = tg.bg {
+                *bg = c;
+            }
+            if tg.label.is_some() {
+                t.label = tg.label.clone();
+            }
+        }
+        t
     }
 }
 
@@ -723,6 +811,8 @@ action = { type = "command", argv = ["notify-send", "hi"] }
             action: None,
             press_feedback: None,
             cooldown_ms: None,
+            long_press: None,
+            toggle: None,
         });
         assert!(p.validate(15).unwrap_err().0.contains("two keys"));
 

@@ -30,6 +30,8 @@ pub enum Target {
     RuleBg(usize),
     RuleFg(usize),
     RuleTint(usize),
+    /// A toggle key's second-state background.
+    ToggleBg,
 }
 
 impl Target {
@@ -41,6 +43,7 @@ impl Target {
             Target::RuleBg(i) => format!("Rule {}: background", i + 1),
             Target::RuleFg(i) => format!("Rule {}: text colour", i + 1),
             Target::RuleTint(i) => format!("Rule {}: icon tint", i + 1),
+            Target::ToggleBg => "Second state: background".into(),
         }
     }
 

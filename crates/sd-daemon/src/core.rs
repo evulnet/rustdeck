@@ -27,6 +27,13 @@ use tokio::sync::Notify;
 use crate::device::{Command, DeviceHub, Event, KeyFrames};
 use crate::render::{RenderCache, RenderedKey};
 
+/// Which of a key's actions a press runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Short,
+    Long,
+}
+
 /// When a live state arrived, and from whom.
 #[derive(Debug, Clone)]
 pub struct Seen {
@@ -56,6 +63,8 @@ pub struct DeckState {
     pub rendered: Vec<Option<Arc<RenderedKey>>>,
     /// Keys currently held down.
     pub held: Vec<bool>,
+    /// When a key with a long press went down, until that press is decided.
+    pub down_at: Vec<Option<Instant>>,
     /// When each key's action last ran (press cooldown).
     pub last_fired: Vec<Option<Instant>>,
     /// Pages this deck came from, for `Back` (most recent last).
@@ -80,6 +89,7 @@ impl DeckState {
             sent: vec![None; n],
             rendered: vec![None; n],
             held: vec![false; n],
+            down_at: vec![None; n],
             last_fired: vec![None; n],
             back: Vec::new(),
             page_brightness: None,
@@ -139,8 +149,10 @@ pub struct Core {
     pub live: HashMap<TileId, TileState>,
     /// When each live state arrived and who sent it.
     pub live_seen: HashMap<TileId, Seen>,
-    /// Live states changed since they were last saved.
+    /// Live states (or toggles) changed since they were last saved.
     pub live_dirty: bool,
+    /// Toggle keys in their second state: (deck id, profile, key).
+    pub toggled: HashSet<(String, String, u8)>,
     pub lan_bound: Option<SocketAddr>,
     pub rate: crate::lan::RateLimiter,
     started: Instant,
@@ -174,7 +186,8 @@ impl Core {
             decks.push(DeckState::new(String::new(), Kind::Mk2, profile));
         }
         let (mut live, mut live_seen) = (HashMap::new(), HashMap::new());
-        for (id, (state, seen)) in crate::saved::load(&paths.live_state_file(), MAX_LIVE_STATES) {
+        let (saved, toggled) = crate::saved::load(&paths.live_state_file(), MAX_LIVE_STATES);
+        for (id, (state, seen)) in saved {
             live.insert(id.clone(), state);
             live_seen.insert(id, seen);
         }
@@ -187,6 +200,7 @@ impl Core {
             live,
             live_seen,
             live_dirty: false,
+            toggled,
             lan_bound: None,
             rate: Default::default(),
             started: Instant::now(),
@@ -348,6 +362,16 @@ impl Core {
         }
     }
 
+    /// Which of `deck`'s keys are toggled to their second state.
+    pub fn toggled_keys(&self, deck: &DeckState) -> HashSet<u8> {
+        let profile = deck.profile.name.as_str();
+        self.toggled
+            .iter()
+            .filter(|(d, p, _)| *d == deck.id && p == profile)
+            .map(|(_, _, k)| *k)
+            .collect()
+    }
+
     /// The live ids `profile` shows that are stale now.
     pub fn stale_ids(&self, profile: &Profile, now: SystemTime) -> HashSet<TileId> {
         profile
@@ -370,9 +394,12 @@ impl Core {
             return;
         }
         self.live_dirty = false;
-        if let Err(e) =
-            crate::saved::save(&self.paths.live_state_file(), &self.live, &self.live_seen)
-        {
+        if let Err(e) = crate::saved::save(
+            &self.paths.live_state_file(),
+            &self.live,
+            &self.live_seen,
+            &self.toggled,
+        ) {
             eprintln!("live states: {e}");
         }
     }
@@ -579,67 +606,152 @@ impl Daemon {
                     event: KeyEvent::Down(key),
                 } => {
                     self.set_held(&deck, key, true);
-                    let (action, state) = {
+                    let long = {
                         let mut c = self.core();
-                        let live = c.live.clone();
-                        let Some(d) = c.decks.iter_mut().find(|d| d.id == deck) else {
-                            continue;
-                        };
-                        let Some(t) = d.profile.tile(key) else {
-                            continue;
-                        };
-                        let state = match &t.content {
-                            sd_proto::Content::Live { id, .. } => {
-                                live.get(id).cloned().unwrap_or_default()
+                        match c.decks.iter_mut().find(|d| d.id == deck) {
+                            Some(d)
+                                if d.profile.tile(key).is_some_and(|t| t.long_press.is_some()) =>
+                            {
+                                let at = Instant::now();
+                                if let Some(slot) = d.down_at.get_mut(usize::from(key)) {
+                                    *slot = Some(at);
+                                }
+                                Some((at, d.profile.long_press_ms))
                             }
-                            _ => TileState::default(),
-                        };
-                        let Some(action) = t.action.clone() else {
-                            continue;
-                        };
-                        let cooldown = d.profile.cooldown_for(key);
-                        let k = usize::from(key);
-                        let now = Instant::now();
-                        if let Some(Some(last)) = d.last_fired.get(k) {
-                            if now.duration_since(*last) < cooldown {
-                                eprintln!(
-                                    "key {key}: pressed again within its {} ms cooldown; not run",
-                                    cooldown.as_millis()
-                                );
-                                continue;
-                            }
+                            _ => None,
                         }
-                        if let Some(slot) = d.last_fired.get_mut(k) {
-                            *slot = Some(now);
-                        }
-                        (action, state)
                     };
-                    if action.is_builtin() {
-                        let o = self.builtin_action(&deck, &action);
-                        eprintln!(
-                            "key {key}: {}{}",
-                            o.summary,
-                            if o.ok { "" } else { " FAILED" }
-                        );
-                        continue;
+                    match long {
+                        // Decided on release, or when the hold reaches the long-press time.
+                        Some((at, ms)) => {
+                            let d = self.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(u64::from(ms))).await;
+                                let still = {
+                                    let mut c = d.core();
+                                    let k = usize::from(key);
+                                    match c.decks.iter_mut().find(|x| x.id == deck) {
+                                        Some(x)
+                                            if x.down_at.get(k) == Some(&Some(at))
+                                                && x.held.get(k) == Some(&true) =>
+                                        {
+                                            x.down_at[k] = None;
+                                            true
+                                        }
+                                        _ => false,
+                                    }
+                                };
+                                if still {
+                                    d.press(&deck, key, Press::Long);
+                                }
+                            });
+                        }
+                        None => self.press(&deck, key, Press::Short),
                     }
-                    let d = self.clone();
-                    tokio::spawn(async move {
-                        let o = crate::actions::run(&action, &state, &d.http).await;
-                        eprintln!(
-                            "key {key}: {} ({} ms){}",
-                            o.summary,
-                            o.duration_ms,
-                            if o.ok { "" } else { " FAILED" }
-                        );
-                    });
                 }
                 Event::Key {
                     deck,
                     event: KeyEvent::Up(key),
-                } => self.set_held(&deck, key, false),
+                } => {
+                    self.set_held(&deck, key, false);
+                    // A key with a long press runs its short action on release.
+                    let short = self
+                        .core()
+                        .decks
+                        .iter_mut()
+                        .find(|d| d.id == deck)
+                        .and_then(|d| d.down_at.get_mut(usize::from(key))?.take())
+                        .is_some();
+                    if short {
+                        self.press(&deck, key, Press::Short);
+                    }
+                }
             }
         }
+    }
+
+    /// A press of `key` on `deck` was decided: apply the cooldown, flip a
+    /// toggle, and run the action (built-in ones here, the rest in a task).
+    fn press(self: &Arc<Self>, deck: &str, key: u8, which: Press) {
+        let (action, state) = {
+            let mut c = self.core();
+            let Some(i) = c.decks.iter().position(|d| d.id == deck) else {
+                return;
+            };
+            let Some(t) = c.decks[i].profile.tile(key).cloned() else {
+                return;
+            };
+            let does_something = match which {
+                Press::Long => t.long_press.is_some(),
+                Press::Short => t.action.is_some() || t.toggle.is_some(),
+            };
+            if !does_something {
+                return;
+            }
+            let state = match &t.content {
+                sd_proto::Content::Live { id, .. } => c.live.get(id).cloned().unwrap_or_default(),
+                _ => TileState::default(),
+            };
+            {
+                let d = &mut c.decks[i];
+                let cooldown = d.profile.cooldown_for(key);
+                let k = usize::from(key);
+                let now = Instant::now();
+                if let Some(Some(last)) = d.last_fired.get(k) {
+                    if now.duration_since(*last) < cooldown {
+                        eprintln!(
+                            "key {key}: pressed again within its {} ms cooldown; not run",
+                            cooldown.as_millis()
+                        );
+                        return;
+                    }
+                }
+                if let Some(slot) = d.last_fired.get_mut(k) {
+                    *slot = Some(now);
+                }
+            }
+            let action = match (which, &t.toggle) {
+                (Press::Long, _) => t.long_press.clone(),
+                (Press::Short, None) => t.action.clone(),
+                (Press::Short, Some(tg)) => {
+                    let at = (deck.to_string(), c.decks[i].profile.name.to_string(), key);
+                    let was_on = !c.toggled.insert(at.clone());
+                    if was_on {
+                        c.toggled.remove(&at);
+                    }
+                    c.live_dirty = true;
+                    self.refresh.notify_one();
+                    if was_on {
+                        tg.action.clone()
+                    } else {
+                        t.action.clone()
+                    }
+                }
+            };
+            match action {
+                Some(a) => (a, state),
+                None => return,
+            }
+        };
+        if action.is_builtin() {
+            let o = self.builtin_action(deck, &action);
+            eprintln!(
+                "key {key}: {}{}",
+                o.summary,
+                if o.ok { "" } else { " FAILED" }
+            );
+            return;
+        }
+        let d = self.clone();
+        tokio::spawn(async move {
+            let o = crate::actions::run(&action, &state, &d.http).await;
+            eprintln!(
+                "key {key}: {} ({} ms){}",
+                o.summary,
+                o.duration_ms,
+                if o.ok { "" } else { " FAILED" }
+            );
+        });
     }
 
     /// Re-render on every refresh notification and send only changed keys.
@@ -649,12 +761,14 @@ impl Daemon {
             let (jobs, live, assets) = {
                 let c = self.core();
                 let now = SystemTime::now();
-                let jobs: Vec<(String, Kind, Profile, HashSet<TileId>)> = c
+                type Job = (String, Kind, Profile, HashSet<TileId>, HashSet<u8>);
+                let jobs: Vec<Job> = c
                     .decks
                     .iter()
                     .map(|d| {
                         let stale = c.stale_ids(&d.profile, now);
-                        (d.id.clone(), d.kind, d.profile.clone(), stale)
+                        let toggled = c.toggled_keys(d);
+                        (d.id.clone(), d.kind, d.profile.clone(), stale, toggled)
                     })
                     .collect();
                 (jobs, c.live.clone(), c.assets.clone())
@@ -664,11 +778,11 @@ impl Daemon {
                 let mut caches = d.cache.lock().unwrap_or_else(|p| p.into_inner());
                 caches.retain(|id, _| jobs.iter().any(|j| &j.0 == id));
                 jobs.into_iter()
-                    .map(|(id, kind, profile, stale)| {
+                    .map(|(id, kind, profile, stale, toggled)| {
                         let r = caches
                             .entry(id.clone())
                             .or_default()
-                            .render_all(kind, &profile, &live, &stale, &assets);
+                            .render_all(kind, &profile, &live, &stale, &toggled, &assets);
                         (id, kind, r)
                     })
                     .collect::<Vec<_>>()
@@ -1092,7 +1206,7 @@ impl Daemon {
                 }
             }
             IpcRequest::KeyFrames { key } => {
-                let (kind, profile, live, stale, assets) = {
+                let (kind, profile, live, (stale, toggled), assets) = {
                     let c = self.core();
                     let d = &c.decks[idx!(c)];
                     let stale = c.stale_ids(&d.profile, SystemTime::now());
@@ -1100,7 +1214,7 @@ impl Daemon {
                         d.kind,
                         d.profile.clone(),
                         c.live.clone(),
-                        stale,
+                        (stale, c.toggled_keys(d)),
                         c.assets.clone(),
                     )
                 };
@@ -1108,7 +1222,9 @@ impl Daemon {
                     return err(format!("no key {key}"));
                 }
                 let frames = tokio::task::spawn_blocking(move || {
-                    crate::render::preview_frames(kind, &profile, &live, &stale, &assets, key)
+                    crate::render::preview_frames(
+                        kind, &profile, &live, &stale, &toggled, &assets, key,
+                    )
                 })
                 .await;
                 match frames {

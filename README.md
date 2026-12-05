@@ -113,6 +113,14 @@ it came from, step the **brightness** up or down, or **open** a URL or file with
 the default app. Pages are just profiles, so make one per page under Settings →
 Profiles and put a Back key on it.
 
+A key can also have a **long press** action, run when it's held for the
+profile's long-press time (default 500 ms); such a key runs its normal action
+on release instead of on press. And a visual key can be a **toggle**: a second
+state with its own image, background, label and action. Each press runs the
+current state's action and flips to the other; the daemon remembers the state
+across restarts. Toggles track presses only: rustdeck can't know whether the
+thing it toggled changed some other way.
+
 ## Press cooldown
 
 After a key's action runs, further presses of that key are ignored for

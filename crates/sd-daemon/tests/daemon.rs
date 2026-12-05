@@ -150,6 +150,8 @@ fn live(key: u8, id: &str) -> Tile {
         action: None,
         press_feedback: None,
         cooldown_ms: None,
+        long_press: None,
+        toggle: None,
     }
 }
 
@@ -383,6 +385,100 @@ async fn page_back_and_brightness_keys() {
         panic!()
     };
     assert_eq!(profile.brightness, 75, "saved");
+}
+
+/// Last brightness report the mock deck got.
+fn last_brightness(h: &Harness) -> Option<u8> {
+    h.mock
+        .features()
+        .iter()
+        .rev()
+        .find(|f| f[..2] == [0x03, 0x08])
+        .map(|f| f[2])
+}
+
+#[tokio::test]
+async fn a_long_press_runs_its_own_action_and_a_tap_the_other() {
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::default());
+    p.long_press_ms = 300;
+    let mut t = labelled(0, "Dim");
+    t.action = Some(Action::Brightness { step: 10 });
+    t.long_press = Some(Action::Brightness { step: -30 });
+    t.cooldown_ms = Some(0);
+    p.set_tile(t);
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.ok(Q::SetBrightness { percent: 50 }).await;
+    h.wait_for(|| last_brightness(&h) == Some(50), "50%").await;
+
+    // A tap: nothing until release, then the short action.
+    h.mock.push_keys(&[0]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(last_brightness(&h), Some(50), "decided on release");
+    h.mock.push_keys(&[]);
+    h.wait_for(|| last_brightness(&h) == Some(60), "tap").await;
+
+    // A hold: the long action fires while held, and release adds nothing.
+    h.mock.push_keys(&[0]);
+    h.wait_for(|| last_brightness(&h) == Some(30), "hold").await;
+    h.mock.push_keys(&[]);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(last_brightness(&h), Some(30), "release after a long press");
+}
+
+#[tokio::test]
+async fn a_toggle_key_flips_its_look_and_action() {
+    let h = harness().await;
+    let corner = || async {
+        let R::Previews { keys, .. } = h.ipc(Q::Previews).await else {
+            panic!()
+        };
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(keys[2].as_ref().unwrap())
+            .unwrap();
+        image::load_from_memory(&png)
+            .unwrap()
+            .into_rgb8()
+            .get_pixel(3, 3)
+            .0
+    };
+    let mut p = Profile::new(ProfileName::default());
+    let mut t = Tile::visual(2);
+    if let Content::Visual { bg, .. } = &mut t.content {
+        *bg = Color([0, 0, 200]);
+    }
+    t.action = Some(Action::Brightness { step: -20 });
+    t.cooldown_ms = Some(0);
+    t.toggle = Some(Box::new(sd_proto::Toggle {
+        bg: Some(Color([200, 0, 0])),
+        action: Some(Action::Brightness { step: 20 }),
+        ..Default::default()
+    }));
+    p.set_tile(t);
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.ok(Q::SetBrightness { percent: 70 }).await;
+    let press = || {
+        h.mock.push_keys(&[2]);
+        h.mock.push_keys(&[]);
+    };
+    let until = |want: [u8; 3]| async move {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while corner().await != want {
+            assert!(Instant::now() < deadline, "never showed {want:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    until([0, 0, 200]).await;
+    press();
+    h.wait_for(|| last_brightness(&h) == Some(50), "first action")
+        .await;
+    until([200, 0, 0]).await;
+    press();
+    h.wait_for(|| last_brightness(&h) == Some(70), "second action")
+        .await;
+    until([0, 0, 200]).await;
+    press();
+    until([200, 0, 0]).await;
 }
 
 #[tokio::test]
@@ -787,6 +883,8 @@ async fn assets_and_gif_limits() {
         action: None,
         press_feedback: None,
         cooldown_ms: None,
+        long_press: None,
+        toggle: None,
     });
     h.ok(Q::PutProfile { profile: p }).await;
     h.wait_for(

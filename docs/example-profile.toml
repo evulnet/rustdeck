@@ -7,6 +7,7 @@ name = "default"
 brightness = 70          # 0..=100
 press_feedback = "dim"   # how keys look while held: none | dim | brighten | zoom_out | zoom_in
 cooldown_ms = 250        # after a key's action runs, presses within this many ms are ignored
+long_press_ms = 500      # hold time for keys with a long_press action (200..=5000)
 
 # A visual tile: image fitted to the key, a label, and an HTTP press action.
 [[tiles]]
@@ -67,3 +68,17 @@ kind = "visual"
 label = { text = "Dash" }
 action = { type = "open", target = "https://example.com/dash" }  # URL or file, default app
 # On the "media" profile, a key with action = { type = "back" } returns here.
+
+# A toggle key with a long press. Tap: run the current state's action and flip
+# (on release, since it has a long press). Hold 500 ms (long_press_ms): Back.
+[[tiles]]
+key = 13
+kind = "visual"
+bg = "#203040"
+label = { text = "Mic on" }
+action = { type = "command", argv = ["mic-mute", "on"] }
+long_press = { type = "back" }
+[tiles.toggle]                  # the second state; unset fields keep the first's
+bg = "#a02020"
+label = { text = "Muted" }
+action = { type = "command", argv = ["mic-mute", "off"] }

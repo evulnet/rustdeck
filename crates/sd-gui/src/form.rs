@@ -101,6 +101,18 @@ pub struct TileForm {
     pub label_color: String,
     pub label_pos: LabelPosition,
     pub action: ActionForm,
+    /// Runs instead when the key is held (the profile's long-press time).
+    pub long_press: ActionForm,
+    /// A toggle key: the second state's look and action.
+    pub toggle_on: bool,
+    pub toggle_image: Option<AssetId>,
+    /// Empty = the first state's background.
+    pub toggle_bg: String,
+    /// Empty = the first state's label.
+    pub toggle_label: String,
+    /// The second label's style as loaded (kept when only its text changes).
+    pub toggle_label_style: Option<Label>,
+    pub toggle_action: ActionForm,
     pub press: PressChoice,
     /// Milliseconds before the action may run again; empty = the profile's.
     pub cooldown: String,
@@ -125,6 +137,13 @@ impl Default for TileForm {
             label_color: "#ffffff".into(),
             label_pos: LabelPosition::Bottom,
             action: ActionForm::default(),
+            long_press: ActionForm::default(),
+            toggle_on: false,
+            toggle_image: None,
+            toggle_bg: String::new(),
+            toggle_label: String::new(),
+            toggle_label_style: None,
+            toggle_action: ActionForm::default(),
             press: PressChoice(None),
             cooldown: String::new(),
             stale_after: String::new(),
@@ -323,6 +342,19 @@ impl TileForm {
             f.label_pos = l.position;
         }
         f.action = ActionForm::from_action(t.action.as_ref());
+        f.long_press = ActionForm::from_action(t.long_press.as_ref());
+        if let Some(tg) = &t.toggle {
+            f.toggle_on = true;
+            f.toggle_image = tg.image.clone();
+            f.toggle_bg = tg.bg.map(|c| c.to_string()).unwrap_or_default();
+            f.toggle_label = tg
+                .label
+                .as_ref()
+                .map(|l| l.text.clone())
+                .unwrap_or_default();
+            f.toggle_label_style = tg.label.clone();
+            f.toggle_action = ActionForm::from_action(tg.action.as_ref());
+        }
         f
     }
 
@@ -355,6 +387,32 @@ impl TileForm {
         let label = label.transpose()?;
         let action = self.action.to_action()?;
         let cooldown_ms = parse_cooldown(&self.cooldown)?;
+        let long_press = self.long_press.to_action()?;
+        let toggle = if self.toggle_on {
+            let text = self.toggle_label.trim();
+            let label = (!text.is_empty()).then(|| -> Result<Label, String> {
+                Ok(match &self.toggle_label_style {
+                    Some(l) => Label {
+                        text: self.toggle_label.clone(),
+                        ..l.clone()
+                    },
+                    None => Label {
+                        text: self.toggle_label.clone(),
+                        size: self.label_size,
+                        color: color(&self.label_color, "label color")?,
+                        position: self.label_pos,
+                    },
+                })
+            });
+            Some(Box::new(sd_proto::profile::Toggle {
+                image: self.toggle_image.clone(),
+                bg: opt_color(&self.toggle_bg, "second state background")?,
+                label: label.transpose()?,
+                action: self.toggle_action.to_action()?,
+            }))
+        } else {
+            None
+        };
         let tile = Tile {
             key,
             content,
@@ -362,6 +420,8 @@ impl TileForm {
             action,
             press_feedback: self.press.0,
             cooldown_ms,
+            long_press,
+            toggle,
         };
         let mut probe = sd_proto::Profile::new(Default::default());
         probe.set_tile(tile.clone());
@@ -604,6 +664,31 @@ mod tests {
     }
 
     #[test]
+    fn long_press_and_toggle_round_trip() {
+        round_trip(Tile {
+            label: Some(Label::new("Mic on")),
+            action: Some(Action::Command {
+                argv: vec!["mute".into()],
+                shell: false,
+                cwd: None,
+                env: Default::default(),
+                timeout_secs: 5,
+            }),
+            long_press: Some(Action::Back),
+            toggle: Some(Box::new(sd_proto::profile::Toggle {
+                image: Some(AssetId::new(format!("{}.svg", "e".repeat(64))).unwrap()),
+                bg: Some(Color([90, 0, 0])),
+                label: Some(Label {
+                    size: 20.0,
+                    ..Label::new("Mic off")
+                }),
+                action: Some(Action::Open { target: "x".into() }),
+            })),
+            ..Tile::visual(3)
+        });
+    }
+
+    #[test]
     fn built_in_actions_round_trip() {
         for action in [
             Action::Page {
@@ -659,6 +744,8 @@ mod tests {
             }),
             press_feedback: Some(sd_proto::PressFeedback::ZoomOut),
             cooldown_ms: Some(1500),
+            long_press: None,
+            toggle: None,
         });
         round_trip(Tile {
             key: 2,
@@ -679,6 +766,8 @@ mod tests {
             }),
             press_feedback: None,
             cooldown_ms: None,
+            long_press: None,
+            toggle: None,
         });
     }
 
@@ -721,6 +810,8 @@ mod tests {
             action: None,
             press_feedback: None,
             cooldown_ms: None,
+            long_press: None,
+            toggle: None,
         });
         let mut f = TileForm {
             kind: KindChoice::Live,
