@@ -74,6 +74,9 @@ enum Cmd {
         /// Image file shown behind the text.
         #[arg(long)]
         image: Option<PathBuf>,
+        /// The value the tile's rules match on (a number, or any text).
+        #[arg(long)]
+        value: Option<String>,
     },
     /// Manage LAN API tokens (local).
     #[command(subcommand)]
@@ -399,6 +402,7 @@ fn run(cli: Cli) -> Result<(), String> {
             bg,
             fg,
             image,
+            value,
         } => {
             let image = match image {
                 Some(p) => Some(base64::engine::general_purpose::STANDARD.encode(read(&p)?)),
@@ -411,6 +415,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 progress,
                 bg,
                 fg,
+                value: value.map(|v| match v.trim().parse::<f64>() {
+                    Ok(n) if n.is_finite() => sd_proto::StateValue::Number(n),
+                    _ => sd_proto::StateValue::Text(v),
+                }),
             };
             state.validate().map_err(|e| e.to_string())?;
             LanClient::new(&url, token)?.push(&id, &state)?;

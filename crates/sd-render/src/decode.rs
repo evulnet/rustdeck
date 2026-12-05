@@ -61,6 +61,10 @@ pub fn decode_with(
     max_frames: usize,
     mut map: impl FnMut(RgbaImage) -> RgbaImage,
 ) -> Result<Decoded, RenderError> {
+    if crate::svg::looks_like_svg(bytes) {
+        let img = crate::svg::rasterize(bytes, crate::svg::SVG_RASTER_PX)?;
+        return Ok(Decoded::Still(map(img)));
+    }
     let format = image::guess_format(bytes)?;
     if format == ImageFormat::Gif {
         let dec = GifDecoder::new(Cursor::new(bytes))?;

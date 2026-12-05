@@ -9,6 +9,8 @@ path = "src/lib.rs"
 
 [dependencies]
 serde.workspace = true
+# Live-tile rules (src/rules.rs). Linear-time matching: safe on pushed values.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 
 [dev-dependencies]
 serde_json.workspace = true

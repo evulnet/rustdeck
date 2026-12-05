@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use sd_proto::rules::Condition;
 use sd_proto::{
     Action, AssetId, Color, Content, Crop, Fit, HttpMethod, Label, LabelPosition, PressFeedback,
-    Tile, TileId,
+    Rule, StateValue, Tile, TileId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +100,8 @@ pub struct TileForm {
     pub headers: String,
     pub body: String,
     pub press: PressChoice,
+    /// Live tiles: rules, first match wins.
+    pub rules: Vec<RuleForm>,
 }
 
 impl Default for TileForm {
@@ -124,11 +127,161 @@ impl Default for TileForm {
             headers: String::new(),
             body: String::new(),
             press: PressChoice(None),
+            rules: Vec::new(),
         }
     }
 }
 
+/// A rule's condition, as picked in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CondChoice {
+    Always,
+    Equals,
+    Regex,
+    Range,
+}
+
+impl CondChoice {
+    pub const ALL: [CondChoice; 4] = [
+        CondChoice::Equals,
+        CondChoice::Regex,
+        CondChoice::Range,
+        CondChoice::Always,
+    ];
+}
+
+impl std::fmt::Display for CondChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            CondChoice::Always => "anything",
+            CondChoice::Equals => "equals",
+            CondChoice::Regex => "matches regex",
+            CondChoice::Range => "number between",
+        })
+    }
+}
+
+/// One rule in the editor: every field as typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleForm {
+    pub cond: CondChoice,
+    /// The `equals` value or the regex.
+    pub pattern: String,
+    pub min: String,
+    pub max: String,
+    pub bg: String,
+    pub fg: String,
+    pub text: String,
+    pub icon: Option<AssetId>,
+    pub tint: String,
+}
+
+impl Default for RuleForm {
+    fn default() -> Self {
+        RuleForm {
+            cond: CondChoice::Equals,
+            pattern: String::new(),
+            min: String::new(),
+            max: String::new(),
+            bg: String::new(),
+            fg: String::new(),
+            text: String::new(),
+            icon: None,
+            tint: String::new(),
+        }
+    }
+}
+
+impl RuleForm {
+    pub fn from_rule(r: &Rule) -> RuleForm {
+        let c = |c: Option<Color>| c.map(|c| c.to_string()).unwrap_or_default();
+        let n = |n: Option<f64>| {
+            n.map(|n| StateValue::Number(n).as_text())
+                .unwrap_or_default()
+        };
+        RuleForm {
+            cond: match r.condition() {
+                Condition::Always => CondChoice::Always,
+                Condition::Equals => CondChoice::Equals,
+                Condition::Regex => CondChoice::Regex,
+                Condition::Range => CondChoice::Range,
+            },
+            pattern: match (&r.equals, &r.regex) {
+                (Some(v), _) => v.as_text(),
+                (None, Some(re)) => re.clone(),
+                _ => String::new(),
+            },
+            min: n(r.min),
+            max: n(r.max),
+            bg: c(r.bg),
+            fg: c(r.fg),
+            text: r.text.clone().unwrap_or_default(),
+            icon: r.icon.clone(),
+            tint: c(r.tint),
+        }
+    }
+
+    /// The rule, or a user-facing error. `n` is its 1-based position.
+    pub fn to_rule(&self, n: usize) -> Result<Rule, String> {
+        let opt_color = |s: &str, what: &str| -> Result<Option<Color>, String> {
+            let s = s.trim();
+            if s.is_empty() {
+                return Ok(None);
+            }
+            Color::parse(s)
+                .map(Some)
+                .ok_or_else(|| format!("rule {n}: {what} must be #rrggbb"))
+        };
+        let num = |s: &str, what: &str| -> Result<Option<f64>, String> {
+            let s = s.trim();
+            if s.is_empty() {
+                return Ok(None);
+            }
+            s.parse::<f64>()
+                .map(Some)
+                .map_err(|_| format!("rule {n}: {what} must be a number"))
+        };
+        let mut r = Rule {
+            bg: opt_color(&self.bg, "background")?,
+            fg: opt_color(&self.fg, "text colour")?,
+            text: (!self.text.is_empty()).then(|| self.text.clone()),
+            icon: self.icon.clone(),
+            tint: opt_color(&self.tint, "tint")?,
+            ..Rule::default()
+        };
+        match self.cond {
+            CondChoice::Always => {}
+            CondChoice::Equals => {
+                let v = self.pattern.trim();
+                r.equals = Some(match v.parse::<f64>() {
+                    Ok(x) if x.is_finite() => StateValue::Number(x),
+                    _ => StateValue::Text(v.to_string()),
+                });
+            }
+            CondChoice::Regex => r.regex = Some(self.pattern.clone()),
+            CondChoice::Range => {
+                r.min = num(&self.min, "min")?;
+                r.max = num(&self.max, "max")?;
+                if r.min.is_none() && r.max.is_none() {
+                    return Err(format!("rule {n}: give a min, a max or both"));
+                }
+            }
+        }
+        r.validate().map_err(|e| format!("rule {n}: {e}"))?;
+        Ok(r)
+    }
+}
+
 impl TileForm {
+    /// The live tile's rules, or the first error.
+    pub fn live_rules(&self) -> Result<Vec<Rule>, String> {
+        self.rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| r.to_rule(i + 1))
+            .collect()
+    }
+
     pub fn from_tile(tile: Option<&Tile>) -> TileForm {
         let mut f = TileForm::default();
         let Some(t) = tile else { return f };
@@ -145,9 +298,10 @@ impl TileForm {
                 f.bg = bg.to_string();
                 f.crop = *crop;
             }
-            Content::Live { id } => {
+            Content::Live { id, rules } => {
                 f.kind = KindChoice::Live;
                 f.live_id = id.to_string();
+                f.rules = rules.iter().map(RuleForm::from_rule).collect();
             }
         }
         f.press = PressChoice(t.press_feedback);
@@ -214,6 +368,7 @@ impl TileForm {
             },
             KindChoice::Live => Content::Live {
                 id: TileId::new(self.live_id.trim()).map_err(|e| e.to_string())?,
+                rules: self.live_rules()?,
             },
         };
         let label = (!self.label_text.trim().is_empty()).then(|| -> Result<Label, String> {
@@ -332,6 +487,7 @@ mod tests {
             key: 2,
             content: Content::Live {
                 id: TileId::new("nas.disk").unwrap(),
+                rules: vec![],
             },
             label: None,
             action: Some(Action::Http {
@@ -343,6 +499,75 @@ mod tests {
             }),
             press_feedback: None,
         });
+    }
+
+    #[test]
+    fn live_rules_round_trip_and_report_errors() {
+        round_trip(Tile {
+            key: 3,
+            content: Content::Live {
+                id: TileId::new("svc").unwrap(),
+                rules: vec![
+                    Rule {
+                        equals: Some(StateValue::Text("ok".into())),
+                        bg: Some(Color([0, 160, 0])),
+                        ..Rule::default()
+                    },
+                    Rule {
+                        min: Some(0.0),
+                        max: Some(10.5),
+                        text: Some("LOW".into()),
+                        tint: Some(Color([255, 0, 0])),
+                        icon: Some(AssetId::new(format!("{}.svg", "b".repeat(64))).unwrap()),
+                        ..Rule::default()
+                    },
+                    Rule {
+                        regex: Some("^warn".into()),
+                        fg: Some(Color::BLACK),
+                        ..Rule::default()
+                    },
+                    Rule {
+                        equals: Some(StateValue::Number(5.0)),
+                        ..Rule::default()
+                    },
+                    Rule::default(),
+                ],
+            },
+            label: None,
+            action: None,
+            press_feedback: None,
+        });
+        let mut f = TileForm {
+            kind: KindChoice::Live,
+            live_id: "svc".into(),
+            ..TileForm::default()
+        };
+        f.rules = vec![RuleForm {
+            cond: CondChoice::Regex,
+            pattern: "(".into(),
+            ..RuleForm::default()
+        }];
+        assert!(f
+            .to_tile(0, BTreeMap::new())
+            .unwrap_err()
+            .contains("rule 1: bad regex"));
+        f.rules = vec![RuleForm {
+            cond: CondChoice::Range,
+            ..RuleForm::default()
+        }];
+        assert!(f
+            .to_tile(0, BTreeMap::new())
+            .unwrap_err()
+            .contains("min, a max"));
+        f.rules = vec![RuleForm {
+            cond: CondChoice::Always,
+            bg: "green".into(),
+            ..RuleForm::default()
+        }];
+        assert!(f
+            .to_tile(0, BTreeMap::new())
+            .unwrap_err()
+            .contains("background"));
     }
 
     #[test]

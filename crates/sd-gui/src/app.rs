@@ -26,7 +26,7 @@ use sd_proto::{
 use crate::anim::Anim;
 use crate::crop::{CropBox, SquareCrop};
 use crate::drop;
-use crate::form::{ActionChoice, KindChoice, PressChoice, TileForm};
+use crate::form::{ActionChoice, CondChoice, KindChoice, PressChoice, RuleForm, TileForm};
 use crate::ipc::call;
 
 const KEY_PX: f32 = 84.0;
@@ -114,6 +114,8 @@ struct SimForm {
     progress: f32,
     use_progress: bool,
     bg: String,
+    /// What the tile's rules match on (number or text; empty = none).
+    value: String,
 }
 
 pub struct App {
@@ -157,6 +159,8 @@ pub struct App {
     pending_drop: Option<PathBuf>,
     /// Backups: include token hashes (default on).
     backup_tokens: bool,
+    /// The inspector's "test a value" box for live-tile rules.
+    rule_test: String,
     /// A backup picked for restore, inspected, waiting for "Restore".
     restore_pending: Option<sd_proto::ipc::BackupInfo>,
 }
@@ -179,6 +183,25 @@ pub enum Reply {
     BackupWritten,
     BackupInspected,
     Restored,
+    RuleIcon(usize),
+}
+
+/// An edit to one live-tile rule in the inspector.
+#[derive(Debug, Clone)]
+pub enum RuleEdit {
+    Cond(CondChoice),
+    Pattern(String),
+    Min(String),
+    Max(String),
+    Bg(String),
+    Fg(String),
+    Text(String),
+    Tint(String),
+    PickIcon,
+    ClearIcon,
+    Up,
+    Down,
+    Remove,
 }
 
 #[derive(Debug, Clone)]
@@ -238,6 +261,7 @@ pub enum Message {
     SimUseProgress(bool),
     SimProgress(f32),
     SimBg(String),
+    SimValue(String),
     SimPush,
     Brightness(u8),
     BrightnessRelease,
@@ -252,6 +276,10 @@ pub enum Message {
     Shot(iced::window::Screenshot),
     /// Redraw animated previews.
     AnimTick,
+    Rule(usize, RuleEdit),
+    RuleAdd,
+    RuleTest(String),
+    RuleIconPicked(usize, Option<PathBuf>),
     BackupTokens(bool),
     BackupPick,
     BackupTo(Option<PathBuf>),
@@ -260,6 +288,18 @@ pub enum Message {
     RestoreConfirm,
     RestoreCancel,
     TrimPreview(Result<Vec<(img::Handle, Duration)>, String>),
+}
+
+/// A typed value: a number if it reads as one, else text; empty = none.
+fn parse_value(s: &str) -> Option<sd_proto::StateValue> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    Some(match t.parse::<f64>() {
+        Ok(n) if n.is_finite() => sd_proto::StateValue::Number(n),
+        _ => sd_proto::StateValue::Text(t.to_string()),
+    })
 }
 
 /// Longest side of the frames an animated crop preview plays from.
@@ -345,6 +385,7 @@ impl App {
             drop_taken: false,
             pending_drop: None,
             backup_tokens: true,
+            rule_test: String::new(),
             restore_pending: None,
         };
         let mut tasks = vec![app.reload_all()];
@@ -698,7 +739,7 @@ impl App {
                 return Task::perform(
                     async {
                         rfd::AsyncFileDialog::new()
-                            .add_filter("Images", &["png", "jpg", "jpeg", "gif"])
+                            .add_filter("Images", &["png", "jpg", "jpeg", "gif", "svg"])
                             .pick_file()
                             .await
                             .map(|f| f.path().to_path_buf())
@@ -706,6 +747,56 @@ impl App {
                     Message::Picked,
                 );
             }
+            Message::RuleAdd => self.form.rules.push(RuleForm::default()),
+            Message::RuleTest(s) => self.rule_test = s,
+            Message::Rule(i, edit) => {
+                let n = self.form.rules.len();
+                if i >= n {
+                    return Task::none();
+                }
+                let r = &mut self.form.rules[i];
+                match edit {
+                    RuleEdit::Cond(c) => r.cond = c,
+                    RuleEdit::Pattern(v) => r.pattern = v,
+                    RuleEdit::Min(v) => r.min = v,
+                    RuleEdit::Max(v) => r.max = v,
+                    RuleEdit::Bg(v) => r.bg = v,
+                    RuleEdit::Fg(v) => r.fg = v,
+                    RuleEdit::Text(v) => r.text = v,
+                    RuleEdit::Tint(v) => r.tint = v,
+                    RuleEdit::ClearIcon => r.icon = None,
+                    RuleEdit::PickIcon => {
+                        return Task::perform(
+                            async {
+                                rfd::AsyncFileDialog::new()
+                                    .add_filter("Icons", &["svg", "png", "jpg", "jpeg", "gif"])
+                                    .pick_file()
+                                    .await
+                                    .map(|f| f.path().to_path_buf())
+                            },
+                            move |p| Message::RuleIconPicked(i, p),
+                        );
+                    }
+                    RuleEdit::Up if i > 0 => self.form.rules.swap(i, i - 1),
+                    RuleEdit::Down if i + 1 < n => self.form.rules.swap(i, i + 1),
+                    RuleEdit::Up | RuleEdit::Down => {}
+                    RuleEdit::Remove => {
+                        self.form.rules.remove(i);
+                    }
+                }
+            }
+            Message::RuleIconPicked(i, Some(path)) => match std::fs::read(&path) {
+                Ok(bytes) => {
+                    return ask(
+                        Q::PutAsset {
+                            data_b64: B64.encode(&bytes),
+                        },
+                        Reply::RuleIcon(i),
+                    );
+                }
+                Err(e) => self.error = Some(format!("{}: {e}", path.display())),
+            },
+            Message::RuleIconPicked(_, None) => {}
             Message::BackupTokens(b) => self.backup_tokens = b,
             Message::BackupPick => {
                 let name = sd_config::backup::default_file_name(
@@ -847,6 +938,7 @@ impl App {
             Message::SimUseProgress(b) => self.sim.use_progress = b,
             Message::SimProgress(p) => self.sim.progress = p,
             Message::SimBg(s) => self.sim.bg = s,
+            Message::SimValue(s) => self.sim.value = s,
             Message::SimPush => {
                 let Some(id) = self.sim.id.clone() else {
                     self.error = Some("pick a live tile id".into());
@@ -868,6 +960,7 @@ impl App {
                     progress: self.sim.use_progress.then_some(self.sim.progress),
                     bg: sd_proto::Color::parse(self.sim.bg.trim()),
                     fg: None,
+                    value: parse_value(&self.sim.value),
                     image: None,
                 };
                 return ask(Q::SimulatePush { id, state }, Reply::Saved("pushed"));
@@ -1051,6 +1144,14 @@ impl App {
                 return ask(Q::ListTokens, Reply::Tokens);
             }
             (Reply::Action, R::ActionResult { outcome }) => self.outcome = Some(outcome),
+            (Reply::RuleIcon(i), R::Asset { id }) => {
+                if let Some(r) = self.form.rules.get_mut(i) {
+                    r.icon = Some(id);
+                }
+            }
+            (Reply::RuleIcon(_), R::GifOverLimit { .. }) => {
+                self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
+            }
             (Reply::BackupWritten, R::BackupInfo { info }) => {
                 self.notice = Some(format!(
                     "Backed up to {} ({} profile(s), {} image(s)).",
@@ -1288,6 +1389,7 @@ impl App {
                 c = c.push(labeled("Tile id", text_input("nas.disk", &f.live_id).on_input(Message::LiveId).width(220).into())).push(
                     text("Other machines push state to this id: POST /api/v1/tiles/<id>/state with a token whose scope covers it.").size(12),
                 );
+                c = c.push(self.view_rules());
             }
         }
         if f.kind != KindChoice::Empty {
@@ -1432,6 +1534,121 @@ impl App {
         .into()
     }
 
+    fn view_rules(&self) -> Element<'_, Message> {
+        let rules = &self.form.rules;
+        let mut c = column![
+            text("Rules").size(16),
+            text("Tried in order against the pushed `value` (or the title if there's none); the first match sets the look. Empty fields keep what was pushed.").size(12),
+        ]
+        .spacing(6);
+        for (i, r) in rules.iter().enumerate() {
+            let e = move |f: fn(String) -> RuleEdit| move |v: String| Message::Rule(i, f(v));
+            let cond: Element<_> = match r.cond {
+                CondChoice::Always => text("").into(),
+                CondChoice::Equals => text_input("ok", &r.pattern)
+                    .on_input(e(RuleEdit::Pattern))
+                    .width(160)
+                    .into(),
+                CondChoice::Regex => text_input("^warn|err", &r.pattern)
+                    .on_input(e(RuleEdit::Pattern))
+                    .width(160)
+                    .into(),
+                CondChoice::Range => row![
+                    text_input("min", &r.min)
+                        .on_input(e(RuleEdit::Min))
+                        .width(70),
+                    text("and"),
+                    text_input("max", &r.max)
+                        .on_input(e(RuleEdit::Max))
+                        .width(70),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+            };
+            let icon: Element<_> = match &r.icon {
+                Some(id) => row![
+                    text(format!("icon {}…", &id.as_str()[..6])).size(12),
+                    button("×").on_press(Message::Rule(i, RuleEdit::ClearIcon)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+                None => button("Icon…")
+                    .on_press(Message::Rule(i, RuleEdit::PickIcon))
+                    .into(),
+            };
+            let head = row![
+                text(format!("{}.", i + 1)).width(22),
+                text("When value"),
+                pick_list(CondChoice::ALL, Some(r.cond), move |c| Message::Rule(
+                    i,
+                    RuleEdit::Cond(c)
+                )),
+                cond,
+                space::horizontal(),
+                button("↑").on_press(Message::Rule(i, RuleEdit::Up)),
+                button("↓").on_press(Message::Rule(i, RuleEdit::Down)),
+                button("✕")
+                    .on_press(Message::Rule(i, RuleEdit::Remove))
+                    .style(button::danger),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            let look = row![
+                text("show").width(48),
+                text_input("bg #rrggbb", &r.bg)
+                    .on_input(e(RuleEdit::Bg))
+                    .width(100),
+                text_input("text #rrggbb", &r.fg)
+                    .on_input(e(RuleEdit::Fg))
+                    .width(100),
+                text_input("title text", &r.text)
+                    .on_input(e(RuleEdit::Text))
+                    .width(110),
+                icon,
+                text_input("tint #rrggbb", &r.tint)
+                    .on_input(e(RuleEdit::Tint))
+                    .width(100),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            c = c.push(
+                container(column![head, look].spacing(6))
+                    .padding(6)
+                    .style(container::bordered_box)
+                    .width(Length::Fill),
+            );
+        }
+        c = c.push(button("+ Add rule").on_press(Message::RuleAdd));
+        let verdict = match self.form.live_rules() {
+            Err(e) => e,
+            Ok(built) => {
+                let v = parse_value(&self.rule_test);
+                match sd_proto::rules::first_match(&built, v.as_ref()) {
+                    Some(r) => {
+                        let i = built.iter().position(|x| x == r).unwrap_or(0);
+                        format!("→ rule {}", i + 1)
+                    }
+                    None if built.is_empty() => "no rules: shown as pushed".into(),
+                    None => "→ no rule matches: shown as pushed".into(),
+                }
+            }
+        };
+        c.push(
+            row![
+                text("Try a value"),
+                text_input("e.g. 87 or degraded", &self.rule_test)
+                    .on_input(Message::RuleTest)
+                    .width(180),
+                text(verdict).size(13),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .into()
+    }
+
     fn view_trim<'a>(&'a self, t: &'a TrimPrompt) -> Element<'a, Message> {
         let l = &t.limit;
         let n = l.suggested_end - l.suggested_start;
@@ -1528,6 +1745,7 @@ impl App {
                 .into()
             ),
             labeled("Background", text_input("#102040", &s.bg).on_input(Message::SimBg).width(120).into()),
+            labeled("Value", text_input("(none) e.g. 87 or degraded", &s.value).on_input(Message::SimValue).width(220).into()),
             button("Push").on_press(Message::SimPush).style(button::primary),
             text("From another machine: streamdeck-cli push-tile <id> --url http://<this-host>:60520 --token sd1_… --title …").size(12).font(iced::Font::MONOSPACE),
         ]

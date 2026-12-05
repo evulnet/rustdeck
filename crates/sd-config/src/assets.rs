@@ -17,6 +17,19 @@ pub struct AssetStore {
     dir: PathBuf,
 }
 
+/// Same check as `sd_render::svg::looks_like_svg` (sd-config doesn't depend on
+/// the renderer); the renderer then parses it properly.
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    let text = match std::str::from_utf8(head) {
+        Ok(t) => t,
+        Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+    };
+    let t = text.trim_start_matches('\u{feff}').trim_start();
+    (t.starts_with("<svg") || t.starts_with("<?xml") || t.starts_with("<!--"))
+        && text.contains("<svg")
+}
+
 /// Image container, from magic bytes.
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -25,6 +38,8 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
         Some("jpg")
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         Some("gif")
+    } else if looks_like_svg(bytes) {
+        Some("svg")
     } else {
         None
     }
@@ -32,7 +47,8 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
 
 /// The id an asset with these bytes is stored under.
 pub fn id_for(bytes: &[u8]) -> Result<AssetId> {
-    let ext = sniff(bytes).ok_or_else(|| ConfigError::Invalid("not a PNG, JPEG or GIF".into()))?;
+    let ext =
+        sniff(bytes).ok_or_else(|| ConfigError::Invalid("not a PNG, JPEG, GIF or SVG".into()))?;
     AssetId::new(format!("{}.{ext}", hex(&Sha256::digest(bytes))))
         .map_err(|e| ConfigError::Invalid(e.to_string()))
 }

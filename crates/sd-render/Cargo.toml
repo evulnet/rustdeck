@@ -12,3 +12,9 @@ sd-proto.workspace = true
 sd-hw.workspace = true
 image.workspace = true
 ab_glyph.workspace = true
+# SVG icons (src/svg.rs): embedded raster images yes; no text/fonts, no file loading. Pure Rust.
+resvg = { version = "0.50.0", default-features = false, features = ["raster-images"] }
+
+[dev-dependencies]
+base64.workspace = true
+tempfile.workspace = true

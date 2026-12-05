@@ -10,7 +10,7 @@
 //! The bridge only *reads* herdr (`herdr agent list`) and only *pushes state*
 //! to rustdeck. It never sends input to an agent.
 
-use sd_proto::{Color, Line, TileState};
+use sd_proto::{Color, Line, Rule, StateValue, TileState};
 use serde::Deserialize;
 
 pub const GREEN: Color = Color([0x1e, 0x7a, 0x34]);
@@ -69,6 +69,39 @@ pub enum Level {
     Green,
     Yellow,
     Red,
+}
+
+impl Level {
+    /// The `value` pushed with the tile, which the tile's rules match on.
+    pub fn value(self) -> &'static str {
+        match self {
+            Level::Offline => "offline",
+            Level::Green => "ok",
+            Level::Yellow => "done",
+            Level::Red => "blocked",
+        }
+    }
+}
+
+/// Rules `setup` puts on the tile: the colours live in the profile, where
+/// they can be changed (in the GUI) without touching the bridge.
+pub fn default_rules() -> Vec<Rule> {
+    let rule = |v: &str, bg: Color, fg: Color| Rule {
+        equals: Some(StateValue::Text(v.into())),
+        bg: Some(bg),
+        fg: Some(fg),
+        ..Rule::default()
+    };
+    vec![
+        rule("blocked", RED, Color::WHITE),
+        rule("done", YELLOW, Color::BLACK),
+        rule("offline", GREY, Color::WHITE),
+        Rule {
+            bg: Some(GREEN),
+            fg: Some(Color::WHITE),
+            ..Rule::default()
+        },
+    ]
 }
 
 fn names(agents: &[Agent], status: &str) -> Vec<String> {
@@ -151,6 +184,7 @@ pub fn summarize(agents: &[Agent]) -> TileState {
         fg: Some(fg),
         progress: None,
         image: None,
+        value: Some(StateValue::Text(lvl.value().into())),
     }
 }
 
@@ -173,6 +207,7 @@ pub fn offline(reason: &str) -> TileState {
         fg: Some(Color::WHITE),
         progress: None,
         image: None,
+        value: Some(StateValue::Text(Level::Offline.value().into())),
     }
 }
 

@@ -32,6 +32,14 @@ target/release/streamdeck-cli push-tile nas.disk --token sd1_… --title NAS \
     --line "1.2 TB free" --progress 0.62          # from any machine with --url
 ```
 
+A live tile can also have **rules**. The pushing machine sends just a `value`
+(`--value 87` or `"value": "degraded"` in the JSON), and the profile decides how
+it looks: `equals`, `regex` or a `min`/`max` number range sets the background,
+text colour, title and a tinted icon (PNG, JPEG, GIF or SVG). The network
+pushes data; your config picks the colours. See
+[docs/example-profile.toml](docs/example-profile.toml), or the Rules editor
+under a live key in the GUI.
+
 No deck handy? `streamdeckd --mock --mock-dump /tmp/keys` simulates one and
 writes a PNG per key.
 
@@ -61,3 +69,9 @@ See [PLAN.md](PLAN.md) for the architecture and milestones,
 
 Protocol reference: <https://github.com/nekename/opendeck> (GPL). It was consulted
 for protocol facts only, and no code was copied.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled Liberation Sans font
+(`crates/sd-render/assets/`) is under the SIL Open Font License 1.1, in
+`LICENSE-LiberationSans.txt` next to it.

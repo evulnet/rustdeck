@@ -92,11 +92,14 @@ impl Profile {
         let mut ids: Vec<AssetId> = self
             .tiles
             .iter()
-            .filter_map(|t| match &t.content {
+            .flat_map(|t| match &t.content {
                 Content::Visual {
                     image: Some(id), ..
-                } => Some(id.clone()),
-                _ => None,
+                } => vec![id.clone()],
+                Content::Live { rules, .. } => {
+                    rules.iter().filter_map(|r| r.icon.clone()).collect()
+                }
+                Content::Visual { .. } => vec![],
             })
             .collect();
         ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -125,14 +128,14 @@ impl Profile {
     /// The key showing live tile `id`, if any.
     pub fn key_for_live(&self, id: &TileId) -> Option<u8> {
         self.tiles.iter().find_map(|t| match &t.content {
-            Content::Live { id: i } if i == id => Some(t.key),
+            Content::Live { id: i, .. } if i == id => Some(t.key),
             _ => None,
         })
     }
 
     pub fn live_ids(&self) -> impl Iterator<Item = (&TileId, u8)> {
         self.tiles.iter().filter_map(|t| match &t.content {
-            Content::Live { id } => Some((id, t.key)),
+            Content::Live { id, .. } => Some((id, t.key)),
             _ => None,
         })
     }
@@ -160,7 +163,7 @@ impl Profile {
             if !keys.insert(t.key) {
                 return invalid(format!("key {} configured twice", t.key));
             }
-            if let Content::Live { id } = &t.content {
+            if let Content::Live { id, .. } = &t.content {
                 if !live.insert(id.clone()) {
                     return invalid(format!("live tile id {id} used on two keys"));
                 }
@@ -198,8 +201,10 @@ impl Tile {
     }
 
     fn validate(&self) -> Result<(), Invalid> {
-        if let Content::Visual { crop: Some(c), .. } = &self.content {
-            c.validate()?;
+        match &self.content {
+            Content::Visual { crop: Some(c), .. } => c.validate()?,
+            Content::Live { rules, .. } => crate::rules::validate_rules(rules)?,
+            Content::Visual { .. } => {}
         }
         if let Some(l) = &self.label {
             l.validate()?;
@@ -228,7 +233,12 @@ pub enum Content {
         crop: Option<Crop>,
     },
     /// Rendered from state pushed over the network (or simulated from the GUI).
-    Live { id: TileId },
+    Live {
+        id: TileId,
+        /// How pushed values look; the first matching rule applies.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<crate::Rule>,
+    },
 }
 
 fn black() -> Color {
@@ -563,6 +573,7 @@ action = { type = "command", argv = ["notify-send", "hi"] }
             key: 5,
             content: Content::Live {
                 id: TileId::new("nas.disk").unwrap(),
+                rules: vec![],
             },
             label: None,
             action: None,

@@ -17,11 +17,21 @@ label = { text = "Lights", size = 14, color = "#ffffff", position = "bottom" }
 action = { type = "http", method = "POST", url = "http://homeassistant.lan:8123/api/services/light/toggle", headers = { Authorization = "Bearer CHANGE-ME" }, body = '{"entity_id":"light.office"}' }
 
 # A live tile: content is pushed from another machine with
-#   streamdeck-cli push-tile nas.disk --title NAS --line "1.2 TB free" --progress 0.62
+#   streamdeck-cli push-tile nas.disk --title NAS --line "1.2 TB free" --progress 0.62 --value 12
+# The rules decide how the pushed `value` looks; the first match wins.
+# Conditions: equals = "x" | 5, regex = "...", min/max (inclusive), or none (= anything).
+# Effects: bg, fg (text colour), text (replaces the title), icon (an asset id,
+# PNG/JPEG/GIF/SVG) and tint (recolours the icon).
 [[tiles]]
 key = 4
 kind = "live"
 id = "nas.disk"
+rules = [
+  { max = 10, bg = "#a01010", text = "NAS FULL" },
+  { max = 25, bg = "#a07010" },
+  { regex = "^(offline|error)", bg = "#444444" },
+  { bg = "#103010" },
+]
 
 # A command action: argv, no shell unless shell = true.
 [[tiles]]

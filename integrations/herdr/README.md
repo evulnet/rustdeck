@@ -10,6 +10,10 @@ An example LAN-API client: one Stream Deck key that shows whether any
 | **red** "1 blocked", agent name | an agent is waiting on an approval or question |
 | grey "offline" | `herdr` isn't reachable |
 
+The colours are rules on the tile, which `setup` writes: the bridge pushes
+`value = "blocked" | "done" | "ok" | "offline"`, and you can recolour it, or give
+it an icon, in the GUI's Rules editor without touching the bridge.
+
 The bridge (`rustdeck-herdr`, in `crates/rustdeck-herdr`) polls `herdr agent list`
 every 2 s and pushes the tile to rustdeck's LAN API. It re-pushes only on change,
 plus every 60 s so a restarted daemon catches up. It only **reads** herdr and only

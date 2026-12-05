@@ -7,6 +7,7 @@ pub mod color;
 pub mod ids;
 pub mod ipc;
 pub mod profile;
+pub mod rules;
 pub mod state;
 
 pub use color::Color;
@@ -15,6 +16,7 @@ pub use profile::{
     Action, Content, Crop, Fit, HttpMethod, Label, LabelPosition, PressFeedback, Profile, Tile,
     SCHEMA_VERSION,
 };
+pub use rules::{Rule, StateValue};
 pub use state::{Line, TileState};
 
 /// Default LAN API port (PLAN.md §4).

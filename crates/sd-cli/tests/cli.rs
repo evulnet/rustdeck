@@ -34,6 +34,7 @@ async fn token_push_status_profile_asset() {
         key: 4,
         content: Content::Live {
             id: TileId::new("nas.disk").unwrap(),
+            rules: vec![],
         },
         label: None,
         action: None,

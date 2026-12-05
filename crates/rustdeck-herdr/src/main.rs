@@ -110,7 +110,10 @@ fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> R
         };
         profile.set_tile(sd_proto::Tile {
             key,
-            content: Content::Live { id: tile.clone() },
+            content: Content::Live {
+                id: tile.clone(),
+                rules: rustdeck_herdr::default_rules(),
+            },
             label: None,
             action: None,
             press_feedback: None,

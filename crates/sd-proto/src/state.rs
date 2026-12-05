@@ -26,6 +26,10 @@ pub struct TileState {
     pub bg: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fg: Option<Color>,
+    /// The raw value the tile's rules look at (a number or short string),
+    /// e.g. `87` or `"degraded"`. Without it, rules look at `title`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<crate::StateValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,13 +67,30 @@ impl TileState {
                 return invalid("image too large");
             }
         }
+        match &self.value {
+            Some(crate::StateValue::Text(t)) if t.chars().count() > MAX_TEXT_CHARS => {
+                return invalid(format!("value longer than {MAX_TEXT_CHARS} characters"));
+            }
+            Some(crate::StateValue::Number(n)) if !n.is_finite() => {
+                return invalid("value must be a finite number");
+            }
+            _ => {}
+        }
         Ok(())
+    }
+
+    /// What the tile's rules match against: `value`, else the title.
+    pub fn rule_value(&self) -> Option<crate::StateValue> {
+        self.value
+            .clone()
+            .or_else(|| self.title.clone().map(crate::StateValue::Text))
     }
 
     /// Value for `{{tile.<field>}}` interpolation in HTTP actions.
     pub fn field(&self, name: &str) -> Option<String> {
         match name {
             "title" => self.title.clone(),
+            "value" => self.value.as_ref().map(|v| v.as_text()),
             "progress" => self.progress.map(|p| p.to_string()),
             "bg" => self.bg.map(|c| c.to_string()),
             "fg" => self.fg.map(|c| c.to_string()),

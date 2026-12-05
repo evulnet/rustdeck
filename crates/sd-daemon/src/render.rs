@@ -13,7 +13,7 @@ use sd_proto::{Content, PressFeedback, Profile, Tile, TileId, TileState};
 use sd_render::decode::{decode_with, Decoded};
 use sd_render::gif::MAX_FRAMES;
 use sd_render::{
-    encode_for_device, encode_png, press_tile, render_live, render_visual, RenderedTile,
+    encode_for_device, encode_png, press_tile, render_live_rule, render_visual, RenderedTile,
 };
 
 use crate::device::KeyFrames;
@@ -67,7 +67,7 @@ impl RenderCache {
             .map(|key| {
                 let tile = profile.tile(key);
                 let state = match tile.map(|t| &t.content) {
-                    Some(Content::Live { id }) => live.get(id),
+                    Some(Content::Live { id, .. }) => live.get(id),
                     _ => None,
                 };
                 let feedback = profile.press_feedback_for(key);
@@ -96,7 +96,7 @@ pub fn preview_frames(
 ) -> Vec<(Vec<u8>, std::time::Duration)> {
     let tile = profile.tile(key);
     let state = match tile.map(|t| &t.content) {
-        Some(Content::Live { id }) => live.get(id),
+        Some(Content::Live { id, .. }) => live.get(id),
         _ => None,
     };
     render_tile(kind, tile, state, assets)
@@ -155,7 +155,7 @@ fn render_tile(
                 });
                 render_visual(px, &t.content, t.label.as_ref(), decoded.as_ref())
             }
-            Content::Live { .. } => {
+            Content::Live { rules, .. } => {
                 let empty = TileState::default();
                 let s = state.unwrap_or(&empty);
                 let decoded = s
@@ -163,7 +163,25 @@ fn render_tile(
                     .as_ref()
                     .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
                     .and_then(|b| decode_capped(&b));
-                render_live(px, s, decoded.as_ref(), t.label.as_ref())
+                let value = s.rule_value();
+                let rule = sd_proto::rules::first_match(rules, value.as_ref());
+                let icon = rule
+                    .and_then(|r| r.icon.as_ref())
+                    .and_then(|id| match assets.get(id) {
+                        Ok(b) => decode_capped(&b),
+                        Err(e) => {
+                            eprintln!("key {}: rule icon: {e}", t.key);
+                            None
+                        }
+                    });
+                render_live_rule(
+                    px,
+                    s,
+                    rule,
+                    decoded.as_ref(),
+                    icon.as_ref(),
+                    t.label.as_ref(),
+                )
             }
         },
     }

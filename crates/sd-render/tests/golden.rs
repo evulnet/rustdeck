@@ -140,8 +140,37 @@ fn live_full() {
         bg: Some(Color([16, 24, 48])),
         fg: Some(Color::WHITE),
         image: None,
+        value: None,
     };
     golden("live_full", render_live(PX, &s, None, None).first());
+}
+
+/// A rule's colours, text and tinted SVG icon on a live tile.
+#[test]
+fn live_rule_with_tinted_svg_icon() {
+    let icon_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+        <path d="M12 2 L22 21 L2 21 Z" fill="#000"/></svg>"##;
+    let icon = sd_render::decode(icon_svg).unwrap();
+    let state = TileState {
+        title: Some("NAS".into()),
+        value: Some(sd_proto::StateValue::Number(4.0)),
+        ..TileState::default()
+    };
+    let rules = vec![
+        sd_proto::Rule {
+            max: Some(10.0),
+            bg: Some(Color([40, 0, 0])),
+            text: Some("FULL".into()),
+            icon: None, // the icon is passed in, as the daemon resolves it
+            tint: Some(Color([255, 60, 40])),
+            ..sd_proto::Rule::default()
+        },
+        sd_proto::Rule::default(),
+    ];
+    let rule = sd_proto::rules::first_match(&rules, state.rule_value().as_ref());
+    assert_eq!(rule, Some(&rules[0]));
+    let t = sd_render::render_live_rule(PX, &state, rule, None, Some(&icon), None);
+    golden("live_rule_svg_tint", t.first());
 }
 
 #[test]

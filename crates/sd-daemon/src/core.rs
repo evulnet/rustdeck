@@ -210,7 +210,7 @@ impl Daemon {
                             continue;
                         };
                         let state = match &t.content {
-                            sd_proto::Content::Live { id } => {
+                            sd_proto::Content::Live { id, .. } => {
                                 c.live.get(id).cloned().unwrap_or_default()
                             }
                             _ => TileState::default(),
@@ -416,7 +416,7 @@ impl Daemon {
                         return err(format!("key {key} has no tile"));
                     };
                     let state = match &t.content {
-                        sd_proto::Content::Live { id } => {
+                        sd_proto::Content::Live { id, .. } => {
                             c.live.get(id).cloned().unwrap_or_default()
                         }
                         _ => TileState::default(),

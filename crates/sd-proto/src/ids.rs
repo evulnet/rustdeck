@@ -89,7 +89,7 @@ id_type!(
 );
 
 id_type!(
-    /// Content-addressed asset: `<64 lowercase hex sha256>.<png|jpg|gif>`.
+    /// Content-addressed asset: `<64 lowercase hex sha256>.<png|jpg|gif|svg>`.
     AssetId,
     |s| {
         let ok = match s.split_once('.') {
@@ -98,14 +98,16 @@ id_type!(
                     && hash
                         .bytes()
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                    && matches!(ext, "png" | "jpg" | "gif")
+                    && matches!(ext, "png" | "jpg" | "gif" | "svg")
             }
             None => false,
         };
         if ok {
             Ok(())
         } else {
-            Err(format!("bad asset id {s:?}: <sha256 hex>.<png|jpg|gif>"))
+            Err(format!(
+                "bad asset id {s:?}: <sha256 hex>.<png|jpg|gif|svg>"
+            ))
         }
     }
 );

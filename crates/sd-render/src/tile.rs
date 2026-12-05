@@ -150,10 +150,46 @@ pub fn render_live(
     image: Option<&Decoded>,
     label: Option<&Label>,
 ) -> RenderedTile {
+    render_live_fit(px, state, image.map(|d| (d.first(), Fit::Cover)), label)
+}
+
+/// A live tile with its matched rule (see `sd_proto::rules`): the rule's
+/// colours and text, and its `icon` (contained, tinted if asked) in place
+/// of the pushed image.
+pub fn render_live_rule(
+    px: u32,
+    state: &TileState,
+    rule: Option<&sd_proto::Rule>,
+    state_image: Option<&Decoded>,
+    icon: Option<&Decoded>,
+    label: Option<&Label>,
+) -> RenderedTile {
+    let Some(rule) = rule else {
+        return render_live(px, state, state_image, label);
+    };
+    let st = rule.apply(state);
+    let tinted = match (icon, rule.tint) {
+        (Some(d), Some(c)) => Some(crate::svg::tint(d.first(), c)),
+        _ => None,
+    };
+    let image = match (icon, &tinted) {
+        (_, Some(t)) => Some((t, Fit::Contain)),
+        (Some(d), None) => Some((d.first(), Fit::Contain)),
+        (None, _) => state_image.map(|d| (d.first(), Fit::Cover)),
+    };
+    render_live_fit(px, &st, image, label)
+}
+
+fn render_live_fit(
+    px: u32,
+    state: &TileState,
+    image: Option<(&RgbaImage, Fit)>,
+    label: Option<&Label>,
+) -> RenderedTile {
     let bg = state.bg.unwrap_or(Color::BLACK);
     let fg = rgb(state.fg.unwrap_or(Color::WHITE));
     let mut img = match image {
-        Some(d) => fit_image(d.first(), px, Fit::Cover, bg, None),
+        Some((src, fit)) => fit_image(src, px, fit, bg, None),
         None => RgbImage::from_pixel(px, px, rgb(bg)),
     };
     let pxf = px as f32;

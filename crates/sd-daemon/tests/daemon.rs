@@ -9,7 +9,7 @@ use sd_config::Paths;
 use sd_daemon::{start, IpcMode, Options, Running};
 use sd_hw::mock::MockTransport;
 use sd_proto::ipc::{DaemonSettings, IpcRequest as Q, IpcResponse as R};
-use sd_proto::{Action, Color, Content, Label, Profile, ProfileName, Tile, TileId};
+use sd_proto::{Action, Color, Content, Label, Profile, ProfileName, Tile, TileId, TileState};
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -60,7 +60,19 @@ async fn harness() -> Harness {
     harness_with(IpcMode::platform_default(), None).await
 }
 
+fn b64(b: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
 impl Harness {
+    /// Key `key`'s current preview PNG (base64), as the GUI sees it.
+    async fn preview(&self, key: usize) -> String {
+        match self.ipc(Q::Previews).await {
+            R::Previews { keys, .. } => keys[key].clone().unwrap_or_default(),
+            other => panic!("{other:?}"),
+        }
+    }
+
     async fn ipc(&self, q: Q) -> R {
         let paths = self.paths.clone();
         tokio::task::spawn_blocking(move || {
@@ -121,6 +133,7 @@ fn live(key: u8, id: &str) -> Tile {
         key,
         content: Content::Live {
             id: TileId::new(id).unwrap(),
+            rules: vec![],
         },
         label: None,
         action: None,
@@ -572,7 +585,6 @@ async fn simulate_push_and_previews() {
 #[tokio::test]
 async fn assets_and_gif_limits() {
     let h = harness().await;
-    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     // A still PNG is stored.
     let mut png = Vec::new();
     image::RgbImage::from_pixel(10, 10, image::Rgb([1, 2, 3]))
@@ -754,4 +766,96 @@ async fn backup_and_restore_round_trip() {
         h.ipc(Q::Restore { path: junk }).await,
         R::Error { .. }
     ));
+}
+
+#[tokio::test]
+async fn live_tile_rules_follow_the_pushed_value() {
+    let h = harness().await;
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect x="2" y="2" width="4" height="4" fill="#000"/></svg>"##;
+    let R::Asset { id: icon } = h.ipc(Q::PutAsset { data_b64: b64(svg) }).await else {
+        panic!("SVG upload refused")
+    };
+    assert!(icon.as_str().ends_with(".svg"));
+    let rule = |v: &str, bg: Color| sd_proto::Rule {
+        equals: Some(sd_proto::StateValue::Text(v.into())),
+        bg: Some(bg),
+        ..sd_proto::Rule::default()
+    };
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(Tile {
+        content: Content::Live {
+            id: TileId::new("svc").unwrap(),
+            rules: vec![
+                rule("ok", Color([0, 160, 0])),
+                sd_proto::Rule {
+                    min: Some(0.0),
+                    max: Some(10.0),
+                    icon: Some(icon.clone()),
+                    tint: Some(Color([255, 0, 0])),
+                    ..sd_proto::Rule::default()
+                },
+                sd_proto::Rule {
+                    bg: Some(Color([90, 90, 90])),
+                    ..sd_proto::Rule::default()
+                },
+            ],
+        },
+        ..live(4, "svc")
+    });
+    h.ok(Q::PutProfile { profile: p.clone() }).await;
+    // A backup now has to carry the rule's icon.
+    let zip = h._dir.path().join("rules.zip");
+    let R::BackupInfo { info } = h
+        .ipc(Q::Backup {
+            path: zip,
+            include_tokens: false,
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(info.assets, 1);
+
+    let preview_after = |v: sd_proto::StateValue| {
+        let h = &h;
+        async move {
+            let before = h.preview(4).await;
+            h.ok(Q::SimulatePush {
+                id: TileId::new("svc").unwrap(),
+                state: TileState {
+                    value: Some(v),
+                    ..TileState::default()
+                },
+            })
+            .await;
+            let mut now = h.preview(4).await;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while now == before && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                now = h.preview(4).await;
+            }
+            now
+        }
+    };
+    let ok = preview_after(sd_proto::StateValue::Text("ok".into())).await;
+    let low = preview_after(sd_proto::StateValue::Number(3.0)).await;
+    let other = preview_after(sd_proto::StateValue::Text("??".into())).await;
+    assert!(ok != low && low != other && ok != other);
+    let px = |png_b64: &str, x: u32, y: u32| {
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(png_b64)
+            .unwrap();
+        image::load_from_memory(&png)
+            .unwrap()
+            .to_rgb8()
+            .get_pixel(x, y)
+            .0
+    };
+    assert_eq!(px(&ok, 2, 36), [0, 160, 0], "ok: green background");
+    assert_eq!(
+        px(&low, 36, 36),
+        [255, 0, 0],
+        "3: tinted icon in the middle"
+    );
+    assert_eq!(px(&other, 2, 36), [90, 90, 90], "anything else: catch-all");
 }
