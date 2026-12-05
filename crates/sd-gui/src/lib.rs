@@ -3,10 +3,12 @@
 
 pub mod anim;
 pub mod app;
+pub mod color;
 pub mod crop;
 pub mod drop;
 pub mod form;
 pub mod ipc;
+pub mod picker;
 pub mod single;
 
 pub use app::{App, DevHooks};

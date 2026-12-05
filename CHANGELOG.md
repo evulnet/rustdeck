@@ -34,3 +34,4 @@
 - Release GUI builds on Windows no longer open a console window. Install guide: docs/install.md.
 - CI on Linux and Windows (fmt, clippy, tests). Release workflow: a `vX.Y.Z` tag builds a static-CRT Windows zip and opens a draft release with filled winget manifests; manual runs are dry runs. Templates and steps in packaging/winget/.
 - GUI: only one window per config; launching it again brings the open one to the front.
+- GUI colour picker: a swatch button by every colour field (key background, label, simulator, rule bg/text/tint) opens a hue/saturation picker with swatches and a hex box. It previews the key now and with the new colour (icon tint included), rendered the way the deck draws it.

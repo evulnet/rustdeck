@@ -19,8 +19,8 @@ use sd_proto::ipc::{
     ActionOutcome, DaemonSettings, DaemonStatus, GifLimit, IpcRequest as Q, IpcResponse as R,
 };
 use sd_proto::{
-    Action, AssetId, Content, Crop, Fit, HttpMethod, LabelPosition, Line, PressFeedback, Profile,
-    ProfileName, TileId, TileState,
+    Action, AssetId, Color, Content, Crop, Fit, HttpMethod, LabelPosition, Line, PressFeedback,
+    Profile, ProfileName, TileId, TileState,
 };
 
 use crate::anim::Anim;
@@ -28,6 +28,7 @@ use crate::crop::{CropBox, SquareCrop};
 use crate::drop;
 use crate::form::{ActionChoice, CondChoice, KindChoice, PressChoice, RuleForm, TileForm};
 use crate::ipc::call;
+use crate::picker::{self, Picker, Target as ColorTarget};
 
 const KEY_PX: f32 = 84.0;
 /// The inspector's bigger key preview.
@@ -67,6 +68,9 @@ pub struct DevHooks {
     pub key: Option<u8>,
     /// `RUSTDECK_UI_IMAGE=<file>`: import this image for the selected key (opens the crop dialog).
     pub image: Option<PathBuf>,
+    /// `RUSTDECK_UI_PICKER=bg|label|sim|rule-bg:N|rule-fg:N|rule-tint:N`: open the
+    /// colour picker on that field once the profile has loaded.
+    pub picker: Option<ColorTarget>,
 }
 
 impl DevHooks {
@@ -77,6 +81,7 @@ impl DevHooks {
             tab: var("RUSTDECK_UI_TAB").and_then(|t| Tab::parse(&t)),
             key: var("RUSTDECK_UI_KEY").and_then(|k| k.parse().ok()),
             image: var("RUSTDECK_UI_IMAGE").map(PathBuf::from),
+            picker: var("RUSTDECK_UI_PICKER").and_then(|p| parse_picker_target(&p)),
         }
     }
 }
@@ -139,6 +144,10 @@ pub struct App {
     headers_editor: text_editor::Content,
     body_editor: text_editor::Content,
     crop: Option<CropDialog>,
+    /// The colour picker, when open.
+    picker: Option<Picker>,
+    /// Decoded images the picker's previews need (tile image, rule icons).
+    picker_assets: HashMap<AssetId, sd_render::Decoded>,
     trim: Option<TrimPrompt>,
     outcome: Option<ActionOutcome>,
     tokens: Vec<TokenInfo>,
@@ -184,6 +193,7 @@ pub enum Reply {
     BackupInspected,
     Restored,
     RuleIcon(usize),
+    AssetForPicker(AssetId),
 }
 
 /// An edit to one live-tile rule in the inspector.
@@ -273,6 +283,8 @@ pub enum Message {
     CreateProfile,
     DeleteProfile(ProfileName),
     DismissError,
+    OpenPicker(ColorTarget),
+    Picker(picker::Msg),
     Shot(iced::window::Screenshot),
     /// Redraw animated previews.
     AnimTick,
@@ -341,6 +353,34 @@ async fn loop_preview(
     .map_err(|e| e.to_string())?
 }
 
+fn parse_picker_target(s: &str) -> Option<ColorTarget> {
+    let (name, n) = match s.split_once(':') {
+        Some((a, b)) => (a, b.parse::<usize>().ok()?.checked_sub(1)?),
+        None => (s, 0),
+    };
+    Some(match name {
+        "bg" => ColorTarget::Bg,
+        "label" => ColorTarget::Label,
+        "sim" => ColorTarget::SimBg,
+        "rule-bg" => ColorTarget::RuleBg(n),
+        "rule-fg" => ColorTarget::RuleFg(n),
+        "rule-tint" => ColorTarget::RuleTint(n),
+        _ => return None,
+    })
+}
+
+/// The message a colour field sends when its text becomes `hex`.
+fn color_message(t: ColorTarget, hex: String) -> Message {
+    match t {
+        ColorTarget::Bg => Message::Bg(hex),
+        ColorTarget::Label => Message::LabelColor(hex),
+        ColorTarget::SimBg => Message::SimBg(hex),
+        ColorTarget::RuleBg(i) => Message::Rule(i, RuleEdit::Bg(hex)),
+        ColorTarget::RuleFg(i) => Message::Rule(i, RuleEdit::Fg(hex)),
+        ColorTarget::RuleTint(i) => Message::Rule(i, RuleEdit::Tint(hex)),
+    }
+}
+
 fn ask(req: Q, reply: Reply) -> Task<Message> {
     Task::perform(call(req), move |r| Message::Reply(reply.clone(), r))
 }
@@ -365,6 +405,8 @@ impl App {
             headers_editor: text_editor::Content::new(),
             body_editor: text_editor::Content::new(),
             crop: None,
+            picker: None,
+            picker_assets: HashMap::new(),
             trim: None,
             outcome: None,
             tokens: Vec::new(),
@@ -563,6 +605,173 @@ impl App {
         };
         self.refresh_crop_preview(&mut d);
         self.crop = Some(d);
+    }
+
+    /// The text currently in the colour field `t`.
+    fn color_field(&self, t: ColorTarget) -> String {
+        let rule = |i: usize, f: fn(&RuleForm) -> &String| {
+            self.form
+                .rules
+                .get(i)
+                .map(|r| f(r).clone())
+                .unwrap_or_default()
+        };
+        match t {
+            ColorTarget::Bg => self.form.bg.clone(),
+            ColorTarget::Label => self.form.label_color.clone(),
+            ColorTarget::SimBg => self.sim.bg.clone(),
+            ColorTarget::RuleBg(i) => rule(i, |r| &r.bg),
+            ColorTarget::RuleFg(i) => rule(i, |r| &r.fg),
+            ColorTarget::RuleTint(i) => rule(i, |r| &r.tint),
+        }
+    }
+
+    /// The state the simulator would push.
+    fn sim_state(&self) -> TileState {
+        TileState {
+            title: (!self.sim.title.is_empty()).then(|| self.sim.title.clone()),
+            lines: self
+                .sim
+                .lines
+                .split('|')
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|t| Line {
+                    text: t.into(),
+                    color: None,
+                })
+                .collect(),
+            progress: self.sim.use_progress.then_some(self.sim.progress),
+            bg: sd_proto::Color::parse(self.sim.bg.trim()),
+            fg: None,
+            value: parse_value(&self.sim.value),
+            image: None,
+        }
+    }
+
+    /// The profile's live tile the simulator is pushing to.
+    fn sim_tile(&self) -> Option<&sd_proto::Tile> {
+        let id = self.sim.id.as_ref()?;
+        self.profile
+            .as_ref()?
+            .tiles
+            .iter()
+            .find(|t| matches!(&t.content, Content::Live { id: tid, .. } if tid == id))
+    }
+
+    /// Images the picker's previews draw: the key's image and any rule icons.
+    fn picker_asset_ids(&self, t: ColorTarget) -> Vec<AssetId> {
+        if t == ColorTarget::SimBg {
+            return match self.sim_tile().map(|t| &t.content) {
+                Some(Content::Live { rules, .. }) => {
+                    rules.iter().filter_map(|r| r.icon.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
+        }
+        self.form
+            .image
+            .iter()
+            .cloned()
+            .chain(self.form.rules.iter().filter_map(|r| r.icon.clone()))
+            .collect()
+    }
+
+    /// The selected key (or, for the simulator, its live tile) rendered with
+    /// `c` in the picker's field, at device size.
+    fn picker_preview(&self, t: ColorTarget, c: Option<Color>) -> img::Handle {
+        const PX: u32 = 72;
+        let hex = c.map(|c| c.to_string()).unwrap_or_default();
+        let asset = |id: Option<&AssetId>| id.and_then(|id| self.picker_assets.get(id));
+        let rgb = if t == ColorTarget::SimBg {
+            let tile = self.sim_tile();
+            let rules: &[sd_proto::Rule] = match tile.map(|t| &t.content) {
+                Some(Content::Live { rules, .. }) => rules,
+                _ => &[],
+            };
+            let mut state = self.sim_state();
+            state.bg = c;
+            let rule = sd_proto::rules::first_match(rules, state.rule_value().as_ref());
+            let icon = asset(rule.and_then(|r| r.icon.as_ref()));
+            sd_render::render_live_rule(
+                PX,
+                &state,
+                rule,
+                None,
+                icon,
+                tile.and_then(|t| t.label.as_ref()),
+            )
+            .first()
+            .clone()
+        } else {
+            let mut f = self.form.clone();
+            match t {
+                ColorTarget::Bg => f.bg = hex,
+                ColorTarget::Label => f.label_color = hex,
+                ColorTarget::RuleBg(i) | ColorTarget::RuleFg(i) | ColorTarget::RuleTint(i) => {
+                    if let Some(r) = f.rules.get_mut(i) {
+                        match t {
+                            ColorTarget::RuleBg(_) => r.bg = hex,
+                            ColorTarget::RuleFg(_) => r.fg = hex,
+                            _ => r.tint = hex,
+                        }
+                    }
+                }
+                ColorTarget::SimBg => {}
+            }
+            let label = (!f.label_text.trim().is_empty()).then(|| sd_proto::Label {
+                text: f.label_text.clone(),
+                size: f.label_size,
+                color: Color::parse(f.label_color.trim()).unwrap_or(Color::WHITE),
+                position: f.label_pos,
+            });
+            match f.kind {
+                KindChoice::Visual => {
+                    let content = Content::Visual {
+                        image: f.image.clone(),
+                        fit: f.fit,
+                        bg: Color::parse(f.bg.trim()).unwrap_or(Color::BLACK),
+                        crop: f.crop,
+                    };
+                    sd_render::render_visual(PX, &content, label.as_ref(), asset(f.image.as_ref()))
+                        .first()
+                        .clone()
+                }
+                KindChoice::Live => {
+                    let state = TileState {
+                        // Only what a rule shows: no made-up pushed title.
+                        title: None,
+                        value: parse_value(&self.rule_test),
+                        ..TileState::default()
+                    };
+                    // A rule's own colour: show that rule, whatever the test value.
+                    let rule = match t {
+                        ColorTarget::RuleBg(i)
+                        | ColorTarget::RuleFg(i)
+                        | ColorTarget::RuleTint(i) => {
+                            f.rules.get(i).and_then(|r| r.to_rule(i + 1).ok())
+                        }
+                        _ => f.live_rules().ok().and_then(|rs| {
+                            sd_proto::rules::first_match(&rs, state.rule_value().as_ref()).cloned()
+                        }),
+                    };
+                    let icon = asset(rule.as_ref().and_then(|r| r.icon.as_ref()));
+                    sd_render::render_live_rule(
+                        PX,
+                        &state,
+                        rule.as_ref(),
+                        None,
+                        icon,
+                        label.as_ref(),
+                    )
+                    .first()
+                    .clone()
+                }
+                KindChoice::Empty => image::RgbImage::new(PX, PX),
+            }
+        };
+        let rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
+        img::Handle::from_rgba(PX, PX, rgba.into_raw())
     }
 
     fn refresh_crop_preview(&self, d: &mut CropDialog) {
@@ -944,25 +1153,7 @@ impl App {
                     self.error = Some("pick a live tile id".into());
                     return Task::none();
                 };
-                let state = TileState {
-                    title: (!self.sim.title.is_empty()).then(|| self.sim.title.clone()),
-                    lines: self
-                        .sim
-                        .lines
-                        .split('|')
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(|t| Line {
-                            text: t.into(),
-                            color: None,
-                        })
-                        .collect(),
-                    progress: self.sim.use_progress.then_some(self.sim.progress),
-                    bg: sd_proto::Color::parse(self.sim.bg.trim()),
-                    fg: None,
-                    value: parse_value(&self.sim.value),
-                    image: None,
-                };
+                let state = self.sim_state();
                 return ask(Q::SimulatePush { id, state }, Reply::Saved("pushed"));
             }
             Message::Brightness(b) => self.brightness = b,
@@ -1018,6 +1209,37 @@ impl App {
                 )
             }
             Message::DismissError => self.error = None,
+            Message::OpenPicker(t) => {
+                let current = self.color_field(t);
+                let mut p = Picker::new(t, &current);
+                p.before = self.picker_preview(t, p.color);
+                p.after = p.before.clone();
+                self.picker = Some(p);
+                let fetch: Vec<_> = self
+                    .picker_asset_ids(t)
+                    .into_iter()
+                    .filter(|id| !self.picker_assets.contains_key(id))
+                    .map(|id| ask(Q::GetAsset { id: id.clone() }, Reply::AssetForPicker(id)))
+                    .collect();
+                return Task::batch(fetch);
+            }
+            Message::Picker(m) => {
+                let Some(mut p) = self.picker.take() else {
+                    return Task::none();
+                };
+                match p.update(m) {
+                    picker::Outcome::Changed => {
+                        p.after = self.picker_preview(p.target, p.color);
+                        self.picker = Some(p);
+                    }
+                    picker::Outcome::Same => self.picker = Some(p),
+                    picker::Outcome::Cancel => {}
+                    picker::Outcome::Apply(c) => {
+                        let hex = c.map(|c| c.to_string()).unwrap_or_default();
+                        return self.update(color_message(p.target, hex));
+                    }
+                }
+            }
         }
         Task::none()
     }
@@ -1051,6 +1273,9 @@ impl App {
                 self.profile = Some(profile);
                 if self.crop.is_none() {
                     self.load_form();
+                }
+                if let Some(t) = self.hooks.picker.take() {
+                    return self.update(Message::OpenPicker(t));
                 }
             }
             (Reply::Previews, R::Previews { keys, frame_counts }) => {
@@ -1144,6 +1369,23 @@ impl App {
                 return ask(Q::ListTokens, Reply::Tokens);
             }
             (Reply::Action, R::ActionResult { outcome }) => self.outcome = Some(outcome),
+            (Reply::AssetForPicker(id), R::AssetData { data_b64 }) => {
+                if let Some(d) = B64
+                    .decode(data_b64)
+                    .ok()
+                    .and_then(|b| sd_render::decode(&b).ok())
+                {
+                    self.picker_assets.insert(id, d);
+                    if let Some(mut p) = self.picker.take() {
+                        p.before = self.picker_preview(
+                            p.target,
+                            Color::parse(self.color_field(p.target).trim()),
+                        );
+                        p.after = self.picker_preview(p.target, p.color);
+                        self.picker = Some(p);
+                    }
+                }
+            }
             (Reply::RuleIcon(i), R::Asset { id }) => {
                 if let Some(r) = self.form.rules.get_mut(i) {
                     r.icon = Some(id);
@@ -1188,7 +1430,9 @@ impl App {
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        let body: Element<_> = if let Some(d) = &self.crop {
+        let body: Element<_> = if let Some(p) = &self.picker {
+            p.view(Message::Picker)
+        } else if let Some(d) = &self.crop {
             self.view_crop(d)
         } else if let Some(t) = &self.trim {
             self.view_trim(t)
@@ -1379,10 +1623,13 @@ impl App {
                     ))
                     .push(labeled(
                         "Background",
-                        text_input("#000000", &f.bg)
-                            .on_input(Message::Bg)
-                            .width(120)
-                            .into(),
+                        picker::field(
+                            "#000000",
+                            &f.bg,
+                            100.0,
+                            Message::Bg,
+                            Message::OpenPicker(ColorTarget::Bg),
+                        ),
                     ));
             }
             KindChoice::Live => {
@@ -1412,10 +1659,13 @@ impl App {
                 ))
                 .push(labeled(
                     "Color",
-                    text_input("#ffffff", &f.label_color)
-                        .on_input(Message::LabelColor)
-                        .width(120)
-                        .into(),
+                    picker::field(
+                        "#ffffff",
+                        &f.label_color,
+                        100.0,
+                        Message::LabelColor,
+                        Message::OpenPicker(ColorTarget::Label),
+                    ),
                 ))
                 .push(labeled(
                     "Position",
@@ -1597,19 +1847,31 @@ impl App {
             .align_y(Alignment::Center);
             let look = row![
                 text("show").width(48),
-                text_input("bg #rrggbb", &r.bg)
-                    .on_input(e(RuleEdit::Bg))
-                    .width(100),
-                text_input("text #rrggbb", &r.fg)
-                    .on_input(e(RuleEdit::Fg))
-                    .width(100),
+                picker::field(
+                    "bg #rrggbb",
+                    &r.bg,
+                    90.0,
+                    e(RuleEdit::Bg),
+                    Message::OpenPicker(ColorTarget::RuleBg(i)),
+                ),
+                picker::field(
+                    "text #rrggbb",
+                    &r.fg,
+                    90.0,
+                    e(RuleEdit::Fg),
+                    Message::OpenPicker(ColorTarget::RuleFg(i)),
+                ),
                 text_input("title text", &r.text)
                     .on_input(e(RuleEdit::Text))
                     .width(110),
                 icon,
-                text_input("tint #rrggbb", &r.tint)
-                    .on_input(e(RuleEdit::Tint))
-                    .width(100),
+                picker::field(
+                    "tint #rrggbb",
+                    &r.tint,
+                    90.0,
+                    e(RuleEdit::Tint),
+                    Message::OpenPicker(ColorTarget::RuleTint(i)),
+                ),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -1744,7 +2006,7 @@ impl App {
                 .align_y(Alignment::Center)
                 .into()
             ),
-            labeled("Background", text_input("#102040", &s.bg).on_input(Message::SimBg).width(120).into()),
+            labeled("Background", picker::field("#102040", &s.bg, 100.0, Message::SimBg, Message::OpenPicker(ColorTarget::SimBg))),
             labeled("Value", text_input("(none) e.g. 87 or degraded", &s.value).on_input(Message::SimValue).width(220).into()),
             button("Push").on_press(Message::SimPush).style(button::primary),
             text("From another machine: streamdeck-cli push-tile <id> --url http://<this-host>:20520 --token sd1_… --title …").size(12).font(iced::Font::MONOSPACE),
