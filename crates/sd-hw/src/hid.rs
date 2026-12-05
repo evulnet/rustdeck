@@ -21,6 +21,9 @@ use crate::transport::{Transport, TransportError};
 /// A deck found during enumeration, not yet opened.
 #[derive(Debug)]
 pub struct FoundDeck {
+    /// Stable hardware id: the USB serial number, or the OS device path when
+    /// the deck reports none (then it changes if the deck moves port).
+    pub id: String,
     pub kind: Kind,
     pub name: String,
     pub vendor_id: u16,
@@ -44,7 +47,17 @@ pub fn enumerate() -> Result<Vec<FoundDeck>, TransportError> {
             .into_iter()
             .filter_map(|d| {
                 let kind = Kind::detect(d.vendor_id, d.product_id, &d.name)?;
+                let serial = d
+                    .serial_number
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let id = match serial {
+                    Some(s) => s.to_string(),
+                    None => format!("path:{:?}", d.id),
+                };
                 Some(FoundDeck {
+                    id,
                     kind,
                     name: d.name.clone(),
                     vendor_id: d.vendor_id,
@@ -55,7 +68,13 @@ pub fn enumerate() -> Result<Vec<FoundDeck>, TransportError> {
                     device: d,
                 })
             })
-            .collect())
+            // One entry per deck, even if it exposes several HID collections.
+            .fold(Vec::<FoundDeck>::new(), |mut v, d| {
+                if !v.iter().any(|x| x.id == d.id) {
+                    v.push(d);
+                }
+                v
+            }))
     })
 }
 

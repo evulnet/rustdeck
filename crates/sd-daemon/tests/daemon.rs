@@ -9,7 +9,9 @@ use sd_config::Paths;
 use sd_daemon::{start, IpcMode, Options, Running};
 use sd_hw::mock::MockTransport;
 use sd_proto::ipc::{DaemonSettings, IpcRequest as Q, IpcResponse as R};
-use sd_proto::{Action, Color, Content, Label, Profile, ProfileName, Tile, TileId, TileState};
+#[cfg(unix)]
+use sd_proto::Action;
+use sd_proto::{Color, Content, Label, Profile, ProfileName, Tile, TileId, TileState};
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -43,7 +45,7 @@ async fn harness_full(
     let mock = MockTransport::new(kind);
     let running = start(Options {
         paths: paths.clone(),
-        mock: Some(mock.clone()),
+        mock: vec![mock.clone()],
         mock_dump: None,
         ipc: mode,
     })
@@ -144,6 +146,7 @@ fn live(key: u8, id: &str) -> Tile {
         label: None,
         action: None,
         press_feedback: None,
+        cooldown_ms: None,
     }
 }
 
@@ -661,6 +664,7 @@ async fn assets_and_gif_limits() {
         label: None,
         action: None,
         press_feedback: None,
+        cooldown_ms: None,
     });
     h.ok(Q::PutProfile { profile: p }).await;
     h.wait_for(
@@ -918,7 +922,7 @@ async fn lan_listener_retries_until_the_port_frees() {
     sd_config::settings::save(&paths.settings_file(), &s).unwrap();
     let running = start(Options {
         paths,
-        mock: Some(MockTransport::default()),
+        mock: vec![MockTransport::default()],
         mock_dump: None,
         ipc: IpcMode::platform_default(),
     })
@@ -940,7 +944,7 @@ async fn a_second_daemon_on_the_same_config_is_refused() {
     let h = harness().await;
     let err = start(Options {
         paths: h.paths.clone(),
-        mock: Some(MockTransport::default()),
+        mock: vec![MockTransport::default()],
         mock_dump: None,
         ipc: IpcMode::platform_default(),
     })
@@ -968,7 +972,7 @@ fn shutdown_works_outside_the_runtime() {
     let running = rt
         .block_on(start(Options {
             paths,
-            mock: Some(mock.clone()),
+            mock: vec![mock.clone()],
             mock_dump: None,
             ipc: IpcMode::platform_default(),
         }))

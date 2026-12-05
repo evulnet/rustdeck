@@ -17,9 +17,16 @@ use sd_proto::{Color, Fit, Label, Line, ProfileName, TileId, TileState};
     about = "rustdeck command-line client"
 )]
 struct Cli {
+    /// Which deck to talk about, by name or hardware id (see `decks list`).
+    /// Default: the first attached deck.
+    #[arg(long, global = true, env = "RUSTDECK_DECK")]
+    deck: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
+
+/// `--deck`, applied to every daemon request this run.
+static DECK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
 #[derive(Subcommand)]
 enum Cmd {
@@ -107,6 +114,19 @@ enum Cmd {
     /// (Run key). Linux: a systemd user unit. macOS: a LaunchAgent.
     #[command(subcommand)]
     Autostart(AutostartCmd),
+    /// List, name and forget decks. Each deck keeps its own profile.
+    #[command(subcommand)]
+    Decks(DecksCmd),
+}
+
+#[derive(Subcommand)]
+enum DecksCmd {
+    /// Every deck the daemon knows, attached or not.
+    List,
+    /// Name a deck (or, with no name, clear it). Names work wherever a deck id does.
+    Rename { deck: String, name: Option<String> },
+    /// Forget an unplugged deck: which profile it showed, and its name.
+    Forget { deck: String },
 }
 
 #[derive(Subcommand)]
@@ -246,6 +266,13 @@ fn ipc(req: IpcRequest) -> Result<Option<IpcResponse>, String> {
     let Ok(mut c) = IpcClient::connect(&Paths::from_env()) else {
         return Ok(None);
     };
+    let req = match DECK.get().cloned().flatten() {
+        Some(deck) => IpcRequest::ForDeck {
+            deck,
+            request: Box::new(req),
+        },
+        None => req,
+    };
     match c.request(&req).map_err(|e| format!("daemon: {e}"))? {
         IpcResponse::Error { message } => Err(message),
         r => Ok(Some(r)),
@@ -253,7 +280,9 @@ fn ipc(req: IpcRequest) -> Result<Option<IpcResponse>, String> {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    let _ = DECK.set(cli.deck.clone());
     match cli.cmd {
+        Cmd::Decks(c) => decks(c)?,
         Cmd::Paint {
             image,
             key,
@@ -389,6 +418,10 @@ fn run(cli: Cli) -> Result<(), String> {
                         d.firmware.unwrap_or_else(|| "?".into())
                     ),
                     None => println!("device: not connected"),
+                }
+                if s.decks.len() > 1 {
+                    println!("decks:");
+                    print_decks(&s.decks, s.deck.as_deref());
                 }
                 println!("lan api: {}", s.lan_listen.unwrap_or_else(|| "off".into()));
             }
@@ -531,6 +564,54 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Profile(ProfileCmd::Switch { name }) => {
             daemon(IpcRequest::SwitchProfile { name: name.clone() })?;
             println!("switched to {name}");
+        }
+    }
+    Ok(())
+}
+
+fn print_decks(decks: &[sd_proto::ipc::DeckInfo], current: Option<&str>) {
+    for d in decks {
+        println!(
+            "{} {:<24} {:<18} {}x{}  profile {:?}  {}  id {}",
+            if Some(d.id.as_str()) == current {
+                "*"
+            } else {
+                " "
+            },
+            d.name.as_deref().unwrap_or("(no name)"),
+            d.model,
+            d.cols,
+            d.rows,
+            d.profile.as_str(),
+            if d.connected { "attached" } else { "unplugged" },
+            d.id
+        );
+    }
+}
+
+fn decks(c: DecksCmd) -> Result<(), String> {
+    // These name their deck themselves; --deck doesn't apply.
+    let plain = |req: IpcRequest| -> Result<IpcResponse, String> {
+        let mut cl = IpcClient::connect(&Paths::from_env())
+            .map_err(|_| "the daemon (streamdeckd) is not running".to_string())?;
+        match cl.request(&req).map_err(|e| format!("daemon: {e}"))? {
+            IpcResponse::Error { message } => Err(message),
+            r => Ok(r),
+        }
+    };
+    match c {
+        DecksCmd::List => match plain(IpcRequest::ListDecks)? {
+            IpcResponse::Decks { decks } if decks.is_empty() => {
+                println!("no deck seen yet")
+            }
+            IpcResponse::Decks { decks } => print_decks(&decks, None),
+            r => return Err(format!("unexpected reply {r:?}")),
+        },
+        DecksCmd::Rename { deck, name } => {
+            plain(IpcRequest::RenameDeck { deck, name })?;
+        }
+        DecksCmd::Forget { deck } => {
+            plain(IpcRequest::ForgetDeck { deck })?;
         }
     }
     Ok(())

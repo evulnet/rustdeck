@@ -1,5 +1,10 @@
 //! Shared daemon state and the IPC operations on it. The daemon is the only
 //! writer of config files (AGENTS.md).
+//!
+//! Several decks can be attached. Each is a [`DeckState`] with its own model,
+//! profile and per-key bookkeeping, remembered in `settings.decks` by
+//! hardware id so a deck always comes back to its own profile. Live states
+//! are shared: a push to `nas.disk` shows on every deck that has that tile.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -11,29 +16,28 @@ use base64::Engine;
 use sd_config::{backup, settings, AssetStore, ConfigError, Paths, ProfileStore, TokenStore};
 use sd_hw::{KeyEvent, Kind};
 use sd_proto::ipc::{
-    BackupInfo, DaemonSettings, DaemonStatus, DeviceStatus, GifLimit, IpcRequest, IpcResponse,
+    BackupInfo, DaemonSettings, DaemonStatus, DeckInfo, DeckSettings, DeviceStatus, GifLimit,
+    IpcRequest, IpcResponse,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-use sd_proto::{Profile, TileId, TileState};
+use sd_proto::{Profile, ProfileName, TileId, TileState};
 use tokio::sync::Notify;
 
-use crate::device::{Command, DeviceHandle, Event, KeyFrames};
+use crate::device::{Command, DeviceHub, Event, KeyFrames};
 use crate::render::{RenderCache, RenderedKey};
 
 /// Live states kept in memory at most (bounds memory use by network clients).
 pub const MAX_LIVE_STATES: usize = 256;
 
-pub struct Core {
-    pub paths: Paths,
-    pub profiles: ProfileStore,
-    pub assets: Arc<AssetStore>,
-    pub tokens: TokenStore,
-    pub settings: DaemonSettings,
-    pub profile: Profile,
-    pub live: HashMap<TileId, TileState>,
-    pub device: Option<DeviceStatus>,
+/// One deck: attached now, remembered from before, or (id `""`) the
+/// placeholder shown before any deck has ever been seen.
+pub struct DeckState {
+    pub id: String,
     pub kind: Kind,
+    /// `None` while unplugged.
+    pub device: Option<DeviceStatus>,
+    pub profile: Profile,
     pub previews: Vec<Option<String>>,
     /// Content hash last sent to each key, and whether that was the pressed
     /// variant (None = must send).
@@ -42,74 +46,41 @@ pub struct Core {
     pub rendered: Vec<Option<Arc<RenderedKey>>>,
     /// Keys currently held down.
     pub held: Vec<bool>,
-    pub lan_bound: Option<SocketAddr>,
-    pub rate: crate::lan::RateLimiter,
-    started: Instant,
+    /// When each key's action last ran (press cooldown).
+    pub last_fired: Vec<Option<Instant>>,
 }
 
-pub struct Daemon {
-    core: Mutex<Core>,
-    pub refresh: Notify,
-    pub lan_restart: Notify,
-    pub device: DeviceHandle,
-    pub http: reqwest::Client,
-    pub mock_dump: Option<PathBuf>,
-    pub cache: Mutex<RenderCache>,
-}
-
-fn err(e: impl std::fmt::Display) -> IpcResponse {
-    IpcResponse::Error {
-        message: e.to_string(),
-    }
-}
-
-impl Core {
-    pub fn load(paths: Paths) -> Result<Core, ConfigError> {
-        let profiles = ProfileStore::new(paths.profiles_dir());
-        let settings = settings::load(&paths.settings_file())?;
-        let profile = profiles.load_or_create(&settings.active_profile)?;
-        let tokens = TokenStore::load(paths.tokens_file())?;
-        let kind = Kind::Mk2;
+impl DeckState {
+    fn new(id: String, kind: Kind, profile: Profile) -> DeckState {
         let n = usize::from(kind.key_count());
-        Ok(Core {
-            assets: Arc::new(AssetStore::new(paths.assets_dir())),
-            profiles,
-            tokens,
-            settings,
-            profile,
-            live: HashMap::new(),
-            device: None,
+        DeckState {
+            id,
             kind,
+            device: None,
+            profile,
             previews: vec![None; n],
             sent: vec![None; n],
             rendered: vec![None; n],
             held: vec![false; n],
-            lan_bound: None,
-            rate: Default::default(),
-            started: Instant::now(),
-            paths,
-        })
-    }
-
-    pub fn uptime(&self) -> Duration {
-        self.started.elapsed()
-    }
-
-    pub fn status(&self) -> DaemonStatus {
-        DaemonStatus {
-            version: env!("CARGO_PKG_VERSION").into(),
-            device: self.device.clone(),
-            rows: self.kind.rows(),
-            cols: self.kind.cols(),
-            active_profile: self.profile.name.clone(),
-            uptime_secs: self.uptime().as_secs(),
-            lan_listen: self.lan_bound.map(|a| a.to_string()),
+            last_fired: vec![None; n],
         }
     }
 
-    /// Store a live state (shared by the LAN API and `SimulatePush`).
+    /// A (re)connect: the deck may be a different model, and its screen is
+    /// unknown, so everything is sent again.
+    fn attach(&mut self, kind: Kind, status: DeviceStatus) {
+        let n = usize::from(kind.key_count());
+        self.kind = kind;
+        self.device = Some(status);
+        self.sent = vec![None; n];
+        self.rendered = vec![None; n];
+        self.held = vec![false; n];
+        self.last_fired = vec![None; n];
+        self.previews.resize(n, None);
+    }
+
     /// The frames key `key` should show now, if they differ from what was
-    /// last sent (and a device is attached). Records them as sent. The flag
+    /// last sent (and the deck is attached). Records them as sent. The flag
     /// is true when only the pressed/normal variant changed, so an animation
     /// should carry on rather than restart.
     pub fn frames_to_send(&mut self, key: usize) -> Option<(KeyFrames, bool)> {
@@ -129,7 +100,185 @@ impl Core {
         };
         Some((frames, resume))
     }
+}
 
+pub struct Core {
+    pub paths: Paths,
+    pub profiles: ProfileStore,
+    pub assets: Arc<AssetStore>,
+    pub tokens: TokenStore,
+    pub settings: DaemonSettings,
+    /// Never empty: every known deck sorted by hardware id (or just the
+    /// placeholder), so "the default deck" is the same on every run.
+    pub decks: Vec<DeckState>,
+    pub live: HashMap<TileId, TileState>,
+    pub lan_bound: Option<SocketAddr>,
+    pub rate: crate::lan::RateLimiter,
+    started: Instant,
+}
+
+pub fn err(e: impl std::fmt::Display) -> IpcResponse {
+    IpcResponse::Error {
+        message: e.to_string(),
+    }
+}
+
+fn kind_of(s: &DeckSettings) -> Kind {
+    s.model
+        .as_deref()
+        .and_then(Kind::from_slug)
+        .unwrap_or_default()
+}
+
+impl Core {
+    pub fn load(paths: Paths) -> Result<Core, ConfigError> {
+        let profiles = ProfileStore::new(paths.profiles_dir());
+        let settings = settings::load(&paths.settings_file())?;
+        let tokens = TokenStore::load(paths.tokens_file())?;
+        let mut decks = Vec::new();
+        for (id, ds) in &settings.decks {
+            let profile = profiles.load_or_create(&ds.profile)?;
+            decks.push(DeckState::new(id.clone(), kind_of(ds), profile));
+        }
+        if decks.is_empty() {
+            let profile = profiles.load_or_create(&settings.active_profile)?;
+            decks.push(DeckState::new(String::new(), Kind::Mk2, profile));
+        }
+        Ok(Core {
+            assets: Arc::new(AssetStore::new(paths.assets_dir())),
+            profiles,
+            tokens,
+            settings,
+            decks,
+            live: HashMap::new(),
+            lan_bound: None,
+            rate: Default::default(),
+            started: Instant::now(),
+            paths,
+        })
+    }
+
+    pub fn uptime(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// The deck requests go to unless they say otherwise: the first attached
+    /// one by hardware id, else the first remembered one.
+    pub fn default_deck(&self) -> usize {
+        self.decks
+            .iter()
+            .position(|d| d.device.is_some())
+            .unwrap_or(0)
+    }
+
+    /// `None` = the default deck; `Some(id)` = that deck.
+    pub fn deck_index(&self, id: Option<&str>) -> Result<usize, String> {
+        match id {
+            None => Ok(self.default_deck()),
+            Some(id) => self
+                .decks
+                .iter()
+                .position(|d| d.id == id)
+                .ok_or_else(|| format!("deck {id} is gone")),
+        }
+    }
+
+    /// Find a deck by hardware id or name (names ignore case).
+    pub fn resolve(&self, sel: &str) -> Result<String, String> {
+        let sel = sel.trim();
+        if let Some(d) = self.decks.iter().find(|d| !d.id.is_empty() && d.id == sel) {
+            return Ok(d.id.clone());
+        }
+        let by_name: Vec<&String> = self
+            .settings
+            .decks
+            .iter()
+            .filter(|(_, s)| {
+                s.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(sel))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        match by_name.as_slice() {
+            [id] => Ok((*id).clone()),
+            [] => {
+                let known: Vec<String> = self.deck_infos().iter().map(|d| d.label()).collect();
+                Err(format!(
+                    "no deck {sel:?} (known: {})",
+                    if known.is_empty() {
+                        "none".into()
+                    } else {
+                        known.join(", ")
+                    }
+                ))
+            }
+            _ => Err(format!("more than one deck is called {sel:?}")),
+        }
+    }
+
+    pub fn deck_info(&self, d: &DeckState) -> DeckInfo {
+        DeckInfo {
+            id: d.id.clone(),
+            name: self.settings.decks.get(&d.id).and_then(|s| s.name.clone()),
+            model: d.kind.name().into(),
+            rows: d.kind.rows(),
+            cols: d.kind.cols(),
+            connected: d.device.is_some(),
+            profile: d.profile.name.clone(),
+            firmware: d.device.as_ref().and_then(|s| s.firmware.clone()),
+        }
+    }
+
+    /// Every real deck (not the placeholder).
+    pub fn deck_infos(&self) -> Vec<DeckInfo> {
+        self.decks
+            .iter()
+            .filter(|d| !d.id.is_empty())
+            .map(|d| self.deck_info(d))
+            .collect()
+    }
+
+    pub fn status(&self, i: usize) -> DaemonStatus {
+        let d = &self.decks[i];
+        DaemonStatus {
+            version: env!("CARGO_PKG_VERSION").into(),
+            deck: (!d.id.is_empty()).then(|| d.id.clone()),
+            decks: self.deck_infos(),
+            device: d.device.clone(),
+            rows: d.kind.rows(),
+            cols: d.kind.cols(),
+            active_profile: d.profile.name.clone(),
+            uptime_secs: self.uptime().as_secs(),
+            lan_listen: self.lan_bound.map(|a| a.to_string()),
+        }
+    }
+
+    pub fn any_attached(&self) -> bool {
+        self.decks.iter().any(|d| d.device.is_some())
+    }
+
+    fn save_settings(&mut self, s: DaemonSettings) -> Result<(), ConfigError> {
+        settings::save(&self.paths.settings_file(), &s)?;
+        self.settings = s;
+        Ok(())
+    }
+
+    /// Which deck (by label) shows profile `name`, if any. Unplugged decks count.
+    fn profile_user(&self, name: &ProfileName) -> Option<String> {
+        self.decks
+            .iter()
+            .find(|d| &d.profile.name == name)
+            .map(|d| {
+                if d.id.is_empty() {
+                    "the deck".to_string()
+                } else {
+                    self.deck_info(d).label()
+                }
+            })
+    }
+
+    /// Store a live state (shared by the LAN API and `SimulatePush`).
     pub fn push_live(&mut self, id: TileId, state: TileState) -> Result<(), String> {
         state.validate().map_err(|e| e.to_string())?;
         if !self.live.contains_key(&id) && self.live.len() >= MAX_LIVE_STATES {
@@ -140,8 +289,19 @@ impl Core {
     }
 }
 
+pub struct Daemon {
+    core: Mutex<Core>,
+    pub refresh: Notify,
+    pub lan_restart: Notify,
+    pub device: DeviceHub,
+    pub http: reqwest::Client,
+    pub mock_dump: Option<PathBuf>,
+    /// One render cache per deck id.
+    pub cache: Mutex<HashMap<String, RenderCache>>,
+}
+
 impl Daemon {
-    pub fn new(core: Core, device: DeviceHandle, mock_dump: Option<PathBuf>) -> Arc<Daemon> {
+    pub fn new(core: Core, device: DeviceHub, mock_dump: Option<PathBuf>) -> Arc<Daemon> {
         Arc::new(Daemon {
             core: Mutex::new(core),
             refresh: Notify::new(),
@@ -149,7 +309,7 @@ impl Daemon {
             device,
             http: crate::actions::http_client(),
             mock_dump,
-            cache: Mutex::new(RenderCache::default()),
+            cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -158,74 +318,139 @@ impl Daemon {
     }
 
     /// Show (or stop showing) a key's press feedback, straight away and
-    /// without rendering: both variants are already in `Core::rendered`.
-    fn set_held(&self, key: u8, held: bool) {
+    /// without rendering: both variants are already in `DeckState::rendered`.
+    fn set_held(&self, deck: &str, key: u8, held: bool) {
         let mut c = self.core();
+        let Some(d) = c.decks.iter_mut().find(|d| d.id == deck) else {
+            return;
+        };
         let k = usize::from(key);
-        if k >= c.held.len() {
+        if k >= d.held.len() {
             return;
         }
-        c.held[k] = held;
-        if let Some((frames, resume)) = c.frames_to_send(k) {
-            self.device.send(Command::SetKey {
-                key,
-                frames,
-                resume,
-            });
+        d.held[k] = held;
+        if let Some((frames, resume)) = d.frames_to_send(k) {
+            self.device.send(
+                deck,
+                Command::SetKey {
+                    key,
+                    frames,
+                    resume,
+                },
+            );
         }
+    }
+
+    fn on_connected(&self, deck: String, kind: Kind, status: DeviceStatus) {
+        eprintln!(
+            "deck {deck} connected: {} ({} keys, firmware {:?})",
+            status.model, status.key_count, status.firmware
+        );
+        if !kind.verified_on_hardware() {
+            eprintln!(
+                "warning: rustdeck has not been tested on a {} yet. If keys look \
+                 wrong (rotated, mirrored, garbled) or presses land on the wrong \
+                 key, please open an issue.",
+                status.model
+            );
+        }
+        let brightness = {
+            let mut c = self.core();
+            let i = match c.decks.iter().position(|d| d.id == deck) {
+                Some(i) => i,
+                // The first deck ever takes over the placeholder (and its profile).
+                None => match c.decks.iter().position(|d| d.id.is_empty()) {
+                    Some(i) => {
+                        c.decks[i].id = deck.clone();
+                        i
+                    }
+                    None => {
+                        let name = c.settings.active_profile.clone();
+                        let profile = match c.profiles.load_or_create(&name) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                eprintln!("deck {deck}: profile {name}: {e}; using an empty one");
+                                Profile::new(name)
+                            }
+                        };
+                        c.decks.push(DeckState::new(deck.clone(), kind, profile));
+                        c.decks.len() - 1
+                    }
+                },
+            };
+            // Remember this deck: its profile and model, by hardware id.
+            let mut s = c.settings.clone();
+            let entry = s.decks.entry(deck.clone()).or_insert_with(|| DeckSettings {
+                name: None,
+                profile: c.decks[i].profile.name.clone(),
+                model: None,
+            });
+            entry.model = Some(kind.slug().into());
+            if s != c.settings {
+                if let Err(e) = c.save_settings(s) {
+                    eprintln!("settings: {e}");
+                }
+            }
+            c.decks[i].attach(kind, status);
+            let b = c.decks[i].profile.brightness;
+            c.decks.sort_by(|a, b| a.id.cmp(&b.id));
+            b
+        };
+        self.device.send(&deck, Command::Brightness(brightness));
+        self.refresh.notify_one();
     }
 
     /// Handle device events until the channel closes.
     pub async fn event_loop(self: Arc<Self>, mut rx: tokio::sync::mpsc::UnboundedReceiver<Event>) {
         while let Some(ev) = rx.recv().await {
             match ev {
-                Event::Connected { kind, status } => {
-                    eprintln!(
-                        "device connected: {} ({} keys, firmware {:?})",
-                        status.model, status.key_count, status.firmware
-                    );
-                    if !kind.verified_on_hardware() {
-                        eprintln!(
-                            "warning: rustdeck has not been tested on a {} yet. If keys look \
-                             wrong (rotated, mirrored, garbled) or presses land on the wrong \
-                             key, please open an issue.",
-                            status.model
-                        );
+                Event::Connected { deck, kind, status } => self.on_connected(deck, kind, status),
+                Event::Disconnected { deck, why } => {
+                    eprintln!("deck {deck} disconnected: {why}");
+                    if let Some(d) = self.core().decks.iter_mut().find(|d| d.id == deck) {
+                        d.device = None;
                     }
-                    let brightness = {
-                        let mut c = self.core();
-                        let n = usize::from(kind.key_count());
-                        c.kind = kind;
-                        c.device = Some(status);
-                        c.sent = vec![None; n];
-                        c.rendered = vec![None; n];
-                        c.held = vec![false; n];
-                        c.previews.resize(n, None);
-                        c.profile.brightness
-                    };
-                    self.device.send(Command::Brightness(brightness));
-                    self.refresh.notify_one();
                 }
-                Event::Disconnected(why) => {
-                    eprintln!("device disconnected: {why}");
-                    self.core().device = None;
-                }
-                Event::Key(KeyEvent::Down(key)) => {
-                    self.set_held(key, true);
+                Event::Key {
+                    deck,
+                    event: KeyEvent::Down(key),
+                } => {
+                    self.set_held(&deck, key, true);
                     let (action, state) = {
-                        let c = self.core();
-                        let Some(t) = c.profile.tile(key) else {
+                        let mut c = self.core();
+                        let live = c.live.clone();
+                        let Some(d) = c.decks.iter_mut().find(|d| d.id == deck) else {
+                            continue;
+                        };
+                        let Some(t) = d.profile.tile(key) else {
                             continue;
                         };
                         let state = match &t.content {
                             sd_proto::Content::Live { id, .. } => {
-                                c.live.get(id).cloned().unwrap_or_default()
+                                live.get(id).cloned().unwrap_or_default()
                             }
                             _ => TileState::default(),
                         };
-                        (t.action.clone(), state)
+                        let Some(action) = t.action.clone() else {
+                            continue;
+                        };
+                        let cooldown = d.profile.cooldown_for(key);
+                        let k = usize::from(key);
+                        let now = Instant::now();
+                        if let Some(Some(last)) = d.last_fired.get(k) {
+                            if now.duration_since(*last) < cooldown {
+                                eprintln!(
+                                    "key {key}: pressed again within its {} ms cooldown; not run",
+                                    cooldown.as_millis()
+                                );
+                                continue;
+                            }
+                        }
+                        if let Some(slot) = d.last_fired.get_mut(k) {
+                            *slot = Some(now);
+                        }
+                        (action, state)
                     };
-                    let Some(action) = action else { continue };
                     let d = self.clone();
                     tokio::spawn(async move {
                         let o = crate::actions::run(&action, &state, &d.http).await;
@@ -237,7 +462,10 @@ impl Daemon {
                         );
                     });
                 }
-                Event::Key(KeyEvent::Up(key)) => self.set_held(key, false),
+                Event::Key {
+                    deck,
+                    event: KeyEvent::Up(key),
+                } => self.set_held(&deck, key, false),
             }
         }
     }
@@ -246,77 +474,201 @@ impl Daemon {
     pub async fn render_loop(self: Arc<Self>) {
         loop {
             self.refresh.notified().await;
-            let (kind, profile, live, assets) = {
+            let (jobs, live, assets) = {
                 let c = self.core();
-                (c.kind, c.profile.clone(), c.live.clone(), c.assets.clone())
+                let jobs: Vec<(String, Kind, Profile)> = c
+                    .decks
+                    .iter()
+                    .map(|d| (d.id.clone(), d.kind, d.profile.clone()))
+                    .collect();
+                (jobs, c.live.clone(), c.assets.clone())
             };
             let d = self.clone();
             let rendered = tokio::task::spawn_blocking(move || {
-                let mut cache = d.cache.lock().unwrap_or_else(|p| p.into_inner());
-                cache.render_all(kind, &profile, &live, &assets)
+                let mut caches = d.cache.lock().unwrap_or_else(|p| p.into_inner());
+                caches.retain(|id, _| jobs.iter().any(|j| &j.0 == id));
+                jobs.into_iter()
+                    .map(|(id, kind, profile)| {
+                        let r = caches
+                            .entry(id.clone())
+                            .or_default()
+                            .render_all(kind, &profile, &live, &assets);
+                        (id, kind, r)
+                    })
+                    .collect::<Vec<_>>()
             })
             .await;
             let Ok(rendered) = rendered else { continue };
-            let mut to_send = Vec::new();
             {
                 let mut c = self.core();
-                if c.kind != kind {
-                    // The device changed mid-render; a new refresh is queued.
-                    continue;
-                }
-                for (key, r) in rendered.into_iter().enumerate() {
-                    c.previews[key] = Some(r.preview_png_b64.clone());
-                    c.rendered[key] = Some(r);
-                    if let Some((frames, resume)) = c.frames_to_send(key) {
-                        to_send.push((key as u8, frames, resume));
+                for (id, kind, keys) in rendered {
+                    let Some(deck) = c.decks.iter_mut().find(|d| d.id == id) else {
+                        continue;
+                    };
+                    if deck.kind != kind {
+                        // The deck changed model mid-render; a new refresh is queued.
+                        continue;
                     }
-                }
-                // Sent while still holding the lock, so a press handled
-                // meanwhile can't be overtaken by a stale frame.
-                for (key, frames, resume) in to_send {
-                    self.device.send(Command::SetKey {
-                        key,
-                        frames,
-                        resume,
-                    });
+                    let mut to_send = Vec::new();
+                    for (key, r) in keys.into_iter().enumerate() {
+                        deck.previews[key] = Some(r.preview_png_b64.clone());
+                        deck.rendered[key] = Some(r);
+                        if let Some((frames, resume)) = deck.frames_to_send(key) {
+                            to_send.push((key as u8, frames, resume));
+                        }
+                    }
+                    // Sent while still holding the lock, so a press handled
+                    // meanwhile can't be overtaken by a stale frame.
+                    for (key, frames, resume) in to_send {
+                        self.device.send(
+                            &id,
+                            Command::SetKey {
+                                key,
+                                frames,
+                                resume,
+                            },
+                        );
+                    }
                 }
             }
             if let Some(dir) = &self.mock_dump {
-                dump_previews(dir, &self.core().previews);
+                let c = self.core();
+                let single = c.decks.len() == 1;
+                for d in &c.decks {
+                    let sub = if single { dir.clone() } else { dir.join(&d.id) };
+                    dump_previews(&sub, &d.previews);
+                }
             }
         }
     }
 
     pub async fn handle(self: &Arc<Self>, req: IpcRequest) -> IpcResponse {
         match req {
-            IpcRequest::Status => IpcResponse::Status {
-                status: self.core().status(),
+            IpcRequest::ForDeck { deck, request } => {
+                if matches!(*request, IpcRequest::ForDeck { .. }) {
+                    return err("ForDeck can't be nested");
+                }
+                let id = match self.core().resolve(&deck) {
+                    Ok(id) => id,
+                    Err(e) => return err(e),
+                };
+                self.handle_on(Some(id), *request).await
+            }
+            other => self.handle_on(None, other).await,
+        }
+    }
+
+    /// Send the deck's profile brightness to it.
+    fn send_brightness(&self, d: &DeckState) {
+        self.device
+            .send(&d.id, Command::Brightness(d.profile.brightness));
+    }
+
+    async fn handle_on(self: &Arc<Self>, deck: Option<String>, req: IpcRequest) -> IpcResponse {
+        // The deck this request is about (`None` = the default deck).
+        macro_rules! idx {
+            ($c:expr) => {
+                match $c.deck_index(deck.as_deref()) {
+                    Ok(i) => i,
+                    Err(e) => return err(e),
+                }
+            };
+        }
+        match req {
+            IpcRequest::ForDeck { .. } => err("ForDeck can't be nested"),
+            IpcRequest::Status => {
+                let c = self.core();
+                let i = idx!(c);
+                IpcResponse::Status {
+                    status: c.status(i),
+                }
+            }
+            IpcRequest::ListDecks => IpcResponse::Decks {
+                decks: self.core().deck_infos(),
             },
+            IpcRequest::RenameDeck { deck: sel, name } => {
+                let mut c = self.core();
+                let id = match c.resolve(&sel) {
+                    Ok(id) => id,
+                    Err(e) => return err(e),
+                };
+                let name = match name.as_deref().map(sd_proto::ipc::validate_deck_name) {
+                    None => None,
+                    Some(Ok(n)) => Some(n),
+                    Some(Err(e)) => return err(e),
+                };
+                if let Some(n) = &name {
+                    let taken = c.settings.decks.iter().any(|(other, s)| {
+                        other != &id && s.name.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(n))
+                    });
+                    if taken {
+                        return err(format!("another deck is already called {n:?}"));
+                    }
+                }
+                let mut s = c.settings.clone();
+                let Some(entry) = s.decks.get_mut(&id) else {
+                    return err(format!("deck {id} is not remembered"));
+                };
+                entry.name = name;
+                match c.save_settings(s) {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(e) => err(e),
+                }
+            }
+            IpcRequest::ForgetDeck { deck: sel } => {
+                let mut c = self.core();
+                let id = match c.resolve(&sel) {
+                    Ok(id) => id,
+                    Err(e) => return err(e),
+                };
+                if c.decks.iter().any(|d| d.id == id && d.device.is_some()) {
+                    return err("that deck is plugged in; unplug it first");
+                }
+                let mut s = c.settings.clone();
+                s.decks.remove(&id);
+                if let Err(e) = c.save_settings(s) {
+                    return err(e);
+                }
+                c.decks.retain(|d| d.id != id);
+                if c.decks.is_empty() {
+                    let name = c.settings.active_profile.clone();
+                    let profile = c
+                        .profiles
+                        .load_or_create(&name)
+                        .unwrap_or_else(|_| Profile::new(name));
+                    c.decks
+                        .push(DeckState::new(String::new(), Kind::Mk2, profile));
+                }
+                IpcResponse::Ok
+            }
             IpcRequest::ListProfiles => {
                 let c = self.core();
+                let i = idx!(c);
                 let mut names = match c.profiles.list() {
                     Ok(n) => n,
                     Err(e) => return err(e),
                 };
-                if !names.contains(&c.profile.name) {
-                    names.push(c.profile.name.clone());
-                    names.sort();
+                for d in &c.decks {
+                    if !names.contains(&d.profile.name) {
+                        names.push(d.profile.name.clone());
+                    }
                 }
+                names.sort();
                 IpcResponse::Profiles {
                     names,
-                    active: c.profile.name.clone(),
+                    active: c.decks[i].profile.name.clone(),
                 }
             }
             IpcRequest::GetProfile { name } => {
                 let c = self.core();
-                match name {
-                    None => IpcResponse::Profile {
-                        profile: c.profile.clone(),
+                let i = idx!(c);
+                let name = name.unwrap_or_else(|| c.decks[i].profile.name.clone());
+                // A profile some deck shows is served from memory (the latest).
+                match c.decks.iter().find(|d| d.profile.name == name) {
+                    Some(d) => IpcResponse::Profile {
+                        profile: d.profile.clone(),
                     },
-                    Some(n) if n == c.profile.name => IpcResponse::Profile {
-                        profile: c.profile.clone(),
-                    },
-                    Some(n) => match c.profiles.load(&n) {
+                    None => match c.profiles.load(&name) {
                         Ok(profile) => IpcResponse::Profile { profile },
                         Err(e) => err(e),
                     },
@@ -324,27 +676,49 @@ impl Daemon {
             }
             IpcRequest::PutProfile { profile } => {
                 let mut c = self.core();
-                if let Err(e) = profile.validate(c.kind.key_count()) {
+                // Checked against the asked-for deck, else the biggest deck
+                // showing it, else the default deck.
+                let keys = match &deck {
+                    Some(_) => c.decks[idx!(c)].kind.key_count(),
+                    None => c
+                        .decks
+                        .iter()
+                        .filter(|d| d.profile.name == profile.name)
+                        .map(|d| d.kind.key_count())
+                        .max()
+                        .unwrap_or_else(|| c.decks[c.default_deck()].kind.key_count()),
+                };
+                if let Err(e) = profile.validate(keys) {
                     return err(e);
                 }
                 if let Err(e) = c.profiles.save(&profile) {
                     return err(e);
                 }
-                if profile.name == c.profile.name {
-                    let brightness_changed = profile.brightness != c.profile.brightness;
-                    c.profile = profile;
+                let mut shown = false;
+                for d in c
+                    .decks
+                    .iter_mut()
+                    .filter(|d| d.profile.name == profile.name)
+                {
+                    let brightness_changed = profile.brightness != d.profile.brightness;
+                    d.profile = profile.clone();
                     if brightness_changed {
-                        self.device.send(Command::Brightness(c.profile.brightness));
+                        self.send_brightness(d);
                     }
-                    drop(c);
+                    shown = true;
+                }
+                drop(c);
+                if shown {
                     self.refresh.notify_one();
                 }
                 IpcResponse::Ok
             }
             IpcRequest::DeleteProfile { name } => {
                 let c = self.core();
-                if name == c.profile.name {
-                    return err("cannot delete the active profile; switch first");
+                if let Some(user) = c.profile_user(&name) {
+                    return err(format!(
+                        "cannot delete a profile in use ({user} shows it); switch first"
+                    ));
                 }
                 match c.profiles.delete(&name) {
                     Ok(()) => IpcResponse::Ok,
@@ -353,18 +727,26 @@ impl Daemon {
             }
             IpcRequest::SwitchProfile { name } => {
                 let mut c = self.core();
-                let profile = match c.profiles.load(&name) {
-                    Ok(p) => p,
-                    Err(e) => return err(e),
+                let i = idx!(c);
+                let profile = match c.decks.iter().find(|d| d.profile.name == name) {
+                    Some(d) => d.profile.clone(),
+                    None => match c.profiles.load(&name) {
+                        Ok(p) => p,
+                        Err(e) => return err(e),
+                    },
                 };
                 let mut s = c.settings.clone();
-                s.active_profile = name;
-                if let Err(e) = settings::save(&c.paths.settings_file(), &s) {
+                // Also what the next new deck starts on.
+                s.active_profile = name.clone();
+                let id = c.decks[i].id.clone();
+                if let Some(entry) = s.decks.get_mut(&id) {
+                    entry.profile = name;
+                }
+                if let Err(e) = c.save_settings(s) {
                     return err(e);
                 }
-                c.settings = s;
-                c.profile = profile;
-                self.device.send(Command::Brightness(c.profile.brightness));
+                c.decks[i].profile = profile;
+                self.send_brightness(&c.decks[i]);
                 drop(c);
                 self.refresh.notify_one();
                 IpcResponse::Ok
@@ -374,12 +756,17 @@ impl Daemon {
                     return err("brightness must be 0..=100");
                 }
                 let mut c = self.core();
-                c.profile.brightness = percent;
-                let p = c.profile.clone();
+                let i = idx!(c);
+                let mut p = c.decks[i].profile.clone();
+                p.brightness = percent;
                 if let Err(e) = c.profiles.save(&p) {
                     return err(e);
                 }
-                self.device.send(Command::Brightness(percent));
+                // Brightness belongs to the profile: every deck showing it follows.
+                for d in c.decks.iter_mut().filter(|d| d.profile.name == p.name) {
+                    d.profile.brightness = percent;
+                    self.send_brightness(d);
+                }
                 IpcResponse::Ok
             }
             IpcRequest::PutAsset { data_b64 } => self.put_asset(data_b64, None).await,
@@ -420,7 +807,8 @@ impl Daemon {
             IpcRequest::TestAction { key } => {
                 let (action, state) = {
                     let c = self.core();
-                    let Some(t) = c.profile.tile(key) else {
+                    let i = idx!(c);
+                    let Some(t) = c.decks[i].profile.tile(key) else {
                         return err(format!("key {key} has no tile"));
                     };
                     let state = match &t.content {
@@ -440,9 +828,10 @@ impl Daemon {
             }
             IpcRequest::Previews => {
                 let c = self.core();
+                let d = &c.decks[idx!(c)];
                 IpcResponse::Previews {
-                    keys: c.previews.clone(),
-                    frame_counts: c
+                    keys: d.previews.clone(),
+                    frame_counts: d
                         .rendered
                         .iter()
                         .map(|r| r.as_ref().map_or(0, |r| r.frames.len() as u32))
@@ -452,7 +841,8 @@ impl Daemon {
             IpcRequest::KeyFrames { key } => {
                 let (kind, profile, live, assets) = {
                     let c = self.core();
-                    (c.kind, c.profile.clone(), c.live.clone(), c.assets.clone())
+                    let d = &c.decks[idx!(c)];
+                    (d.kind, d.profile.clone(), c.live.clone(), c.assets.clone())
                 };
                 if key >= kind.key_count() {
                     return err(format!("no key {key}"));
@@ -526,13 +916,13 @@ impl Daemon {
                     ));
                 }
                 let mut c = self.core();
-                // The active profile changes only through SwitchProfile.
+                // Profiles and decks change only through their own requests.
                 s.active_profile = c.settings.active_profile.clone();
-                if let Err(e) = settings::save(&c.paths.settings_file(), &s) {
+                s.decks = c.settings.decks.clone();
+                let lan_changed = s.lan != c.settings.lan;
+                if let Err(e) = c.save_settings(s) {
                     return err(e);
                 }
-                let lan_changed = s.lan != c.settings.lan;
-                c.settings = s;
                 drop(c);
                 if lan_changed {
                     self.lan_restart.notify_one();
@@ -563,15 +953,38 @@ impl Daemon {
         backup::restore(&c.paths, &b)?;
 
         let settings = settings::load(&c.paths.settings_file())?;
-        let profile = c.profiles.load_or_create(&settings.active_profile)?;
         let tokens = TokenStore::load(c.paths.tokens_file())?;
         let lan_changed = settings.lan != c.settings.lan;
+        // Each deck goes to the profile the backup gives it (or the default one).
+        let mut profiles = Vec::new();
+        for d in &c.decks {
+            let name = settings
+                .decks
+                .get(&d.id)
+                .map(|s| s.profile.clone())
+                .unwrap_or_else(|| settings.active_profile.clone());
+            profiles.push(c.profiles.load_or_create(&name)?);
+        }
+        // Decks the backup remembers that we haven't seen this run.
+        let mut extra = Vec::new();
+        for (id, ds) in &settings.decks {
+            if !c.decks.iter().any(|d| &d.id == id) {
+                extra.push(DeckState::new(
+                    id.clone(),
+                    kind_of(ds),
+                    c.profiles.load_or_create(&ds.profile)?,
+                ));
+            }
+        }
         c.settings = settings;
-        c.profile = profile;
         c.tokens = tokens;
-        let n = c.sent.len();
-        c.sent = vec![None; n];
-        self.device.send(Command::Brightness(c.profile.brightness));
+        for (d, p) in c.decks.iter_mut().zip(profiles) {
+            d.profile = p;
+            d.sent.iter_mut().for_each(|s| *s = None);
+            self.send_brightness(d);
+        }
+        c.decks.extend(extra);
+        c.decks.sort_by(|a, b| a.id.cmp(&b.id));
         drop(c);
         self.refresh.notify_one();
         if lan_changed {

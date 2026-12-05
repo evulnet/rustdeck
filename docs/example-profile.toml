@@ -6,6 +6,7 @@ schema = 1
 name = "default"
 brightness = 70          # 0..=100
 press_feedback = "dim"   # how keys look while held: none | dim | brighten | zoom_out | zoom_in
+cooldown_ms = 250        # after a key's action runs, presses within this many ms are ignored
 
 # A visual tile: image fitted to the key, a label, and an HTTP press action.
 [[tiles]]
@@ -40,4 +41,5 @@ kind = "visual"
 bg = "#202040"
 label = { text = "Lock", position = "middle", size = 18 }
 press_feedback = "zoom_out"   # overrides the profile's for this key
+cooldown_ms = 2000            # and so does this: lock at most once every 2 s
 action = { type = "command", argv = ["loginctl", "lock-session"], timeout_secs = 5 }

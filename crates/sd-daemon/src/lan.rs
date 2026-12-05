@@ -85,8 +85,8 @@ async fn status(State(d): State<Arc<Daemon>>) -> Json<LanStatus> {
     let c = d.core();
     Json(LanStatus {
         version: env!("CARGO_PKG_VERSION").into(),
-        device_connected: c.device.is_some(),
-        key_count: c.kind.key_count(),
+        device_connected: c.any_attached(),
+        key_count: c.decks[c.default_deck()].kind.key_count(),
         uptime_secs: c.uptime().as_secs(),
     })
 }
@@ -97,15 +97,18 @@ async fn list_tiles(State(d): State<Arc<Daemon>>, headers: HeaderMap) -> Respons
         Err(r) => return r,
     };
     let c = d.core();
-    let tiles: Vec<LiveTileInfo> = c
-        .profile
-        .live_ids()
-        .filter(|(id, _)| token.allows(id))
-        .map(|(id, key)| LiveTileInfo {
-            id: id.clone(),
-            key,
-        })
-        .collect();
+    // Every deck's live tiles; a tile id on two decks is listed once.
+    let mut tiles: Vec<LiveTileInfo> = Vec::new();
+    for deck in &c.decks {
+        for (id, key) in deck.profile.live_ids() {
+            if token.allows(id) && !tiles.iter().any(|t| &t.id == id) {
+                tiles.push(LiveTileInfo {
+                    id: id.clone(),
+                    key,
+                });
+            }
+        }
+    }
     Json(tiles).into_response()
 }
 

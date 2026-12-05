@@ -1,11 +1,14 @@
 //! The device thread: sole owner of the HID handle. Reconnects on its own,
 //! plays per-key animations, and reports key events and (dis)connects.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sd_hw::mock::MockTransport;
 use sd_hw::{Deck, KeyEvent, Kind, Transport};
 use sd_proto::ipc::DeviceStatus;
 use tokio::sync::mpsc::UnboundedSender;
@@ -28,44 +31,112 @@ pub enum Command {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    Connected { kind: Kind, status: DeviceStatus },
-    Disconnected(String),
-    Key(KeyEvent),
+    Connected {
+        deck: String,
+        kind: Kind,
+        status: DeviceStatus,
+    },
+    Disconnected {
+        deck: String,
+        why: String,
+    },
+    Key {
+        deck: String,
+        event: KeyEvent,
+    },
 }
 
-/// Finds and opens a device. `None` = nothing attached right now.
+/// Finds and opens decks.
 pub trait Connector: Send + 'static {
-    fn connect(&mut self) -> Option<(Kind, Box<dyn Transport>)>;
+    /// Decks attached right now: hardware id and model.
+    fn scan(&mut self) -> Vec<(String, Kind)>;
+    /// Open a deck the last scan found.
+    fn open(&mut self, id: &str) -> Option<Box<dyn Transport>>;
 }
 
 /// Real hardware via `sd-hw`'s HID transport.
-pub struct HidConnector;
+#[derive(Default)]
+pub struct HidConnector {
+    found: Vec<sd_hw::hid::FoundDeck>,
+}
 
 impl Connector for HidConnector {
-    fn connect(&mut self) -> Option<(Kind, Box<dyn Transport>)> {
-        let found = sd_hw::hid::enumerate().ok()?.into_iter().next()?;
-        let t = found.open().ok()?;
-        Some((found.kind, Box::new(t)))
+    fn scan(&mut self) -> Vec<(String, Kind)> {
+        self.found = sd_hw::hid::enumerate().unwrap_or_default();
+        self.found.iter().map(|f| (f.id.clone(), f.kind)).collect()
+    }
+
+    fn open(&mut self, id: &str) -> Option<Box<dyn Transport>> {
+        let f = self.found.iter().find(|f| f.id == id)?;
+        match f.open() {
+            Ok(t) => Some(Box::new(t)),
+            Err(e) => {
+                eprintln!("deck {id}: cannot open: {e}");
+                None
+            }
+        }
     }
 }
 
-/// A [`sd_hw::mock::MockTransport`] that is always attached (tests, `--mock`).
-pub struct MockConnector(pub sd_hw::mock::MockTransport);
+/// Simulated decks (tests, `--mock`), attached while not
+/// [`MockTransport::disconnect`]ed.
+pub struct MockConnector(pub Vec<(String, MockTransport)>);
 
 impl Connector for MockConnector {
-    fn connect(&mut self) -> Option<(Kind, Box<dyn Transport>)> {
-        Some((self.0.kind(), Box::new(self.0.clone())))
+    fn scan(&mut self) -> Vec<(String, Kind)> {
+        self.0
+            .iter()
+            .filter(|(_, m)| !m.is_disconnected())
+            .map(|(id, m)| (id.clone(), m.kind()))
+            .collect()
+    }
+
+    fn open(&mut self, id: &str) -> Option<Box<dyn Transport>> {
+        self.0
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, m)| Box::new(m.clone()) as Box<dyn Transport>)
     }
 }
 
-#[derive(Clone)]
-pub struct DeviceHandle {
-    tx: Sender<Command>,
+/// Command channels to the attached decks' threads, by hardware id.
+#[derive(Clone, Default)]
+pub struct DeviceHub {
+    decks: Arc<Mutex<HashMap<String, Sender<Command>>>>,
+    stop: Arc<AtomicBool>,
+    wake: Arc<Mutex<Option<Sender<()>>>>,
 }
 
-impl DeviceHandle {
-    pub fn send(&self, c: Command) {
-        let _ = self.tx.send(c);
+impl DeviceHub {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Sender<Command>>> {
+        self.decks.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Send to one deck; dropped if it isn't attached (it is repainted in
+    /// full when it connects).
+    pub fn send(&self, deck: &str, c: Command) {
+        if let Some(tx) = self.lock().get(deck) {
+            let _ = tx.send(c);
+        }
+    }
+
+    pub fn attached(&self) -> Vec<String> {
+        self.lock().keys().cloned().collect()
+    }
+
+    /// Stop looking for decks and reset every attached one to its logo.
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for tx in self.lock().values() {
+            let _ = tx.send(Command::Shutdown);
+        }
+        self.poke();
+    }
+
+    fn poke(&self) {
+        if let Some(w) = self.wake.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            let _ = w.send(());
+        }
     }
 }
 
@@ -82,38 +153,53 @@ fn slept(prev: std::time::SystemTime, now: std::time::SystemTime) -> bool {
 }
 const POLL: Duration = Duration::from_millis(8);
 
-pub fn spawn(mut connector: impl Connector, events: UnboundedSender<Event>) -> DeviceHandle {
-    let (tx, rx) = mpsc::channel();
+/// Start the device manager: it scans for decks every
+/// [`RECONNECT_EVERY`] (and straight away when one drops out), and runs each
+/// attached deck on its own thread, the sole owner of that deck's handle.
+pub fn spawn(mut connector: impl Connector, events: UnboundedSender<Event>) -> DeviceHub {
+    let hub = DeviceHub::default();
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    *hub.wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(wake_tx.clone());
+    let h = hub.clone();
     thread::Builder::new()
-        .name("streamdeck-device".into())
+        .name("streamdeck-devices".into())
         .spawn(move || loop {
-            match connector.connect() {
-                Some((kind, t)) => {
-                    let reason = run_connected(Deck::new(kind, t), &rx, &events);
-                    match reason {
-                        Exit::Shutdown => return,
-                        Exit::Lost(why) => {
-                            let _ = events.send(Event::Disconnected(why));
-                        }
-                    }
+            if h.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            for (id, kind) in connector.scan() {
+                if h.lock().contains_key(&id) {
+                    continue;
                 }
-                None => {
-                    // Discard queued commands while detached: the daemon
-                    // repaints everything on the next Connected event.
-                    let deadline = Instant::now() + RECONNECT_EVERY;
-                    loop {
-                        let left = deadline.saturating_duration_since(Instant::now());
-                        match rx.recv_timeout(left) {
-                            Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
-                            Ok(_) => continue,
-                            Err(RecvTimeoutError::Timeout) => break,
-                        }
-                    }
+                let Some(t) = connector.open(&id) else {
+                    continue;
+                };
+                let (tx, rx) = mpsc::channel();
+                h.lock().insert(id.clone(), tx);
+                let (h2, ev, wake) = (h.clone(), events.clone(), wake_tx.clone());
+                let spawned =
+                    thread::Builder::new()
+                        .name("streamdeck-deck".into())
+                        .spawn(move || {
+                            let exit = run_connected(&id, Deck::new(kind, t), &rx, &ev);
+                            h2.lock().remove(&id);
+                            if let Exit::Lost(why) = exit {
+                                let _ = ev.send(Event::Disconnected { deck: id, why });
+                                // Look again now: after a sleep the deck is usually still there.
+                                let _ = wake.send(());
+                            }
+                        });
+                if spawned.is_err() {
+                    eprintln!("cannot start a deck thread");
                 }
             }
+            match wake_rx.recv_timeout(RECONNECT_EVERY) {
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         })
-        .expect("spawn device thread");
-    DeviceHandle { tx }
+        .expect("spawn device manager");
+    hub
 }
 
 enum Exit {
@@ -128,6 +214,7 @@ struct Anim {
 }
 
 fn run_connected(
+    id: &str,
     mut deck: Deck<Box<dyn Transport>>,
     rx: &Receiver<Command>,
     events: &UnboundedSender<Event>,
@@ -139,7 +226,11 @@ fn run_connected(
         key_count: kind.key_count(),
         firmware,
     };
-    let _ = events.send(Event::Connected { kind, status });
+    let _ = events.send(Event::Connected {
+        deck: id.to_string(),
+        kind,
+        status,
+    });
     let mut anims: Vec<Option<Anim>> = (0..kind.key_count()).map(|_| None).collect();
     let lost = |e: sd_hw::deck::DeckError| Exit::Lost(e.to_string());
     let mut last_tick = std::time::SystemTime::now();
@@ -153,7 +244,10 @@ fn run_connected(
         match deck.poll(POLL) {
             Ok(evs) => {
                 for e in evs {
-                    let _ = events.send(Event::Key(e));
+                    let _ = events.send(Event::Key {
+                        deck: id.to_string(),
+                        event: e,
+                    });
                 }
             }
             Err(e) => return lost(e),
@@ -253,21 +347,28 @@ mod tests {
     fn resume_keeps_the_animation_phase_and_a_new_animation_restarts() {
         let mock = MockTransport::default();
         let (etx, _erx) = tokio::sync::mpsc::unbounded_channel();
-        let dev = spawn(MockConnector(mock.clone()), etx);
-        dev.send(Command::SetKey {
-            key: 3,
-            frames: anim(b'N'),
-            resume: false,
-        });
+        let dev = spawn(MockConnector(vec![("mock-1".into(), mock.clone())]), etx);
+        wait_until(|| dev.attached().contains(&"mock-1".to_string()));
+        dev.send(
+            "mock-1",
+            Command::SetKey {
+                key: 3,
+                frames: anim(b'N'),
+                resume: false,
+            },
+        );
         // Let it play into the loop: frame 2 or later.
         wait_until(|| last_image(&mock, 3).is_some_and(|f| f[0] == b'N' && f[1] >= 2));
 
         // A press swaps in the pressed variant: same frame, not frame 0.
-        dev.send(Command::SetKey {
-            key: 3,
-            frames: anim(b'P'),
-            resume: true,
-        });
+        dev.send(
+            "mock-1",
+            Command::SetKey {
+                key: 3,
+                frames: anim(b'P'),
+                resume: true,
+            },
+        );
         wait_until(|| last_image(&mock, 3).is_some_and(|f| f[0] == b'P'));
         let first_pressed = mock
             .images_for_key(3)
@@ -281,11 +382,14 @@ mod tests {
         );
 
         // New content (resume: false) starts from frame 0.
-        dev.send(Command::SetKey {
-            key: 3,
-            frames: anim(b'X'),
-            resume: false,
-        });
+        dev.send(
+            "mock-1",
+            Command::SetKey {
+                key: 3,
+                frames: anim(b'X'),
+                resume: false,
+            },
+        );
         wait_until(|| last_image(&mock, 3).is_some_and(|f| f[0] == b'X'));
         let first_new = mock
             .images_for_key(3)
@@ -293,6 +397,6 @@ mod tests {
             .find(|f| f[0] == b'X')
             .unwrap();
         assert_eq!(first_new[1], 0);
-        dev.send(Command::Shutdown);
+        dev.shutdown();
     }
 }

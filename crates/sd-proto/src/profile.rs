@@ -24,8 +24,21 @@ pub struct Profile {
     /// What a key does visually while held, unless its tile overrides it.
     #[serde(default)]
     pub press_feedback: PressFeedback,
+    /// After a key's action runs, presses of that key within this many ms
+    /// don't run it again (so a script can't be fired in a burst). Keys can
+    /// override it. Press feedback still shows.
+    #[serde(default = "default_cooldown_ms")]
+    pub cooldown_ms: u32,
     #[serde(default)]
     pub tiles: Vec<Tile>,
+}
+
+pub const DEFAULT_COOLDOWN_MS: u32 = 250;
+/// One hour.
+pub const MAX_COOLDOWN_MS: u32 = 3_600_000;
+
+fn default_cooldown_ms() -> u32 {
+    DEFAULT_COOLDOWN_MS
 }
 
 /// Visual feedback while a key is held down.
@@ -79,6 +92,7 @@ impl Profile {
             name,
             brightness: default_brightness(),
             press_feedback: PressFeedback::default(),
+            cooldown_ms: DEFAULT_COOLDOWN_MS,
             tiles: Vec::new(),
         }
     }
@@ -112,6 +126,16 @@ impl Profile {
         self.tile(key)
             .and_then(|t| t.press_feedback)
             .unwrap_or(self.press_feedback)
+    }
+
+    /// How long key `key` waits before its action may run again: its tile's
+    /// override, else the profile's.
+    pub fn cooldown_for(&self, key: u8) -> std::time::Duration {
+        let ms = self
+            .tile(key)
+            .and_then(|t| t.cooldown_ms)
+            .unwrap_or(self.cooldown_ms);
+        std::time::Duration::from_millis(u64::from(ms))
     }
 
     /// Insert or replace the tile on `tile.key`; keeps tiles sorted by key.
@@ -151,6 +175,17 @@ impl Profile {
         if self.brightness > 100 {
             return invalid("brightness must be 0..=100");
         }
+        let too_long = |ms: u32| ms > MAX_COOLDOWN_MS;
+        if too_long(self.cooldown_ms)
+            || self
+                .tiles
+                .iter()
+                .any(|t| t.cooldown_ms.is_some_and(too_long))
+        {
+            return invalid(format!(
+                "cooldown_ms must be at most {MAX_COOLDOWN_MS} (one hour)"
+            ));
+        }
         let mut keys = HashSet::new();
         let mut live = HashSet::new();
         for t in &self.tiles {
@@ -187,6 +222,9 @@ pub struct Tile {
     /// Overrides the profile's `press_feedback` for this key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_feedback: Option<PressFeedback>,
+    /// Overrides the profile's `cooldown_ms` for this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_ms: Option<u32>,
 }
 
 impl Tile {
@@ -197,6 +235,7 @@ impl Tile {
             label: None,
             action: None,
             press_feedback: None,
+            cooldown_ms: None,
         }
     }
 
@@ -578,6 +617,7 @@ action = { type = "command", argv = ["notify-send", "hi"] }
             label: None,
             action: None,
             press_feedback: None,
+            cooldown_ms: None,
         });
         assert!(p.validate(15).unwrap_err().0.contains("two keys"));
 

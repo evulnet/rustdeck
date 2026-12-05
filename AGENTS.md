@@ -113,6 +113,10 @@ and look at them before committing).
 
 ## Unverified / not yet done
 
+- Multi-deck: tested with two mock decks only. Decks are keyed by USB serial (else
+  OS path) — never by port or PID. Two daemons on different homes would fight over
+  the same real deck; the single-instance check is per home only.
+
 - `sd-hw` is proven on Windows 11 only (M0 done 2026-12-04: the hw tier passes, and
   Nick visually verified images, orientation, numbering, brightness and key presses).
   Linux (hidraw + udev rules) and macOS are written for but never run.

@@ -76,6 +76,27 @@ On Linux the deck needs udev access. Install
 [udev/70-streamdeck.rules](udev/70-streamdeck.rules) (instructions inside), then
 replug the deck. Linux hasn't been run on a real deck yet.
 
+## Several decks
+
+Plug in as many decks as you like. Each one is remembered by its hardware id
+(the USB serial), shows its own profile and gets it back whenever it's plugged
+in again, on any port. In the GUI, pick the deck at the top of the window and
+name it under Settings → Decks. In the CLI, `streamdeck-cli decks list`,
+`decks rename <deck> <name>` and `decks forget <deck>` manage them, and
+`--deck <id or name>` (or `RUSTDECK_DECK`) points any other command at one
+deck, e.g. `streamdeck-cli --deck left profile switch work`. Live tiles
+are shared: a push shows on every deck whose profile has that tile.
+Brightness belongs to the profile, so two decks showing the same profile also
+share a brightness.
+
+## Press cooldown
+
+After a key's action runs, further presses of that key are ignored for
+`cooldown_ms` (default 250 ms), so a bouncing finger or a held-down macro can't
+fire a script in a burst. Set it per profile (GUI: Keys → Cooldown) and override
+it per key (inspector → On press → Cooldown, or `cooldown_ms` in the TOML).
+The key still shows its press feedback during a cooldown.
+
 ## Backup and restore
 
 `streamdeck-cli backup` (or Settings → Back up… in the GUI) writes one zip with

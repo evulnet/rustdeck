@@ -117,6 +117,7 @@ fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> R
             label: None,
             action: None,
             press_feedback: None,
+            cooldown_ms: None,
         });
         ipc(IpcRequest::PutProfile { profile })?;
         println!("placed live tile {tile} on key {key}");

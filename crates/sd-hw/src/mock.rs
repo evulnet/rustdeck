@@ -48,8 +48,20 @@ impl MockTransport {
         self.state().feature_replies.insert(report_id, reply);
     }
 
+    /// Simulate unplugging: every call fails until [`MockTransport::reconnect`].
     pub fn disconnect(&self) {
         self.state().disconnected = true;
+    }
+
+    /// Simulate plugging it back in (queued input is dropped, as on hardware).
+    pub fn reconnect(&self) {
+        let mut st = self.state();
+        st.disconnected = false;
+        st.inputs.clear();
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.state().disconnected
     }
 
     /// Queue a key-state report with exactly `pressed` keys down.

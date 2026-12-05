@@ -84,6 +84,25 @@ pub enum IpcRequest {
     PutSettings {
         settings: DaemonSettings,
     },
+    /// Every deck the daemon knows: attached now, or remembered from before.
+    ListDecks,
+    /// Give a deck a name (`None` clears it). `deck` is an id or a name.
+    RenameDeck {
+        deck: String,
+        name: Option<String>,
+    },
+    /// Forget an unplugged deck's settings (which profile it shows, its name).
+    ForgetDeck {
+        deck: String,
+    },
+    /// Run `request` against one deck (id or name) instead of the default
+    /// one. Affects requests about "the" deck: status, previews, key frames,
+    /// test action, the active profile (get, switch, brightness) and which
+    /// key count a profile is checked against.
+    ForDeck {
+        deck: String,
+        request: Box<IpcRequest>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +165,47 @@ pub enum IpcResponse {
         /// What was there before, saved first in case the restore was a mistake.
         safety_backup: std::path::PathBuf,
     },
+    Decks {
+        decks: Vec<DeckInfo>,
+    },
+}
+
+/// One deck, attached or remembered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeckInfo {
+    /// Hardware id: the USB serial number (or, without one, the device path).
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Product name, e.g. "Stream Deck MK.2".
+    pub model: String,
+    pub rows: u8,
+    pub cols: u8,
+    pub connected: bool,
+    pub profile: ProfileName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+}
+
+impl DeckInfo {
+    /// The name if set, else the model and the end of the id.
+    pub fn label(&self) -> String {
+        match &self.name {
+            Some(n) => n.clone(),
+            None => {
+                let tail: String = self
+                    .id
+                    .chars()
+                    .rev()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                format!("{} …{tail}", self.model)
+            }
+        }
+    }
 }
 
 /// What a backup holds.
@@ -187,6 +247,12 @@ pub struct GifLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub version: String,
+    /// The deck this status is about (the default one unless asked via `ForDeck`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck: Option<String>,
+    /// Every known deck.
+    #[serde(default)]
+    pub decks: Vec<DeckInfo>,
     pub device: Option<DeviceStatus>,
     pub rows: u8,
     pub cols: u8,
@@ -219,10 +285,47 @@ pub struct ActionOutcome {
 /// Daemon-wide settings (`settings.toml`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct DaemonSettings {
+    /// The profile a deck seen for the first time starts on (and the one shown
+    /// before any deck has been seen).
     #[serde(default)]
     pub active_profile: ProfileName,
     #[serde(default)]
     pub lan: LanSettings,
+    /// Per deck, by hardware id: what goes on which deck.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub decks: std::collections::BTreeMap<String, DeckSettings>,
+}
+
+/// What the daemon remembers about one deck.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeckSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The profile this deck shows.
+    pub profile: ProfileName,
+    /// Model slug (`mk2`, `xl`, `mini`) last seen, so an unplugged deck still
+    /// has a layout to edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+pub const MAX_DECK_NAME_CHARS: usize = 40;
+
+/// A deck name: non-empty after trimming, short, one line.
+pub fn validate_deck_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("deck name is empty".into());
+    }
+    if n.chars().count() > MAX_DECK_NAME_CHARS {
+        return Err(format!(
+            "deck name longer than {MAX_DECK_NAME_CHARS} characters"
+        ));
+    }
+    if n.chars().any(char::is_control) {
+        return Err("deck name has control characters".into());
+    }
+    Ok(n.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -339,7 +339,7 @@ mod host {
     pub async fn start(paths: Paths) -> io::Result<Host> {
         sd_daemon::start(sd_daemon::Options {
             paths,
-            mock: None,
+            mock: Vec::new(),
             mock_dump: None,
             ipc: sd_daemon::IpcMode::platform_default(),
         })
@@ -350,8 +350,21 @@ mod host {
     impl Host {
         pub fn status(&self) -> Status {
             let c = self.0.daemon.core();
+            let attached: Vec<String> = c
+                .decks
+                .iter()
+                .filter(|d| d.device.is_some())
+                .map(|d| c.deck_info(d).label())
+                .collect();
             Status {
-                device: c.device.as_ref().map(|d| d.model.clone()),
+                device: match attached.len() {
+                    0 => None,
+                    1 => c
+                        .decks
+                        .iter()
+                        .find_map(|d| d.device.as_ref().map(|s| s.model.clone())),
+                    n => Some(format!("{n} decks")),
+                },
             }
         }
 

@@ -39,13 +39,14 @@ async fn token_push_status_profile_asset() {
         label: None,
         action: None,
         press_feedback: None,
+        cooldown_ms: None,
     });
     sd_config::ProfileStore::new(paths.profiles_dir())
         .save(&p)
         .unwrap();
     let running = start(Options {
         paths,
-        mock: Some(Default::default()),
+        mock: vec![Default::default()],
         mock_dump: None,
         ipc: IpcMode::platform_default(),
     })
@@ -168,4 +169,60 @@ fn daemon_commands_fail_cleanly_without_a_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let (ok, _, err) = cli(dir.path(), &["token", "list"]);
     assert!(!ok && err.contains("not running"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decks_are_listed_named_and_addressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let paths = Paths::under(&home);
+    let mut s = sd_proto::ipc::DaemonSettings::default();
+    s.lan.listen = "127.0.0.1:0".into();
+    sd_config::settings::save(&paths.settings_file(), &s).unwrap();
+    let running = start(Options {
+        paths,
+        mock: vec![
+            sd_hw::mock::MockTransport::new(sd_hw::Kind::Mk2),
+            sd_hw::mock::MockTransport::new(sd_hw::Kind::Xl),
+        ],
+        mock_dump: None,
+        ipc: IpcMode::platform_default(),
+    })
+    .await
+    .unwrap();
+    let d = running.daemon.clone();
+    while d.core().decks.iter().filter(|x| x.device.is_some()).count() < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let h = home.clone();
+    tokio::task::spawn_blocking(move || {
+        let (ok, out, err) = cli(&h, &["decks", "list"]);
+        assert!(ok, "{err}");
+        assert!(
+            out.contains("mock-1") && out.contains("Stream Deck XL"),
+            "{out}"
+        );
+
+        let (ok, _, err) = cli(&h, &["decks", "rename", "mock-2", "Right"]);
+        assert!(ok, "{err}");
+        let (ok, out, err) = cli(&h, &["--deck", "right", "status"]);
+        assert!(ok, "{err}");
+        assert!(out.contains("Stream Deck XL (32 keys"), "{out}");
+        assert!(
+            out.contains("* Right"),
+            "the addressed deck is starred: {out}"
+        );
+
+        let (ok, _, err) = cli(&h, &["--deck", "nope", "status"]);
+        assert!(!ok && err.contains("no deck \"nope\""), "{err}");
+
+        // Each deck switches on its own.
+        let (ok, _, err) = cli(&h, &["--deck", "Right", "brightness", "40"]);
+        assert!(ok, "{err}");
+        let (ok, _, err) = cli(&h, &["decks", "forget", "Right"]);
+        assert!(!ok && err.contains("plugged in"), "{err}");
+    })
+    .await
+    .unwrap();
+    running.shutdown();
 }

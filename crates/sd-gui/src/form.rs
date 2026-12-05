@@ -100,6 +100,8 @@ pub struct TileForm {
     pub headers: String,
     pub body: String,
     pub press: PressChoice,
+    /// Milliseconds before the action may run again; empty = the profile's.
+    pub cooldown: String,
     /// Live tiles: rules, first match wins.
     pub rules: Vec<RuleForm>,
 }
@@ -127,6 +129,7 @@ impl Default for TileForm {
             headers: String::new(),
             body: String::new(),
             press: PressChoice(None),
+            cooldown: String::new(),
             rules: Vec::new(),
         }
     }
@@ -305,6 +308,7 @@ impl TileForm {
             }
         }
         f.press = PressChoice(t.press_feedback);
+        f.cooldown = t.cooldown_ms.map(|c| c.to_string()).unwrap_or_default();
         if let Some(l) = &t.label {
             f.label_text = l.text.clone();
             f.label_size = l.size;
@@ -409,12 +413,14 @@ impl TileForm {
                 timeout_secs: timeout_secs()?,
             }),
         };
+        let cooldown_ms = parse_cooldown(&self.cooldown)?;
         let tile = Tile {
             key,
             content,
             label,
             action,
             press_feedback: self.press.0,
+            cooldown_ms,
         };
         let mut probe = sd_proto::Profile::new(Default::default());
         probe.set_tile(tile.clone());
@@ -422,6 +428,22 @@ impl TileForm {
             .validate(sd_proto::profile::MAX_KEYS)
             .map_err(|e| e.to_string())?;
         Ok(Some(tile))
+    }
+}
+
+/// A cooldown as typed: empty = none (use the profile's), else whole ms up
+/// to an hour.
+pub fn parse_cooldown(s: &str) -> Result<Option<u32>, String> {
+    let s = s.trim().trim_end_matches("ms").trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    match s.parse::<u32>() {
+        Ok(ms) if ms <= sd_proto::profile::MAX_COOLDOWN_MS => Ok(Some(ms)),
+        _ => Err(format!(
+            "cooldown must be a whole number of ms, at most {} (one hour)",
+            sd_proto::profile::MAX_COOLDOWN_MS
+        )),
     }
 }
 
@@ -482,6 +504,7 @@ mod tests {
                 timeout_secs: 7,
             }),
             press_feedback: Some(sd_proto::PressFeedback::ZoomOut),
+            cooldown_ms: Some(1500),
         });
         round_trip(Tile {
             key: 2,
@@ -498,6 +521,7 @@ mod tests {
                 timeout_secs: 10,
             }),
             press_feedback: None,
+            cooldown_ms: None,
         });
     }
 
@@ -536,6 +560,7 @@ mod tests {
             label: None,
             action: None,
             press_feedback: None,
+            cooldown_ms: None,
         });
         let mut f = TileForm {
             kind: KindChoice::Live,
@@ -576,6 +601,16 @@ mod tests {
             TileForm::default().to_tile(0, BTreeMap::new()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn cooldowns_parse() {
+        assert_eq!(parse_cooldown(""), Ok(None));
+        assert_eq!(parse_cooldown(" 500 "), Ok(Some(500)));
+        assert_eq!(parse_cooldown("250ms"), Ok(Some(250)));
+        assert!(parse_cooldown("-1").is_err());
+        assert!(parse_cooldown("3600001").is_err());
+        assert!(parse_cooldown("fast").is_err());
     }
 
     #[test]

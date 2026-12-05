@@ -21,8 +21,9 @@ pub use crate::ipc::IpcMode;
 
 pub struct Options {
     pub paths: Paths,
-    /// Use this mock device instead of real hardware.
-    pub mock: Option<sd_hw::mock::MockTransport>,
+    /// Simulated decks instead of real hardware (empty = real hardware). They
+    /// get the ids `mock-1`, `mock-2`, … in this order.
+    pub mock: Vec<sd_hw::mock::MockTransport>,
     /// Write `key-NN.png` previews here after each render (handy with `mock`).
     pub mock_dump: Option<PathBuf>,
     pub ipc: IpcMode,
@@ -42,7 +43,7 @@ impl Running {
         if let Err(e) = self.daemon.core().tokens.flush() {
             eprintln!("tokens: {e}");
         }
-        self.daemon.device.send(device::Command::Shutdown);
+        self.daemon.device.shutdown();
         let paths = self.daemon.core().paths.clone();
         let _ = std::fs::remove_file(sd_config::ipc::socket_path(&paths));
         let _ = std::fs::remove_file(sd_config::ipc::endpoint_file(&paths));
@@ -75,9 +76,16 @@ pub async fn start(opts: Options) -> std::io::Result<Running> {
     }
     let core = Core::load(opts.paths).map_err(std::io::Error::other)?;
     let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
-    let handle = match opts.mock {
-        Some(m) => device::spawn(device::MockConnector(m), ev_tx),
-        None => device::spawn(device::HidConnector, ev_tx),
+    let handle = if opts.mock.is_empty() {
+        device::spawn(device::HidConnector::default(), ev_tx)
+    } else {
+        let decks = opts
+            .mock
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| (format!("mock-{}", i + 1), m))
+            .collect();
+        device::spawn(device::MockConnector(decks), ev_tx)
     };
     let d = Daemon::new(core, handle, opts.mock_dump);
     let serve_ipc = ipc::bind(d.clone(), opts.ipc).await?;

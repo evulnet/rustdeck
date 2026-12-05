@@ -146,6 +146,10 @@ pub struct App {
     crop: Option<CropDialog>,
     /// The colour picker, when open.
     picker: Option<Picker>,
+    /// Deck names as typed in Settings, by deck id.
+    deck_names: HashMap<String, String>,
+    /// The profile's cooldown as typed (ms).
+    profile_cooldown: String,
     /// Decoded images the picker's previews need (tile image, rule icons).
     picker_assets: HashMap<AssetId, sd_render::Decoded>,
     trim: Option<TrimPrompt>,
@@ -251,6 +255,9 @@ pub enum Message {
     CancelDrop,
     Press(PressChoice),
     ProfilePress(PressFeedback),
+    Cooldown(String),
+    ProfileCooldown(String),
+    ProfileCooldownSave,
     EditCrop,
     CropChanged(Crop),
     CropWhole(bool),
@@ -285,6 +292,11 @@ pub enum Message {
     DismissError,
     OpenPicker(ColorTarget),
     Picker(picker::Msg),
+    /// Edit another deck (by id).
+    SelectDeck(DeckChoice),
+    DeckName(String, String),
+    SaveDeckName(String),
+    ForgetDeck(String),
     Shot(iced::window::Screenshot),
     /// Redraw animated previews.
     AnimTick,
@@ -369,6 +381,19 @@ fn parse_picker_target(s: &str) -> Option<ColorTarget> {
     })
 }
 
+/// A deck in the top-bar picker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeckChoice {
+    pub id: String,
+    pub label: String,
+}
+
+impl std::fmt::Display for DeckChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
 /// The message a colour field sends when its text becomes `hex`.
 fn color_message(t: ColorTarget, hex: String) -> Message {
     match t {
@@ -387,6 +412,13 @@ fn ask(req: Q, reply: Reply) -> Task<Message> {
 
 impl App {
     pub fn new(hooks: DevHooks) -> (App, Task<Message>) {
+        // Same as the CLI's --deck: open on a given deck (id or name).
+        if let Some(d) = std::env::var("RUSTDECK_DECK")
+            .ok()
+            .filter(|d| !d.is_empty())
+        {
+            crate::ipc::set_deck(Some(d));
+        }
         let app = App {
             tab: hooks.tab.unwrap_or(Tab::Keys),
             selected: hooks.key,
@@ -407,6 +439,8 @@ impl App {
             crop: None,
             picker: None,
             picker_assets: HashMap::new(),
+            deck_names: HashMap::new(),
+            profile_cooldown: String::new(),
             trim: None,
             outcome: None,
             tokens: Vec::new(),
@@ -902,6 +936,24 @@ impl App {
                 _ => {}
             },
             Message::Press(c) => self.form.press = c,
+            Message::Cooldown(s) => self.form.cooldown = s,
+            Message::ProfileCooldown(s) => self.profile_cooldown = s,
+            Message::ProfileCooldownSave => {
+                let ms = match crate::form::parse_cooldown(&self.profile_cooldown) {
+                    Ok(ms) => ms.unwrap_or(sd_proto::profile::DEFAULT_COOLDOWN_MS),
+                    Err(e) => {
+                        self.error = Some(e);
+                        return Task::none();
+                    }
+                };
+                if let Some(p) = &self.profile {
+                    let mut p = p.clone();
+                    p.cooldown_ms = ms;
+                    self.profile = Some(p.clone());
+                    self.profile_cooldown = ms.to_string();
+                    return ask(Q::PutProfile { profile: p }, Reply::Saved("cooldown saved"));
+                }
+            }
             Message::ProfilePress(f) => {
                 if let Some(p) = &self.profile {
                     let mut p = p.clone();
@@ -1209,6 +1261,44 @@ impl App {
                 )
             }
             Message::DismissError => self.error = None,
+            Message::SelectDeck(d) => {
+                if self.status.as_ref().and_then(|s| s.deck.as_deref()) == Some(d.id.as_str()) {
+                    return Task::none();
+                }
+                crate::ipc::set_deck(Some(d.id));
+                // Everything shown belongs to the old deck.
+                self.selected = None;
+                self.form = TileForm::default();
+                self.previews.clear();
+                self.frame_counts.clear();
+                self.anims.clear();
+                self.picker = None;
+                self.crop = None;
+                self.trim = None;
+                self.notice = None;
+                return self.reload_all();
+            }
+            Message::DeckName(id, name) => {
+                self.deck_names.insert(id, name);
+            }
+            Message::SaveDeckName(id) => {
+                let name = self
+                    .deck_names
+                    .get(&id)
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty());
+                return ask(
+                    Q::RenameDeck { deck: id, name },
+                    Reply::Saved("deck name saved"),
+                );
+            }
+            Message::ForgetDeck(id) => {
+                if crate::ipc::deck().as_deref() == Some(id.as_str()) {
+                    crate::ipc::set_deck(None);
+                }
+                self.deck_names.remove(&id);
+                return ask(Q::ForgetDeck { deck: id }, Reply::Saved("deck forgotten"));
+            }
             Message::OpenPicker(t) => {
                 let current = self.color_field(t);
                 let mut p = Picker::new(t, &current);
@@ -1270,6 +1360,7 @@ impl App {
             }
             (Reply::Profile, R::Profile { profile }) => {
                 self.brightness = profile.brightness;
+                self.profile_cooldown = profile.cooldown_ms.to_string();
                 self.profile = Some(profile);
                 if self.crop.is_none() {
                     self.load_form();
@@ -1420,16 +1511,39 @@ impl App {
     // ---------- view ----------
 
     pub fn view(&self) -> Element<'_, Message> {
-        let tabs = row![
+        let mut tabs = row![
             tab_button("Keys", Tab::Keys, self.tab),
             tab_button("Live tiles", Tab::Live, self.tab),
             tab_button("Tokens", Tab::Tokens, self.tab),
             tab_button("Settings", Tab::Settings, self.tab),
             space::horizontal(),
-            text(self.status_line()).size(13),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
+        if let Some(s) = self.status.as_ref().filter(|s| s.decks.len() > 1) {
+            let choices: Vec<DeckChoice> = s
+                .decks
+                .iter()
+                .map(|d| DeckChoice {
+                    id: d.id.clone(),
+                    label: if d.connected {
+                        d.label()
+                    } else {
+                        format!("{} (unplugged)", d.label())
+                    },
+                })
+                .collect();
+            let current = choices
+                .iter()
+                .find(|c| Some(c.id.as_str()) == s.deck.as_deref())
+                .cloned();
+            tabs = tabs.push(text("Deck").size(13)).push(
+                pick_list(choices, current, Message::SelectDeck)
+                    .text_size(13)
+                    .width(Length::Fixed(300.0)),
+            );
+        }
+        let tabs = tabs.push(text(self.status_line()).size(13));
         let body: Element<_> = if let Some(p) = &self.picker {
             p.view(Message::Picker)
         } else if let Some(d) = &self.crop {
@@ -1556,6 +1670,21 @@ impl App {
                 pick_list(PressFeedback::ALL, profile_press, Message::ProfilePress).into(),
             ),
             text("How every key looks while held, unless a key overrides it.").size(12),
+            labeled(
+                "Cooldown",
+                row![
+                    text_input("250", &self.profile_cooldown)
+                        .on_input(Message::ProfileCooldown)
+                        .on_submit(Message::ProfileCooldownSave)
+                        .width(80),
+                    text("ms"),
+                    button("Save").on_press(Message::ProfileCooldownSave),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            ),
+            text("After a key's action runs, pressing it again within this time does nothing, so a script can't be fired in a burst. Keys can override it.").size(12).width(480),
         ]
         .spacing(10)
         .width(Length::Shrink);
@@ -1679,6 +1808,24 @@ impl App {
                         text(match (f.press.0, &self.profile) {
                             (None, Some(p)) => format!("({})", p.press_feedback),
                             _ => String::new(),
+                        })
+                        .size(13),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ))
+                .push(labeled(
+                    "Cooldown",
+                    row![
+                        text_input("profile's", &f.cooldown)
+                            .on_input(Message::Cooldown)
+                            .width(90),
+                        text(match &self.profile {
+                            Some(p) if f.cooldown.trim().is_empty() => {
+                                format!("ms (profile: {} ms)", p.cooldown_ms)
+                            }
+                            _ => "ms".into(),
                         })
                         .size(13),
                     ]
@@ -2094,9 +2241,49 @@ impl App {
             ]
             .spacing(10),
             text("Saved in the active profile and restored when the deck reconnects.").size(12),
-            text("LAN API").size(18),
         ]
         .spacing(10);
+        if let Some(st) = self.status.as_ref().filter(|s| !s.decks.is_empty()) {
+            c = c.push(text("Decks").size(18)).push(
+                text("Each deck shows its own profile, remembered by its hardware id. With more than one, pick the deck to edit at the top.").size(12),
+            );
+            for d in &st.decks {
+                let name = self
+                    .deck_names
+                    .get(&d.id)
+                    .cloned()
+                    .unwrap_or_else(|| d.name.clone().unwrap_or_default());
+                let id = d.id.clone();
+                let mut r = row![
+                    text(format!(
+                        "{} · {}",
+                        d.model,
+                        if d.connected { "attached" } else { "unplugged" }
+                    ))
+                    .width(230),
+                    text_input("name, e.g. Left", &name)
+                        .on_input({
+                            let id = id.clone();
+                            move |v| Message::DeckName(id.clone(), v)
+                        })
+                        .on_submit(Message::SaveDeckName(id.clone()))
+                        .width(160),
+                    button("Save name").on_press(Message::SaveDeckName(id.clone())),
+                    text(format!("profile {}", d.profile)).size(13).width(150),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                if !d.connected {
+                    r = r.push(
+                        button("Forget")
+                            .on_press(Message::ForgetDeck(id.clone()))
+                            .style(button::danger),
+                    );
+                }
+                c = c.push(r).push(text(format!("id {}", d.id)).size(11));
+            }
+        }
+        c = c.push(text("LAN API").size(18));
         if let Some(s) = &self.settings {
             let wide = s
                 .lan

@@ -303,6 +303,13 @@ what you see is what the daemon has.
   docs/install.md. Tray verified on Windows 11 + MK.2 2026-12-05 (start, GUI, autostart
   on/off, second instance, unplug/replug, quit). winget: CI + draft-release workflow +
   manifests in packaging/winget (validated with winget 1.29); first release not yet cut.
+- **Multi-deck (post-M6, 2026-12-05).** One thread per deck under a manager that rescans
+  every 2 s (or at once when a deck is lost). Decks are keyed by hardware id (USB serial,
+  else the OS path) in `settings.decks` {name, profile, model}; IPC `ForDeck{deck, request}`
+  wraps any request, and old clients get the default (first attached) deck. Live states are
+  shared across decks; brightness stays per profile. Press cooldown (`cooldown_ms`,
+  profile default 250 ms, per-key override) enforced in the daemon's event loop.
+  Hermetic tests with two mock decks; one real deck verified, two untested.
 
 ## 9. Non-goals (v1)
 
