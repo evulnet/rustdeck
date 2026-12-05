@@ -143,6 +143,7 @@ fn live(key: u8, id: &str) -> Tile {
             id: TileId::new(id).unwrap(),
             icon: None,
             bg: None,
+            stale_after_secs: None,
             rules: vec![],
         },
         label: None,
@@ -854,6 +855,7 @@ async fn live_tile_rules_follow_the_pushed_value() {
             id: TileId::new("svc").unwrap(),
             icon: None,
             bg: None,
+            stale_after_secs: None,
             rules: vec![
                 rule("ok", Color([0, 160, 0])),
                 sd_proto::Rule {

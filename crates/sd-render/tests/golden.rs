@@ -193,6 +193,7 @@ fn live_resting_icon_wash_and_waiting() {
         icon: Some(&photo),
         bg: Some(Color([30, 30, 60])),
         label: None,
+        stale: false,
     };
     let rule = sd_proto::Rule {
         tint: Some(Color([255, 0, 0])),
@@ -212,6 +213,27 @@ fn live_resting_icon_wash_and_waiting() {
         "the icon shows before any push"
     );
     golden("live_resting_wash", w);
+    let st = TileState::default();
+    let old = sd_render::render_live_tile(
+        PX,
+        "x",
+        sd_render::LiveLook {
+            stale: true,
+            ..look
+        },
+        Some(&st),
+        None,
+        Some(&rule),
+        None,
+    );
+    let o = old.first().get_pixel(c.0, c.1).0;
+    let n = w.get_pixel(c.0, c.1).0;
+    assert!(
+        o.iter().map(|&v| u32::from(v)).sum::<u32>()
+            < n.iter().map(|&v| u32::from(v)).sum::<u32>() / 2 + 40,
+        "stale is darker"
+    );
+    assert!(o[0].abs_diff(o[1]) < n[0].abs_diff(n[1]), "and greyer");
     let waiting =
         sd_render::render_live_tile(PX, "test", Default::default(), None, None, None, None);
     let lit = waiting

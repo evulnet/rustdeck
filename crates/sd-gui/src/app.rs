@@ -301,6 +301,7 @@ pub enum Message {
     LanEnabled(bool),
     LanListen(String),
     LanAllow(String),
+    StaleAfter(String),
     SaveSettings,
     SwitchProfile(ProfileName),
     NewProfile(String),
@@ -911,6 +912,7 @@ impl App {
                     icon: asset(rest_icon),
                     bg: rest_bg,
                     label: tile.and_then(|t| t.label.as_ref()),
+                    stale: false,
                 },
                 Some(&state),
                 None,
@@ -982,6 +984,7 @@ impl App {
                             icon: asset(f.image.as_ref()),
                             bg: Color::parse(f.bg.trim()),
                             label: label.as_ref(),
+                            stale: false,
                         },
                         Some(&state),
                         None,
@@ -1526,6 +1529,7 @@ impl App {
                 }
             }
             Message::LanAllow(a) => self.lan_allow = a,
+            Message::StaleAfter(s) => self.form.stale_after = s,
             Message::SaveSettings => {
                 if let Some(mut s) = self.settings.clone() {
                     s.lan.allow = self
@@ -2188,6 +2192,18 @@ impl App {
                     .push(labeled(
                         "Background",
                         self.bg_control(None, &f.bg, Message::Bg, Message::OpenPicker(ColorTarget::Bg), Message::Bg(String::new())),
+                    ))
+                    .push(labeled(
+                        "Grey out after",
+                        row![
+                            text_input("never", &f.stale_after)
+                                .on_input(Message::StaleAfter)
+                                .width(90),
+                            text("without a push (e.g. 10m, 2h), so a pusher that stopped doesn't leave an old status looking current").size(12),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
                     ));
                 c = c.push(self.view_rules());
             }
@@ -2924,8 +2940,9 @@ fn describe_push(p: &sd_proto::ipc::LivePush) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let stale = if p.stale { " (stale)" } else { "" };
     format!(
-        "{} from {}, {what}",
+        "{} from {}, {what}{stale}",
         ago(now.saturating_sub(p.secs_ago)),
         p.source
     )

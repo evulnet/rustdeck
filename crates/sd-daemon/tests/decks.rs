@@ -145,6 +145,7 @@ fn live(key: u8, id: &str) -> Tile {
             id: TileId::new(id).unwrap(),
             icon: None,
             bg: None,
+            stale_after_secs: None,
             rules: vec![],
         },
         ..Tile::visual(key)
@@ -433,4 +434,98 @@ async fn press_cooldown_stops_a_burst_and_keys_can_override_it() {
         d.ipc(Q::PutProfile { profile: bad }).await,
         R::Error { .. }
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_states_survive_a_restart_greyed_until_pushed_again() {
+    let mut d = Decks::start(&[Kind::Mk2]).await;
+    let mut t = live(0, "nas.disk");
+    if let Content::Live {
+        stale_after_secs, ..
+    } = &mut t.content
+    {
+        *stale_after_secs = Some(3600);
+    }
+    d.ok(Q::PutProfile {
+        profile: profile("default", vec![t]),
+    })
+    .await;
+    let push = |title: &str| Q::SimulatePush {
+        id: TileId::new("nas.disk").unwrap(),
+        state: TileState {
+            title: Some(title.into()),
+            bg: Some(sd_proto::Color([0, 160, 0])),
+            ..TileState::default()
+        },
+    };
+    let last = |r: R| match r {
+        R::Live { tiles } => tiles
+            .into_iter()
+            .find(|t| t.id.as_str() == "nas.disk")
+            .and_then(|t| t.last)
+            .unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let preview = |r: R| match r {
+        R::Previews { keys, .. } => keys[0].clone().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    d.ok(push("one")).await;
+    let fresh = last(d.ipc(Q::ListLive).await);
+    assert!(!fresh.stale && fresh.source == "simulator", "{fresh:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let fresh_png = preview(d.ipc(Q::Previews).await);
+
+    d.boot().await; // shutdown saves; start loads
+    let restored = last(d.ipc(Q::ListLive).await);
+    assert!(restored.stale, "restored states are stale: {restored:?}");
+    assert_eq!(restored.title.as_deref(), Some("one"));
+    assert_eq!(restored.source, "simulator");
+    let stale_png = preview(d.ipc(Q::Previews).await);
+    assert_ne!(stale_png, fresh_png, "drawn greyed out");
+
+    d.ok(push("one")).await;
+    assert!(
+        !last(d.ipc(Q::ListLive).await).stale,
+        "a fresh push clears it"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while preview(d.ipc(Q::Previews).await) != fresh_png {
+        assert!(
+            Instant::now() < deadline,
+            "the key never came back to normal"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(d.paths.live_state_file().is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_state_goes_stale_after_its_tiles_limit() {
+    let d = Decks::start(&[Kind::Mk2]).await;
+    let mut t = live(0, "job");
+    if let Content::Live {
+        stale_after_secs, ..
+    } = &mut t.content
+    {
+        *stale_after_secs = Some(1);
+    }
+    d.ok(Q::PutProfile {
+        profile: profile("default", vec![t]),
+    })
+    .await;
+    d.ok(Q::SimulatePush {
+        id: TileId::new("job").unwrap(),
+        state: TileState::default(),
+    })
+    .await;
+    let stale = || async {
+        match d.ipc(Q::ListLive).await {
+            R::Live { tiles } => tiles[0].last.as_ref().unwrap().stale,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!stale().await);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(stale().await);
 }

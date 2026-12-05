@@ -244,7 +244,21 @@ impl Tile {
     fn validate(&self) -> Result<(), Invalid> {
         match &self.content {
             Content::Visual { crop: Some(c), .. } => c.validate()?,
-            Content::Live { rules, .. } => crate::rules::validate_rules(rules)?,
+            Content::Live {
+                rules,
+                stale_after_secs,
+                ..
+            } => {
+                crate::rules::validate_rules(rules)?;
+                if let Some(s) = stale_after_secs {
+                    if *s == 0 || *s > MAX_STALE_AFTER_SECS {
+                        return invalid(format!(
+                            "key {}: stale_after_secs must be 1..={MAX_STALE_AFTER_SECS} (a week)",
+                            self.key
+                        ));
+                    }
+                }
+            }
             Content::Visual { .. } => {}
         }
         if let Some(l) = &self.label {
@@ -283,11 +297,18 @@ pub enum Content {
         /// The resting background; pushed state and rules override it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bg: Option<Color>,
+        /// Grey the tile out when nothing has been pushed for this long, so a
+        /// pusher that died doesn't leave an old status looking current.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stale_after_secs: Option<u32>,
         /// How pushed values look; the first matching rule applies.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rules: Vec<crate::Rule>,
     },
 }
+
+/// A week.
+pub const MAX_STALE_AFTER_SECS: u32 = 7 * 86_400;
 
 fn black() -> Color {
     Color::BLACK
@@ -623,6 +644,7 @@ action = { type = "command", argv = ["notify-send", "hi"] }
                 id: TileId::new("nas.disk").unwrap(),
                 icon: None,
                 bg: None,
+                stale_after_secs: None,
                 rules: vec![],
             },
             label: None,

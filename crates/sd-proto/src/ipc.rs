@@ -197,6 +197,10 @@ pub struct LivePush {
     pub value: Option<crate::StateValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Older than its tile's `stale_after_secs`, or restored from before the
+    /// daemon restarted and not pushed since.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -93,6 +93,11 @@ impl Paths {
     pub fn assets_dir(&self) -> PathBuf {
         self.data.join("assets")
     }
+
+    /// The daemon's last live states, kept across restarts.
+    pub fn live_state_file(&self) -> PathBuf {
+        self.data.join("live-state.json")
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -7,6 +7,7 @@ pub mod device;
 pub mod ipc;
 pub mod lan;
 pub mod render;
+pub mod saved;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -43,6 +44,7 @@ impl Running {
         if let Err(e) = self.daemon.core().tokens.flush() {
             eprintln!("tokens: {e}");
         }
+        self.daemon.core().save_live();
         self.daemon.device.shutdown();
         let paths = self.daemon.core().paths.clone();
         let _ = std::fs::remove_file(sd_config::ipc::socket_path(&paths));
@@ -95,18 +97,44 @@ pub async fn start(opts: Options) -> std::io::Result<Running> {
         tokio::spawn(serve_ipc),
         tokio::spawn(lan_supervisor(d.clone())),
     ];
-    let flusher = d.clone();
+    let ticker = d.clone();
     tasks.push(tokio::spawn(async move {
+        // Every few seconds: re-render keys that just went stale, and save
+        // live states; every 30 s, token last-used times.
+        let mut last_stale = Vec::new();
+        let mut n = 0u64;
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            if let Err(e) = flusher.core().tokens.flush() {
-                eprintln!("tokens: {e}");
+            n += 1;
+            tokio::time::sleep(TICK).await;
+            let changed = {
+                let mut c = ticker.core();
+                let now = std::time::SystemTime::now();
+                let stale: Vec<_> = c
+                    .decks
+                    .iter()
+                    .map(|dk| c.stale_ids(&dk.profile, now))
+                    .collect();
+                let changed = stale != last_stale;
+                last_stale = stale;
+                c.save_live();
+                if n.is_multiple_of(6) {
+                    if let Err(e) = c.tokens.flush() {
+                        eprintln!("tokens: {e}");
+                    }
+                }
+                changed
+            };
+            if changed {
+                ticker.refresh.notify_one();
             }
         }
     }));
     d.refresh.notify_one();
     Ok(Running { daemon: d, tasks })
 }
+
+/// How often the daemon checks for stale live tiles and saves live states.
+const TICK: Duration = Duration::from_secs(5);
 
 const LAN_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 

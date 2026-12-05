@@ -102,6 +102,9 @@ pub struct TileForm {
     pub press: PressChoice,
     /// Milliseconds before the action may run again; empty = the profile's.
     pub cooldown: String,
+    /// Live tiles: grey out after this long without a push ("10m", "90s",
+    /// "2h"; a bare number is minutes). Empty = never.
+    pub stale_after: String,
     /// Live tiles: rules, first match wins.
     pub rules: Vec<RuleForm>,
 }
@@ -130,6 +133,7 @@ impl Default for TileForm {
             body: String::new(),
             press: PressChoice(None),
             cooldown: String::new(),
+            stale_after: String::new(),
             rules: Vec::new(),
         }
     }
@@ -305,9 +309,11 @@ impl TileForm {
                 id,
                 icon,
                 bg,
+                stale_after_secs,
                 rules,
             } => {
                 f.kind = KindChoice::Live;
+                f.stale_after = stale_after_secs.map(format_duration).unwrap_or_default();
                 f.live_id = id.to_string();
                 f.image = icon.clone();
                 f.bg = bg.map(|c| c.to_string()).unwrap_or_default();
@@ -381,6 +387,7 @@ impl TileForm {
                 id: TileId::new(self.live_id.trim()).map_err(|e| e.to_string())?,
                 icon: self.image.clone(),
                 bg: opt_color(&self.bg, "background")?,
+                stale_after_secs: parse_duration(&self.stale_after)?,
                 rules: self.live_rules()?,
             },
         };
@@ -460,6 +467,38 @@ fn color(s: &str, what: &str) -> Result<Color, String> {
     Color::parse(s.trim()).ok_or_else(|| format!("{what} must be #rrggbb"))
 }
 
+/// "90s", "10m", "2h", "1d" or a bare number of minutes, as seconds.
+/// Empty = none.
+pub fn parse_duration(s: &str) -> Result<Option<u32>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let bad = || format!("{s:?}: want a time like 90s, 10m, 2h or 1d (at most a week)");
+    let (num, mul) = match s.char_indices().last() {
+        Some((i, 's')) => (&s[..i], 1),
+        Some((i, 'm')) => (&s[..i], 60),
+        Some((i, 'h')) => (&s[..i], 3600),
+        Some((i, 'd')) => (&s[..i], 86_400),
+        _ => (s, 60),
+    };
+    let n: u32 = num.trim().parse().map_err(|_| bad())?;
+    match n.checked_mul(mul) {
+        Some(v) if v > 0 && v <= sd_proto::profile::MAX_STALE_AFTER_SECS => Ok(Some(v)),
+        _ => Err(bad()),
+    }
+}
+
+/// Seconds the shortest way [`parse_duration`] reads back.
+pub fn format_duration(secs: u32) -> String {
+    match secs {
+        s if s.is_multiple_of(86_400) => format!("{}d", s / 86_400),
+        s if s.is_multiple_of(3600) => format!("{}h", s / 3600),
+        s if s.is_multiple_of(60) => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
+}
+
 /// Empty = none.
 fn opt_color(s: &str, what: &str) -> Result<Option<Color>, String> {
     match s.trim() {
@@ -529,6 +568,7 @@ mod tests {
                 id: TileId::new("nas.disk").unwrap(),
                 icon: None,
                 bg: None,
+                stale_after_secs: None,
                 rules: vec![],
             },
             label: None,
@@ -552,6 +592,7 @@ mod tests {
                 id: TileId::new("svc").unwrap(),
                 icon: Some(AssetId::new(format!("{}.jpg", "c".repeat(64))).unwrap()),
                 bg: Some(Color([1, 2, 3])),
+                stale_after_secs: Some(600),
                 rules: vec![
                     Rule {
                         equals: Some(StateValue::Text("ok".into())),
@@ -622,6 +663,21 @@ mod tests {
             TileForm::default().to_tile(0, BTreeMap::new()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn durations_parse_and_print() {
+        assert_eq!(parse_duration(""), Ok(None));
+        assert_eq!(parse_duration("10"), Ok(Some(600)), "bare = minutes");
+        assert_eq!(parse_duration("90s"), Ok(Some(90)));
+        assert_eq!(parse_duration(" 2h "), Ok(Some(7200)));
+        assert_eq!(parse_duration("7d"), Ok(Some(604_800)));
+        for bad in ["0", "8d", "ten", "5x", "-1m"] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+        for v in [90, 600, 7200, 86_400, 3601] {
+            assert_eq!(parse_duration(&format_duration(v)), Ok(Some(v)));
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! a content-hash cache so unchanged keys are neither re-rendered nor re-sent.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -35,9 +35,11 @@ fn key_hash(
     kind: Kind,
     tile: Option<&Tile>,
     state: Option<&TileState>,
+    stale: bool,
     feedback: PressFeedback,
 ) -> u64 {
     let mut h = DefaultHasher::new();
+    stale.hash(&mut h);
     format!("{kind:?}").hash(&mut h);
     feedback.hash(&mut h);
     serde_json::to_string(&tile)
@@ -60,21 +62,24 @@ impl RenderCache {
         kind: Kind,
         profile: &Profile,
         live: &HashMap<TileId, TileState>,
+        stale: &HashSet<TileId>,
         assets: &AssetStore,
     ) -> Vec<Arc<RenderedKey>> {
         let mut next = HashMap::new();
         let out = (0..kind.key_count())
             .map(|key| {
                 let tile = profile.tile(key);
-                let state = match tile.map(|t| &t.content) {
-                    Some(Content::Live { id, .. }) => live.get(id),
-                    _ => None,
+                let (state, is_stale) = match tile.map(|t| &t.content) {
+                    Some(Content::Live { id, .. }) => (live.get(id), stale.contains(id)),
+                    _ => (None, false),
                 };
                 let feedback = profile.press_feedback_for(key);
-                let hash = key_hash(kind, tile, state, feedback);
+                let hash = key_hash(kind, tile, state, is_stale, feedback);
                 let r = match self.by_hash.get(&hash) {
                     Some(r) => r.clone(),
-                    None => Arc::new(render_key(kind, tile, state, feedback, assets, hash)),
+                    None => Arc::new(render_key(
+                        kind, tile, state, is_stale, feedback, assets, hash,
+                    )),
                 };
                 next.insert(hash, r.clone());
                 r
@@ -91,15 +96,16 @@ pub fn preview_frames(
     kind: Kind,
     profile: &Profile,
     live: &HashMap<TileId, TileState>,
+    stale: &HashSet<TileId>,
     assets: &AssetStore,
     key: u8,
 ) -> Vec<(Vec<u8>, std::time::Duration)> {
     let tile = profile.tile(key);
-    let state = match tile.map(|t| &t.content) {
-        Some(Content::Live { id, .. }) => live.get(id),
-        _ => None,
+    let (state, is_stale) = match tile.map(|t| &t.content) {
+        Some(Content::Live { id, .. }) => (live.get(id), stale.contains(id)),
+        _ => (None, false),
     };
-    render_tile(kind, tile, state, assets)
+    render_tile(kind, tile, state, is_stale, assets)
         .frames
         .iter()
         .map(|(img, d)| (encode_png(img), *d))
@@ -110,11 +116,12 @@ fn render_key(
     kind: Kind,
     tile: Option<&Tile>,
     state: Option<&TileState>,
+    stale: bool,
     feedback: PressFeedback,
     assets: &AssetStore,
     hash: u64,
 ) -> RenderedKey {
-    let rendered = render_tile(kind, tile, state, assets);
+    let rendered = render_tile(kind, tile, state, stale, assets);
     let preview = base64::engine::general_purpose::STANDARD.encode(encode_png(rendered.first()));
     let encode = |t: &RenderedTile| -> KeyFrames {
         Arc::new(
@@ -136,6 +143,7 @@ fn render_tile(
     kind: Kind,
     tile: Option<&Tile>,
     state: Option<&TileState>,
+    stale: bool,
     assets: &AssetStore,
 ) -> RenderedTile {
     let px = kind.key_px();
@@ -160,6 +168,7 @@ fn render_tile(
                 icon,
                 bg,
                 rules,
+                ..
             } => {
                 let decoded = state
                     .and_then(|s| s.image.as_ref())
@@ -185,6 +194,7 @@ fn render_tile(
                         icon: resting.as_ref(),
                         bg: *bg,
                         label: t.label.as_ref(),
+                        stale,
                     },
                     state,
                     decoded.as_ref(),

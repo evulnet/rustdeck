@@ -653,7 +653,8 @@ fn print_live(tiles: &[sd_proto::ipc::LiveInfo]) {
                     (None, Some(t)) => format!("title {t:?}"),
                     (None, None) => "no value".into(),
                 };
-                format!("{} ago from {}, {what}", ago(p.secs_ago), p.source)
+                let stale = if p.stale { " (stale)" } else { "" };
+                format!("{} ago from {}, {what}{stale}", ago(p.secs_ago), p.source)
             }
         };
         let keys = if t.keys.is_empty() {

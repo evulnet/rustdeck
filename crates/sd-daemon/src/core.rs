@@ -6,11 +6,11 @@
 //! hardware id so a deck always comes back to its own profile. Live states
 //! are shared: a push to `nas.disk` shows on every deck that has that tile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use sd_config::{backup, settings, AssetStore, ConfigError, Paths, ProfileStore, TokenStore};
@@ -26,6 +26,16 @@ use tokio::sync::Notify;
 
 use crate::device::{Command, DeviceHub, Event, KeyFrames};
 use crate::render::{RenderCache, RenderedKey};
+
+/// When a live state arrived, and from whom.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub at: SystemTime,
+    /// A token label, or "simulator".
+    pub source: String,
+    /// Loaded from before a restart; not pushed since.
+    pub restored: bool,
+}
 
 /// Live states kept in memory at most (bounds memory use by network clients).
 pub const MAX_LIVE_STATES: usize = 256;
@@ -113,7 +123,9 @@ pub struct Core {
     pub decks: Vec<DeckState>,
     pub live: HashMap<TileId, TileState>,
     /// When each live state arrived and who sent it.
-    pub live_seen: HashMap<TileId, (Instant, String)>,
+    pub live_seen: HashMap<TileId, Seen>,
+    /// Live states changed since they were last saved.
+    pub live_dirty: bool,
     pub lan_bound: Option<SocketAddr>,
     pub rate: crate::lan::RateLimiter,
     started: Instant,
@@ -146,14 +158,20 @@ impl Core {
             let profile = profiles.load_or_create(&settings.active_profile)?;
             decks.push(DeckState::new(String::new(), Kind::Mk2, profile));
         }
+        let (mut live, mut live_seen) = (HashMap::new(), HashMap::new());
+        for (id, (state, seen)) in crate::saved::load(&paths.live_state_file(), MAX_LIVE_STATES) {
+            live.insert(id.clone(), state);
+            live_seen.insert(id, seen);
+        }
         Ok(Core {
             assets: Arc::new(AssetStore::new(paths.assets_dir())),
             profiles,
             tokens,
             settings,
             decks,
-            live: HashMap::new(),
-            live_seen: HashMap::new(),
+            live,
+            live_seen,
+            live_dirty: false,
             lan_bound: None,
             rate: Default::default(),
             started: Instant::now(),
@@ -288,10 +306,60 @@ impl Core {
         if !self.live.contains_key(&id) && self.live.len() >= MAX_LIVE_STATES {
             return Err(format!("too many live tiles (max {MAX_LIVE_STATES})"));
         }
-        self.live_seen
-            .insert(id.clone(), (Instant::now(), source.to_string()));
+        self.live_seen.insert(
+            id.clone(),
+            Seen {
+                at: SystemTime::now(),
+                source: source.to_string(),
+                restored: false,
+            },
+        );
         self.live.insert(id, state);
+        self.live_dirty = true;
         Ok(())
+    }
+
+    /// Whether `id`'s state should be shown greyed out: restored from before
+    /// a restart, or older than `after` seconds.
+    pub fn is_stale(&self, id: &TileId, after: Option<u32>, now: SystemTime) -> bool {
+        match self.live_seen.get(id) {
+            None => false,
+            Some(s) => {
+                s.restored
+                    || after.is_some_and(|a| {
+                        now.duration_since(s.at).unwrap_or_default().as_secs() >= u64::from(a)
+                    })
+            }
+        }
+    }
+
+    /// The live ids `profile` shows that are stale now.
+    pub fn stale_ids(&self, profile: &Profile, now: SystemTime) -> HashSet<TileId> {
+        profile
+            .tiles
+            .iter()
+            .filter_map(|t| match &t.content {
+                sd_proto::Content::Live {
+                    id,
+                    stale_after_secs,
+                    ..
+                } if self.is_stale(id, *stale_after_secs, now) => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Save live states if they changed. Cheap when they didn't.
+    pub fn save_live(&mut self) {
+        if !self.live_dirty {
+            return;
+        }
+        self.live_dirty = false;
+        if let Err(e) =
+            crate::saved::save(&self.paths.live_state_file(), &self.live, &self.live_seen)
+        {
+            eprintln!("live states: {e}");
+        }
     }
 
     /// Every live id pushed or on a key, sorted.
@@ -305,17 +373,28 @@ impl Core {
         ids.dedup();
         ids.into_iter()
             .map(|id| {
+                let now = SystemTime::now();
+                let after = self.decks.iter().find_map(|d| {
+                    d.profile.tiles.iter().find_map(|t| match &t.content {
+                        sd_proto::Content::Live {
+                            id: tid,
+                            stale_after_secs,
+                            ..
+                        } if *tid == id => Some(*stale_after_secs),
+                        _ => None,
+                    })
+                });
                 let last = self.live.get(&id).map(|s| {
-                    let (at, source) = self
-                        .live_seen
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or_else(|| (Instant::now(), "?".into()));
+                    let (at, source) = match self.live_seen.get(&id) {
+                        Some(seen) => (seen.at, seen.source.clone()),
+                        None => (now, "?".into()),
+                    };
                     LivePush {
-                        secs_ago: at.elapsed().as_secs(),
+                        secs_ago: now.duration_since(at).unwrap_or_default().as_secs(),
                         source,
                         value: s.value.clone(),
                         title: s.title.clone(),
+                        stale: self.is_stale(&id, after.flatten(), now),
                     }
                 });
                 let keys = self
@@ -522,10 +601,14 @@ impl Daemon {
             self.refresh.notified().await;
             let (jobs, live, assets) = {
                 let c = self.core();
-                let jobs: Vec<(String, Kind, Profile)> = c
+                let now = SystemTime::now();
+                let jobs: Vec<(String, Kind, Profile, HashSet<TileId>)> = c
                     .decks
                     .iter()
-                    .map(|d| (d.id.clone(), d.kind, d.profile.clone()))
+                    .map(|d| {
+                        let stale = c.stale_ids(&d.profile, now);
+                        (d.id.clone(), d.kind, d.profile.clone(), stale)
+                    })
                     .collect();
                 (jobs, c.live.clone(), c.assets.clone())
             };
@@ -534,11 +617,11 @@ impl Daemon {
                 let mut caches = d.cache.lock().unwrap_or_else(|p| p.into_inner());
                 caches.retain(|id, _| jobs.iter().any(|j| &j.0 == id));
                 jobs.into_iter()
-                    .map(|(id, kind, profile)| {
+                    .map(|(id, kind, profile, stale)| {
                         let r = caches
                             .entry(id.clone())
                             .or_default()
-                            .render_all(kind, &profile, &live, &assets);
+                            .render_all(kind, &profile, &live, &stale, &assets);
                         (id, kind, r)
                     })
                     .collect::<Vec<_>>()
@@ -888,16 +971,23 @@ impl Daemon {
                 }
             }
             IpcRequest::KeyFrames { key } => {
-                let (kind, profile, live, assets) = {
+                let (kind, profile, live, stale, assets) = {
                     let c = self.core();
                     let d = &c.decks[idx!(c)];
-                    (d.kind, d.profile.clone(), c.live.clone(), c.assets.clone())
+                    let stale = c.stale_ids(&d.profile, SystemTime::now());
+                    (
+                        d.kind,
+                        d.profile.clone(),
+                        c.live.clone(),
+                        stale,
+                        c.assets.clone(),
+                    )
                 };
                 if key >= kind.key_count() {
                     return err(format!("no key {key}"));
                 }
                 let frames = tokio::task::spawn_blocking(move || {
-                    crate::render::preview_frames(kind, &profile, &live, &assets, key)
+                    crate::render::preview_frames(kind, &profile, &live, &stale, &assets, key)
                 })
                 .await;
                 match frames {

@@ -162,6 +162,19 @@ pub struct LiveLook<'a> {
     /// The resting background; pushed state and rules override it.
     pub bg: Option<Color>,
     pub label: Option<&'a Label>,
+    /// The state is old (see `stale_after_secs`) or restored from before a
+    /// restart: draw it greyed out, so it isn't mistaken for current.
+    pub stale: bool,
+}
+
+/// Grey a rendered key out: mostly desaturated, and dimmed.
+pub fn grey_out(img: &mut RgbImage) {
+    for p in img.pixels_mut() {
+        let [r, g, b] = p.0.map(f32::from);
+        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let f = |c: f32| ((c * 0.25 + l * 0.75) * 0.5).round() as u8;
+        p.0 = [f(r), f(g), f(b)];
+    }
 }
 
 /// The grey a live tile's id is drawn in while it waits for its first push.
@@ -214,7 +227,13 @@ pub fn render_live_tile(
         (None, Some(d)) => Some((d.first(), fit)),
         (None, None) => None,
     };
-    render_live_fit(px, &st, image, look.label)
+    let mut out = render_live_fit(px, &st, image, look.label);
+    if look.stale && state.is_some() {
+        for (img, _) in &mut out.frames {
+            grey_out(img);
+        }
+    }
+    out
 }
 
 fn render_live_fit(

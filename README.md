@@ -76,7 +76,9 @@ filled with the tint colour as a shape. Opaque images (photos, any JPEG) get
 the colour washed over the whole picture, and cover the background. To see what's
 arriving, `streamdeck-cli live` (or the GUI's Live tiles → Incoming) lists every
 id pushed to the daemon, when, by which token, and which key shows it. Ids not
-on a key can be put on one from there.
+on a key can be put on one from there. A live tile can **grey out** when its
+pusher goes quiet (`stale_after_secs`, "Grey out after" in the GUI), and the
+last states survive a daemon restart, greyed out until something pushes again.
 
 To take pushes from other machines, widen the listener and, ideally, limit who
 may call it: `streamdeck-cli lan --listen 192.0.2.5:20520 --allow 192.0.2.7`

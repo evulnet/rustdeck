@@ -114,6 +114,7 @@ fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> R
                 id: tile.clone(),
                 icon: None,
                 bg: None,
+                stale_after_secs: None,
                 rules: rustdeck_herdr::default_rules(),
             },
             label: None,
