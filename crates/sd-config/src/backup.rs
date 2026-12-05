@@ -11,6 +11,10 @@
 //! tokens.json           optional: token *hashes* and scopes, never plaintext
 //! ```
 //!
+//! A **profile export** is the same format holding one profile and its
+//! images, no settings or tokens, with `single_profile` set in the manifest;
+//! it's imported (added beside the others), never restored over everything.
+//!
 //! Reading is strict, because a backup is a file from anywhere: only those
 //! names are accepted (nothing can land outside the config dirs), sizes are
 //! capped while reading (not trusted from headers), every profile, the
@@ -50,6 +54,9 @@ pub struct Manifest {
     /// Images a profile refers to that weren't in the asset store.
     #[serde(default)]
     pub missing_assets: Vec<AssetId>,
+    /// A one-profile export (see the module docs), not a full backup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_profile: bool,
 }
 
 /// A backup, read and fully validated, ready to restore.
@@ -75,6 +82,11 @@ impl Backup {
     pub fn has_tokens(&self) -> bool {
         self.tokens.is_some()
     }
+
+    /// The images in the file (each already checked against its name).
+    pub fn assets(&self) -> &[(AssetId, Vec<u8>)] {
+        &self.assets
+    }
 }
 
 fn invalid(m: impl Into<String>) -> ConfigError {
@@ -88,11 +100,40 @@ fn zip_err(e: zip::result::ZipError) -> ConfigError {
 /// Write a backup of everything under `paths` to `out`. The file appears
 /// complete or not at all (written aside, then renamed).
 pub fn write(paths: &Paths, out: &Path, include_tokens: bool, version: &str) -> Result<Manifest> {
+    write_with(paths, out, None, include_tokens, version)
+}
+
+/// Write profile `name` and the images it uses to `out` (a profile export).
+pub fn write_profile(
+    paths: &Paths,
+    name: &ProfileName,
+    out: &Path,
+    version: &str,
+) -> Result<Manifest> {
+    write_with(paths, out, Some(name), false, version)
+}
+
+fn write_with(
+    paths: &Paths,
+    out: &Path,
+    only: Option<&ProfileName>,
+    include_tokens: bool,
+    version: &str,
+) -> Result<Manifest> {
     let store = ProfileStore::new(paths.profiles_dir());
     let asset_store = AssetStore::new(paths.assets_dir());
     let mut profile_files = Vec::new();
     let mut wanted: BTreeMap<String, AssetId> = BTreeMap::new();
-    for name in store.list()? {
+    let names = match only {
+        Some(n) => {
+            if !store.list()?.contains(n) {
+                return Err(ConfigError::NotFound(format!("profile {n}")));
+            }
+            vec![n.clone()]
+        }
+        None => store.list()?,
+    };
+    for name in names {
         let path = paths.profiles_dir().join(format!("{name}.toml"));
         let text = std::fs::read_to_string(&path)?;
         let p = profiles::parse(&text)
@@ -112,6 +153,7 @@ pub fn write(paths: &Paths, out: &Path, include_tokens: bool, version: &str) -> 
         }
     }
     let settings_text = match std::fs::read_to_string(paths.settings_file()) {
+        Ok(_) if only.is_some() => None,
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
@@ -137,6 +179,7 @@ pub fn write(paths: &Paths, out: &Path, include_tokens: bool, version: &str) -> 
         assets: asset_files.len(),
         tokens: tokens.is_some(),
         missing_assets: missing,
+        single_profile: only.is_some(),
     };
 
     let partial = out.with_extension("zip.partial");
@@ -329,6 +372,11 @@ fn classify(name: &str) -> Result<Entry> {
 /// replaced if the backup has them. The caller (the daemon, the only writer)
 /// reloads afterwards.
 pub fn restore(paths: &Paths, b: &Backup) -> Result<()> {
+    if b.manifest.single_profile {
+        return Err(invalid(
+            "this is a one-profile export, not a full backup: import it as a profile instead",
+        ));
+    }
     let asset_store = AssetStore::new(paths.assets_dir());
     for (id, bytes) in &b.assets {
         let stored = asset_store.put(bytes)?;
@@ -354,6 +402,19 @@ pub fn restore(paths: &Paths, b: &Backup) -> Result<()> {
         write_atomic_private(&paths.tokens_file(), t)?;
     }
     Ok(())
+}
+
+/// The one profile in a profile export (or a backup holding just one).
+pub fn single_profile(b: &Backup) -> Result<&Profile> {
+    let mut ps = b.profiles();
+    match (ps.next(), ps.next()) {
+        (Some(p), None) => Ok(p),
+        (None, _) => Err(invalid("the file has no profile")),
+        _ => Err(invalid(format!(
+            "the file holds {} profiles: import one from a profile export, or restore the backup",
+            b.profiles.len()
+        ))),
+    }
 }
 
 /// `rustdeck-backup-YYYYMMDD-HHMMSS.zip` (UTC) for `unix` seconds.
@@ -493,6 +554,7 @@ mod tests {
             assets: 0,
             tokens: false,
             missing_assets: vec![],
+            single_profile: false,
         })
         .unwrap()
     }

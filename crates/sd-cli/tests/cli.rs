@@ -142,6 +142,25 @@ async fn token_push_status_profile_asset() {
         assert!(ok && out.contains("* default"), "{out}");
         let (ok, out, _) = cli(&h, &["profile", "show"]);
         assert!(ok && out.contains("nas.disk"), "{out}");
+        let zip = h.join("default.zip");
+        let (ok, out, err) = cli(&h, &["profile", "export", "default", zip.to_str().unwrap()]);
+        assert!(ok && out.contains("wrote"), "{out}{err}");
+        let (ok, out, err) = cli(&h, &["profile", "import", zip.to_str().unwrap()]);
+        assert!(
+            ok && out.contains("imported as profile default-2"),
+            "{out}{err}"
+        );
+        let (ok, out, err) = cli(
+            &h,
+            &["profile", "import", zip.to_str().unwrap(), "--as", "copy"],
+        );
+        assert!(ok && out.contains("profile copy"), "{out}{err}");
+        for n in ["copy", "default-2"] {
+            let (ok, _, err) = cli(&h, &["profile", "delete", n]);
+            assert!(ok, "{err}");
+        }
+        let (ok, _, err) = cli(&h, &["profile", "delete", "default"]);
+        assert!(!ok, "the shown profile can't be deleted: {err}");
 
         let img = h.join("a.png");
         image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9]))

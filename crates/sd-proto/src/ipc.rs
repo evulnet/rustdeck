@@ -80,6 +80,20 @@ pub enum IpcRequest {
     Restore {
         path: std::path::PathBuf,
     },
+    /// Write one profile and the images it uses to `path` (a profile export).
+    ExportProfile {
+        name: ProfileName,
+        path: std::path::PathBuf,
+    },
+    /// Add the profile from a profile export. `name` renames it; without it,
+    /// a name already taken gets `-2`, `-3`… unless `replace` is set.
+    ImportProfile {
+        path: std::path::PathBuf,
+        #[serde(default)]
+        name: Option<ProfileName>,
+        #[serde(default)]
+        replace: bool,
+    },
     GetSettings,
     PutSettings {
         settings: DaemonSettings,
@@ -173,6 +187,10 @@ pub enum IpcResponse {
     },
     Live {
         tiles: Vec<LiveInfo>,
+    },
+    /// A profile was imported under this name.
+    Imported {
+        name: ProfileName,
     },
 }
 

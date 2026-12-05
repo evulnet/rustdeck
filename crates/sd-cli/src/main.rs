@@ -217,6 +217,26 @@ enum ProfileCmd {
     Switch {
         name: ProfileName,
     },
+    /// Delete a profile (not one a deck is showing).
+    Delete {
+        name: ProfileName,
+    },
+    /// Write one profile and the images it uses to a zip, to share it or move
+    /// it to another machine.
+    Export {
+        name: ProfileName,
+        file: PathBuf,
+    },
+    /// Add the profile from an export. A name already taken gets -2, -3…
+    Import {
+        file: PathBuf,
+        /// Save it under this name instead.
+        #[arg(long = "as")]
+        name: Option<ProfileName>,
+        /// Overwrite a profile with the same name.
+        #[arg(long)]
+        replace: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -706,6 +726,34 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Profile(ProfileCmd::Switch { name }) => {
             daemon(IpcRequest::SwitchProfile { name: name.clone() })?;
             println!("switched to {name}");
+        }
+        Cmd::Profile(ProfileCmd::Delete { name }) => {
+            daemon(IpcRequest::DeleteProfile { name: name.clone() })?;
+            println!("deleted {name}");
+        }
+        Cmd::Profile(ProfileCmd::Export { name, file }) => {
+            let path = absolute(&file)?;
+            match daemon(IpcRequest::ExportProfile { name, path })? {
+                IpcResponse::BackupInfo { info } => {
+                    println!("wrote {} ({} image(s))", info.path.display(), info.assets);
+                }
+                r => return Err(format!("unexpected reply {r:?}")),
+            }
+        }
+        Cmd::Profile(ProfileCmd::Import {
+            file,
+            name,
+            replace,
+        }) => {
+            let path = absolute(&file)?;
+            match daemon(IpcRequest::ImportProfile {
+                path,
+                name,
+                replace,
+            })? {
+                IpcResponse::Imported { name } => println!("imported as profile {name}"),
+                r => return Err(format!("unexpected reply {r:?}")),
+            }
         }
     }
     Ok(())

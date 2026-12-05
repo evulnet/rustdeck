@@ -217,6 +217,8 @@ pub enum Reply {
     Action,
     KeyFrames,
     BackupWritten,
+    ProfileExported,
+    ProfileImported,
     BackupInspected,
     Restored,
     RuleIcon(usize),
@@ -357,6 +359,10 @@ pub enum Message {
     CancelPlace,
     BackupTokens(bool),
     BackupPick,
+    ExportProfile(ProfileName),
+    ExportProfileTo(ProfileName, Option<PathBuf>),
+    ImportProfilePick,
+    ImportProfileFrom(Option<PathBuf>),
     BackupTo(Option<PathBuf>),
     RestorePick,
     RestoreFrom(Option<PathBuf>),
@@ -1594,6 +1600,47 @@ impl App {
             },
             Message::RuleIconPicked(_, None) => {}
             Message::BackupTokens(b) => self.backup_tokens = b,
+            Message::ExportProfile(name) => {
+                let file = format!("rustdeck-profile-{name}.zip");
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("rustdeck profile", &["zip"])
+                            .set_file_name(file)
+                            .save_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    move |p| Message::ExportProfileTo(name.clone(), p),
+                );
+            }
+            Message::ExportProfileTo(name, Some(path)) => {
+                return ask(Q::ExportProfile { name, path }, Reply::ProfileExported);
+            }
+            Message::ExportProfileTo(_, None) => {}
+            Message::ImportProfilePick => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("rustdeck profile", &["zip"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::ImportProfileFrom,
+                );
+            }
+            Message::ImportProfileFrom(Some(path)) => {
+                return ask(
+                    Q::ImportProfile {
+                        path,
+                        name: None,
+                        replace: false,
+                    },
+                    Reply::ProfileImported,
+                );
+            }
+            Message::ImportProfileFrom(None) => {}
             Message::BackupPick => {
                 let name = sd_config::backup::default_file_name(
                     std::time::SystemTime::now()
@@ -2089,6 +2136,17 @@ impl App {
             },
             (Reply::RuleIcon(_), R::GifOverLimit { .. }) => {
                 self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
+            }
+            (Reply::ProfileExported, R::BackupInfo { info }) => {
+                self.notice = Some(format!(
+                    "Exported to {} ({} image(s)). Import it with Settings → Profiles → Import… on any rustdeck.",
+                    info.path.display(),
+                    info.assets
+                ));
+            }
+            (Reply::ProfileImported, R::Imported { name }) => {
+                self.notice = Some(format!("Imported as profile {name}."));
+                return ask(Q::ListProfiles, Reply::Profiles);
             }
             (Reply::BackupWritten, R::BackupInfo { info }) => {
                 self.notice = Some(format!(
@@ -3463,6 +3521,7 @@ impl App {
                 row![text(format!("{} {}", if is_active { "●" } else { "○" }, p)).width(200)]
                     .spacing(8)
                     .align_y(Alignment::Center);
+            r = r.push(button("Export…").on_press(Message::ExportProfile(p.clone())));
             if !is_active {
                 r = r
                     .push(button("Switch").on_press(Message::SwitchProfile(p.clone())))
@@ -3479,10 +3538,12 @@ impl App {
                 text_input("new-profile", &self.new_profile)
                     .on_input(Message::NewProfile)
                     .width(200),
-                button("Create").on_press(Message::CreateProfile)
+                button("Create").on_press(Message::CreateProfile),
+                button("Import…").on_press(Message::ImportProfilePick),
             ]
             .spacing(8),
         )
+        .push(text("Export writes one profile and its images to a zip, to share it or move it to another machine; Import adds it beside the others (a taken name gets -2).").size(12))
         .max_width(760)
         .into()
     }

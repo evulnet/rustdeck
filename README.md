@@ -150,6 +150,15 @@ current config with it, after saving the current state to
 anything is written: unknown files, corrupted images and profiles that don't
 load are refused.
 
+### Sharing one profile
+
+`streamdeck-cli profile export <name> <file.zip>` (GUI: Settings → Profiles →
+Export…) writes one profile and the images it uses, without settings or
+tokens. `streamdeck-cli profile import <file.zip>` (GUI: Import…) adds it beside
+the existing profiles: a name that's taken gets `-2`, `-3`…; `--as <name>`
+picks the name and `--replace` overwrites one. A profile export can't be
+restored as a backup, so it can't wipe the other profiles by mistake.
+
 ## Develop
 
 ```bash

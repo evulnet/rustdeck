@@ -371,6 +371,17 @@ impl Core {
         }
     }
 
+    /// The key count a profile named `name` must fit: the biggest deck
+    /// showing it, else the default deck.
+    pub fn keys_for(&self, name: &ProfileName) -> u8 {
+        self.decks
+            .iter()
+            .filter(|d| d.profile.name == *name)
+            .map(|d| d.kind.key_count())
+            .max()
+            .unwrap_or_else(|| self.decks[self.default_deck()].kind.key_count())
+    }
+
     /// Which of `deck`'s keys are toggled to their second state.
     pub fn toggled_keys(&self, deck: &DeckState) -> HashSet<u8> {
         let profile = deck.profile.name.as_str();
@@ -896,6 +907,40 @@ impl Daemon {
         }
     }
 
+    /// Validate `profile` for a `keys`-key deck, save it, and show it on every
+    /// deck that shows a profile of that name.
+    fn apply_profile(
+        &self,
+        mut c: MutexGuard<'_, Core>,
+        profile: Profile,
+        keys: u8,
+    ) -> IpcResponse {
+        if let Err(e) = profile.validate(keys) {
+            return err(e);
+        }
+        if let Err(e) = c.profiles.save(&profile) {
+            return err(e);
+        }
+        let mut shown = false;
+        for d in c
+            .decks
+            .iter_mut()
+            .filter(|d| d.profile.name == profile.name)
+        {
+            let brightness_changed = profile.brightness != d.profile.brightness;
+            d.profile = profile.clone();
+            if brightness_changed {
+                self.send_brightness(d);
+            }
+            shown = true;
+        }
+        drop(c);
+        if shown {
+            self.refresh.notify_one();
+        }
+        IpcResponse::Ok
+    }
+
     /// Send the deck's profile brightness to it.
     /// Also wakes a dimmed deck: a brightness change is activity.
     fn send_brightness(&self, d: &mut DeckState) {
@@ -1083,44 +1128,78 @@ impl Daemon {
                     },
                 }
             }
+            IpcRequest::ExportProfile { name, path } => {
+                let paths = self.core().paths.clone();
+                let r = tokio::task::spawn_blocking(move || {
+                    let m = backup::write_profile(&paths, &name, &path, VERSION)?;
+                    let b = backup::read(&path)?;
+                    Ok::<_, ConfigError>(backup_info(&path, &b, &m))
+                })
+                .await;
+                match r {
+                    Ok(Ok(info)) => IpcResponse::BackupInfo { info },
+                    Ok(Err(e)) => err(e),
+                    Err(e) => err(e),
+                }
+            }
+            IpcRequest::ImportProfile {
+                path,
+                name,
+                replace,
+            } => {
+                let b = match tokio::task::spawn_blocking(move || backup::read(&path)).await {
+                    Ok(Ok(b)) => b,
+                    Ok(Err(e)) => return err(e),
+                    Err(e) => return err(e),
+                };
+                let mut profile = match backup::single_profile(&b) {
+                    Ok(p) => p.clone(),
+                    Err(e) => return err(e),
+                };
+                let c = self.core();
+                let taken = match c.profiles.list() {
+                    Ok(l) => l,
+                    Err(e) => return err(e),
+                };
+                let base = name.clone().unwrap_or_else(|| profile.name.clone());
+                profile.name = if replace || !taken.contains(&base) {
+                    base
+                } else if name.is_some() {
+                    return err(format!(
+                        "a profile named {base} exists; pick another name or replace it"
+                    ));
+                } else {
+                    match (2..1000)
+                        .filter_map(|n| ProfileName::new(format!("{base}-{n}")).ok())
+                        .find(|n| !taken.contains(n))
+                    {
+                        Some(n) => n,
+                        None => return err("no free name for the imported profile"),
+                    }
+                };
+                for (id, bytes) in b.assets() {
+                    match c.assets.put(bytes) {
+                        Ok(got) if &got == id => {}
+                        Ok(_) => return err(format!("image {id} changed while importing")),
+                        Err(e) => return err(e),
+                    }
+                }
+                let keys = c.keys_for(&profile.name);
+                let imported = profile.name.clone();
+                match self.apply_profile(c, profile, keys) {
+                    IpcResponse::Ok => IpcResponse::Imported { name: imported },
+                    other => other,
+                }
+            }
             IpcRequest::PutProfile { profile } => {
-                let mut c = self.core();
+                let c = self.core();
                 // Checked against the asked-for deck, else the biggest deck
                 // showing it, else the default deck.
                 let keys = match &deck {
                     Some(_) => c.decks[idx!(c)].kind.key_count(),
-                    None => c
-                        .decks
-                        .iter()
-                        .filter(|d| d.profile.name == profile.name)
-                        .map(|d| d.kind.key_count())
-                        .max()
-                        .unwrap_or_else(|| c.decks[c.default_deck()].kind.key_count()),
+                    None => c.keys_for(&profile.name),
                 };
-                if let Err(e) = profile.validate(keys) {
-                    return err(e);
-                }
-                if let Err(e) = c.profiles.save(&profile) {
-                    return err(e);
-                }
-                let mut shown = false;
-                for d in c
-                    .decks
-                    .iter_mut()
-                    .filter(|d| d.profile.name == profile.name)
-                {
-                    let brightness_changed = profile.brightness != d.profile.brightness;
-                    d.profile = profile.clone();
-                    if brightness_changed {
-                        self.send_brightness(d);
-                    }
-                    shown = true;
-                }
-                drop(c);
-                if shown {
-                    self.refresh.notify_one();
-                }
-                IpcResponse::Ok
+                self.apply_profile(c, profile, keys)
             }
             IpcRequest::DeleteProfile { name } => {
                 let c = self.core();
@@ -1380,6 +1459,13 @@ impl Daemon {
     /// thread; holds the core lock so nothing else writes meanwhile.
     fn restore_from(&self, path: &std::path::Path) -> Result<(BackupInfo, PathBuf), ConfigError> {
         let b = backup::read(path)?;
+        if b.manifest.single_profile {
+            // Refused before the safety backup, so nothing is left behind.
+            return Err(ConfigError::Invalid(
+                "this is a one-profile export, not a full backup: import it as a profile instead"
+                    .into(),
+            ));
+        }
         let info = backup_info(path, &b, &b.manifest);
         let mut c = self.core();
         let safety_dir = c.paths.data.join("backups");

@@ -1051,6 +1051,88 @@ async fn backup_and_restore_round_trip() {
 }
 
 #[tokio::test]
+async fn a_profile_exports_with_its_images_and_imports_beside_the_others() {
+    let h = harness().await;
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(4, 4, image::Rgb([10, 200, 30]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let R::Asset { id } = h
+        .ipc(Q::PutAsset {
+            data_b64: b64(&png),
+        })
+        .await
+    else {
+        panic!()
+    };
+    let mut media = Profile::new(ProfileName::new("media").unwrap());
+    let mut t = labelled(1, "Play");
+    t.content = Content::Visual {
+        image: Some(id.clone()),
+        fit: sd_proto::Fit::Cover,
+        bg: Color::BLACK,
+        crop: None,
+    };
+    media.set_tile(t);
+    h.ok(Q::PutProfile { profile: media }).await;
+    let file = h._dir.path().join("media.zip");
+    let R::BackupInfo { info } = h
+        .ipc(Q::ExportProfile {
+            name: ProfileName::new("media").unwrap(),
+            path: file.clone(),
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!((info.profiles.len(), info.assets), (1, 1));
+    assert_eq!(info.lan_listen, None, "no settings in an export");
+
+    // "media" exists, so the import gets a new name, with the same image.
+    let R::Imported { name } = h
+        .ipc(Q::ImportProfile {
+            path: file.clone(),
+            name: None,
+            replace: false,
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(name.as_str(), "media-2");
+    let R::Profile { profile } = h.ipc(Q::GetProfile { name: Some(name) }).await else {
+        panic!()
+    };
+    assert!(matches!(&profile.tile(1).unwrap().content,
+        Content::Visual { image: Some(i), .. } if *i == id));
+    // A chosen name that's taken is refused unless replacing.
+    let taken = Q::ImportProfile {
+        path: file.clone(),
+        name: Some(ProfileName::new("media").unwrap()),
+        replace: false,
+    };
+    assert!(matches!(h.ipc(taken).await, R::Error { .. }));
+    assert!(matches!(
+        h.ipc(Q::ImportProfile {
+            path: file.clone(),
+            name: Some(ProfileName::new("media").unwrap()),
+            replace: true,
+        })
+        .await,
+        R::Imported { .. }
+    ));
+    // An export isn't a backup: restoring it would wipe the other profiles.
+    let R::Error { message } = h.ipc(Q::Restore { path: file }).await else {
+        panic!()
+    };
+    assert!(message.contains("import it as a profile"), "{message}");
+    let R::Profiles { names, .. } = h.ipc(Q::ListProfiles).await else {
+        panic!()
+    };
+    assert_eq!(names.len(), 3, "{names:?}");
+}
+
+#[tokio::test]
 async fn live_tile_rules_follow_the_pushed_value() {
     let h = harness().await;
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect x="2" y="2" width="4" height="4" fill="#000"/></svg>"##;
