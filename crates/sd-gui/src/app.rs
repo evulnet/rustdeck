@@ -162,6 +162,11 @@ pub struct App {
     /// `lan.allow` as typed: comma-separated.
     lan_allow: String,
     idle_after: String,
+    /// Settings → Sources: the "add a source" form.
+    src_form: crate::form::SourceForm,
+    /// The settings as the daemon last sent them, so source edits don't also
+    /// save half-edited LAN settings.
+    settings_saved: Option<DaemonSettings>,
     /// The icon library is open, choosing for this.
     icons_for: Option<IconTarget>,
     /// The library's previews, rendered on first open.
@@ -317,6 +322,11 @@ pub enum Message {
     LanAllow(String),
     IdleAfter(String),
     IdleTo(u8),
+    SrcField(SrcField, String),
+    SrcKind(crate::form::SourceChoice),
+    SrcAdd,
+    SrcEdit(usize),
+    SrcRemove(usize),
     StaleAfter(String),
     SaveSettings,
     SwitchProfile(ProfileName),
@@ -600,6 +610,8 @@ impl App {
             after_save: None,
             lan_allow: String::new(),
             idle_after: String::new(),
+            src_form: Default::default(),
+            settings_saved: None,
             icons_for: None,
             icon_previews: Vec::new(),
             profile_cooldown: String::new(),
@@ -1879,6 +1891,58 @@ impl App {
                     s.idle.dim_to = p;
                 }
             }
+            Message::SrcField(field, v) => {
+                let f = &mut self.src_form;
+                *match field {
+                    SrcField::Tile => &mut f.tile,
+                    SrcField::Url => &mut f.url,
+                    SrcField::Value => &mut f.value,
+                    SrcField::Header => &mut f.header,
+                    SrcField::Line => &mut f.line,
+                    SrcField::Max => &mut f.max,
+                    SrcField::Time => &mut f.time,
+                    SrcField::Date => &mut f.date,
+                    SrcField::Path => &mut f.path,
+                    SrcField::Title => &mut f.title,
+                    SrcField::Every => &mut f.every,
+                } = v;
+            }
+            Message::SrcKind(k) => self.src_form.choice = k,
+            Message::SrcEdit(i) => {
+                if let Some(src) = self.settings_saved.as_ref().and_then(|s| s.sources.get(i)) {
+                    self.src_form = crate::form::SourceForm::from_source(src);
+                }
+            }
+            Message::SrcAdd => {
+                let Some(mut s) = self.settings_saved.clone() else {
+                    return Task::none();
+                };
+                let src = match self.src_form.to_source() {
+                    Ok(src) => src,
+                    Err(e) => {
+                        self.error = Some(e);
+                        return Task::none();
+                    }
+                };
+                match s.sources.iter_mut().find(|x| x.tile == src.tile) {
+                    Some(old) => *old = src,
+                    None => s.sources.push(src),
+                }
+                self.src_form = Default::default();
+                return ask(Q::PutSettings { settings: s }, Reply::Saved("source saved"));
+            }
+            Message::SrcRemove(i) => {
+                let Some(mut s) = self.settings_saved.clone() else {
+                    return Task::none();
+                };
+                if i < s.sources.len() {
+                    s.sources.remove(i);
+                    return ask(
+                        Q::PutSettings { settings: s },
+                        Reply::Saved("source removed"),
+                    );
+                }
+            }
             Message::StaleAfter(s) => self.form.stale_after = s,
             Message::SaveSettings => {
                 if let Some(mut s) = self.settings.clone() {
@@ -1902,6 +1966,9 @@ impl App {
                             return Task::none();
                         }
                     };
+                    if let Some(saved) = &self.settings_saved {
+                        s.sources = saved.sources.clone();
+                    }
                     self.settings = Some(s.clone());
                     return ask(
                         Q::PutSettings { settings: s },
@@ -2108,6 +2175,8 @@ impl App {
                     .dim_after_secs
                     .map(crate::form::format_duration)
                     .unwrap_or_default();
+                // Keep unsaved LAN / idle edits only if nothing else changed them.
+                self.settings_saved = Some(settings.clone());
                 self.settings = Some(settings);
             }
             (Reply::Profiles, R::Profiles { names, .. }) => self.profiles = names,
@@ -2585,6 +2654,18 @@ impl App {
                             Some(p) => format!("Last push: {}", describe_push(p)),
                             None => "Nothing pushed to this id yet.".into(),
                         })
+                        .size(13),
+                        text(
+                            self.settings
+                                .iter()
+                                .flat_map(|s| &s.sources)
+                                .find(|s| s.tile.as_str() == f.live_id.trim())
+                                .map(|s| format!(
+                                    "Fed by a built-in source ({}); change it under Settings → Sources.",
+                                    s.summary()
+                                ))
+                                .unwrap_or_default()
+                        )
                         .size(13),
                         labeled(
                             "Grey out after",
@@ -3582,6 +3663,9 @@ impl App {
                 ))
                 .push(text("e.g. 5m or 1h; empty = never. After this long without a key press every deck dims; the next press only wakes it. Live pushes don't wake it.").size(12));
         }
+        if let Some(s) = &self.settings_saved {
+            c = c.push(self.view_sources(s));
+        }
         c = c.push(text("Backup").size(18)).push(
             text("One zip with the settings, every profile, the images they use and (optionally) the token hashes.").size(12),
         );
@@ -3705,6 +3789,189 @@ fn section<'a>(
         .style(container::bordered_box)
         .width(Length::Fill)
         .into()
+}
+
+/// A field of Settings → Sources' form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SrcField {
+    Tile,
+    Url,
+    Value,
+    Header,
+    Line,
+    Max,
+    Time,
+    Date,
+    Path,
+    Title,
+    Every,
+}
+
+impl App {
+    /// Settings → Sources: the list, and a form to add or change one.
+    fn view_sources<'a>(&'a self, s: &'a DaemonSettings) -> Element<'a, Message> {
+        use crate::form::SourceChoice as C;
+        let f = &self.src_form;
+        let input = |ph: &'a str, v: &'a str, field: SrcField, w: f32| {
+            text_input(ph, v)
+                .on_input(move |x| Message::SrcField(field, x))
+                .width(w)
+        };
+        let mut c = column![
+            text("Sources").size(18),
+            text("The daemon fetches these itself and pushes them to live tiles: a URL it polls, the clock, or this machine's CPU, memory or disk. Put the tile id on a key under Live tiles → Incoming. LAN clients can't push to a tile a source feeds.").size(12),
+        ]
+        .spacing(8);
+        if s.sources.is_empty() {
+            c = c.push(text("No sources yet.").size(13));
+        }
+        for (i, src) in s.sources.iter().enumerate() {
+            c = c.push(
+                row![
+                    text(src.tile.to_string()).width(160),
+                    text(src.summary()).size(13).width(Length::Fill),
+                    button("Edit").on_press(Message::SrcEdit(i)),
+                    button("Remove").on_press(Message::SrcRemove(i)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        let mut form = column![labeled(
+            "Tile id",
+            row![
+                input("sys.cpu", &f.tile, SrcField::Tile, 200.0),
+                pick_list(C::ALL, Some(f.choice), Message::SrcKind),
+            ]
+            .spacing(8)
+            .into(),
+        ),]
+        .spacing(6);
+        match f.choice {
+            C::Http => {
+                form = form
+                    .push(labeled(
+                        "URL",
+                        input(
+                            "https://example.com/stats.json",
+                            &f.url,
+                            SrcField::Url,
+                            420.0,
+                        )
+                        .into(),
+                    ))
+                    .push(labeled(
+                        "Value at",
+                        row![
+                            input("/data/count", &f.value, SrcField::Value, 200.0),
+                            text("a JSON pointer; empty = the whole reply").size(12),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ))
+                    .push(labeled(
+                        "Header",
+                        input(
+                            "Authorization: Bearer …",
+                            &f.header,
+                            SrcField::Header,
+                            420.0,
+                        )
+                        .into(),
+                    ))
+                    .push(labeled(
+                        "Line",
+                        row![
+                            input("{value} online", &f.line, SrcField::Line, 200.0),
+                            text("Bar of value /").size(12),
+                            input("max", &f.max, SrcField::Max, 80.0),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ));
+            }
+            C::Clock => {
+                form = form.push(labeled(
+                    "Format",
+                    row![
+                        input("%H:%M", &f.time, SrcField::Time, 120.0),
+                        input("%a %-d %b", &f.date, SrcField::Date, 140.0),
+                        text("time and date, strftime").size(12),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ));
+            }
+            C::Disk => {
+                form = form.push(labeled(
+                    "Disk holding",
+                    input(
+                        if cfg!(windows) { "C:\\" } else { "/" },
+                        &f.path,
+                        SrcField::Path,
+                        300.0,
+                    )
+                    .into(),
+                ));
+            }
+            C::Cpu | C::Memory => {}
+        }
+        let every_hint = match f.choice {
+            C::Http => "default 60 s, at least 5",
+            C::Clock => "a clock ticks every second",
+            C::Cpu => "default 2 s",
+            C::Memory => "default 5 s",
+            C::Disk => "default 60 s",
+        };
+        form = form
+            .push(labeled(
+                "Title",
+                input(
+                    match f.choice {
+                        C::Cpu => "CPU",
+                        C::Memory => "RAM",
+                        C::Disk => "Disk",
+                        C::Clock => "the time",
+                        C::Http => "none: the value is the title",
+                    },
+                    &f.title,
+                    SrcField::Title,
+                    200.0,
+                )
+                .into(),
+            ))
+            .push(labeled(
+                "Every",
+                row![
+                    input("default", &f.every, SrcField::Every, 90.0),
+                    text(every_hint).size(12),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+            ))
+            .push(
+                text(match f.choice {
+                    C::Http => "The value goes to the tile's rules, like a pushed one. A failed fetch shows value \"error\" and why.",
+                    C::Disk => "The value is the % free (so a rule like max = 10 catches a full disk); the bar shows how full it is.",
+                    C::Clock => "The value is the formatted time.",
+                    _ => "The value is the percentage in use.",
+                })
+                .size(12),
+            )
+            .push(
+                button(if s.sources.iter().any(|x| x.tile.as_str() == f.tile.trim()) {
+                    "Save source"
+                } else {
+                    "Add source"
+                })
+                .on_press(Message::SrcAdd),
+            );
+        c.push(section("Add or change a source", None, form)).into()
+    }
 }
 
 fn labeled<'a>(label: &'a str, w: Element<'a, Message>) -> Element<'a, Message> {

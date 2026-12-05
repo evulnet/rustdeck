@@ -1226,3 +1226,215 @@ mod tests {
         assert!(parse_headers("NoColon").is_err());
     }
 }
+
+/// What a built-in source reads, as picked in Settings → Sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceChoice {
+    Http,
+    Clock,
+    Cpu,
+    Memory,
+    Disk,
+}
+
+impl SourceChoice {
+    pub const ALL: [SourceChoice; 5] = [
+        SourceChoice::Http,
+        SourceChoice::Clock,
+        SourceChoice::Cpu,
+        SourceChoice::Memory,
+        SourceChoice::Disk,
+    ];
+}
+
+impl std::fmt::Display for SourceChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SourceChoice::Http => "Fetch a URL (JSON or text)",
+            SourceChoice::Clock => "Clock",
+            SourceChoice::Cpu => "CPU use",
+            SourceChoice::Memory => "Memory use",
+            SourceChoice::Disk => "Disk free space",
+        })
+    }
+}
+
+/// The fields of the "add a source" form, as typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceForm {
+    pub tile: String,
+    pub choice: SourceChoice,
+    pub url: String,
+    /// JSON pointer.
+    pub value: String,
+    /// `Name: value`, or empty.
+    pub header: String,
+    pub line: String,
+    pub max: String,
+    pub time: String,
+    pub date: String,
+    pub path: String,
+    pub title: String,
+    /// Seconds, or a duration like `5m`; empty = the default.
+    pub every: String,
+    /// Headers beyond the first, kept from an edited source (CLI-made).
+    pub more_headers: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for SourceForm {
+    fn default() -> Self {
+        SourceForm {
+            tile: String::new(),
+            choice: SourceChoice::Cpu,
+            url: String::new(),
+            value: String::new(),
+            header: String::new(),
+            line: String::new(),
+            max: String::new(),
+            time: String::new(),
+            date: String::new(),
+            path: String::new(),
+            title: String::new(),
+            every: String::new(),
+            more_headers: Default::default(),
+        }
+    }
+}
+
+impl SourceForm {
+    pub fn from_source(s: &sd_proto::Source) -> SourceForm {
+        use sd_proto::SourceKind as K;
+        let mut f = SourceForm {
+            tile: s.tile.to_string(),
+            title: s.title.clone().unwrap_or_default(),
+            every: s.every_secs.map(|e| e.to_string()).unwrap_or_default(),
+            ..Default::default()
+        };
+        match &s.kind {
+            K::Http {
+                url,
+                value,
+                headers,
+                line,
+                max,
+            } => {
+                f.choice = SourceChoice::Http;
+                f.url = url.clone();
+                f.value = value.clone().unwrap_or_default();
+                let mut h = headers.clone();
+                if let Some((k, v)) = h.pop_first() {
+                    f.header = format!("{k}: {v}");
+                }
+                f.more_headers = h;
+                f.line = line.clone().unwrap_or_default();
+                f.max = max.map(|m| m.to_string()).unwrap_or_default();
+            }
+            K::Clock { time, date } => {
+                f.choice = SourceChoice::Clock;
+                f.time = time.clone().unwrap_or_default();
+                f.date = date.clone().unwrap_or_default();
+            }
+            K::Cpu => f.choice = SourceChoice::Cpu,
+            K::Memory => f.choice = SourceChoice::Memory,
+            K::Disk { path } => {
+                f.choice = SourceChoice::Disk;
+                f.path = path.clone().unwrap_or_default();
+            }
+        }
+        f
+    }
+
+    pub fn to_source(&self) -> Result<sd_proto::Source, String> {
+        use sd_proto::SourceKind as K;
+        let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        let tile = sd_proto::TileId::new(self.tile.trim()).map_err(|e| format!("tile id: {e}"))?;
+        let kind = match self.choice {
+            SourceChoice::Http => {
+                let mut headers = self.more_headers.clone();
+                if let Some(h) = opt(&self.header) {
+                    let (k, v) = h
+                        .split_once(':')
+                        .ok_or_else(|| format!("header {h:?}: want `Name: value`"))?;
+                    headers.insert(k.trim().to_string(), v.trim().to_string());
+                }
+                let max = match opt(&self.max) {
+                    None => None,
+                    Some(m) => Some(
+                        m.parse::<f64>()
+                            .map_err(|_| format!("max {m:?} isn't a number"))?,
+                    ),
+                };
+                K::Http {
+                    url: self.url.trim().to_string(),
+                    value: opt(&self.value),
+                    headers,
+                    line: opt(&self.line),
+                    max,
+                }
+            }
+            SourceChoice::Clock => K::Clock {
+                time: opt(&self.time),
+                date: opt(&self.date),
+            },
+            SourceChoice::Cpu => K::Cpu,
+            SourceChoice::Memory => K::Memory,
+            SourceChoice::Disk => K::Disk {
+                path: opt(&self.path),
+            },
+        };
+        let every_secs = match self.every.trim() {
+            "" => None,
+            e => match e.parse::<u32>() {
+                Ok(n) => Some(n),
+                Err(_) => parse_duration(e)?,
+            },
+        };
+        let s = sd_proto::Source {
+            tile,
+            kind,
+            title: opt(&self.title),
+            every_secs,
+        };
+        s.validate().map_err(|e| e.to_string())?;
+        Ok(s)
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn a_source_round_trips_through_the_form() {
+        let f = SourceForm {
+            tile: "web.count".into(),
+            choice: SourceChoice::Http,
+            url: " https://example.com/stats ".into(),
+            value: "/data/n".into(),
+            header: "Authorization: Bearer x".into(),
+            max: "100".into(),
+            every: "2m".into(),
+            ..Default::default()
+        };
+        let s = f.to_source().unwrap();
+        assert_eq!(s.every_secs, Some(120));
+        assert!(
+            matches!(&s.kind, sd_proto::SourceKind::Http { url, headers, max: Some(m), .. }
+            if url == "https://example.com/stats" && headers["Authorization"] == "Bearer x" && *m == 100.0)
+        );
+        assert_eq!(SourceForm::from_source(&s).to_source().unwrap(), s);
+
+        let cpu = SourceForm {
+            tile: "sys.cpu".into(),
+            ..Default::default()
+        };
+        assert_eq!(cpu.to_source().unwrap().kind, sd_proto::SourceKind::Cpu);
+        let bad = SourceForm {
+            tile: "x".into(),
+            choice: SourceChoice::Http,
+            url: "example.com".into(),
+            ..Default::default()
+        };
+        assert!(bad.to_source().is_err());
+    }
+}

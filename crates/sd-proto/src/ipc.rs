@@ -354,6 +354,9 @@ pub struct DaemonSettings {
     pub decks: std::collections::BTreeMap<String, DeckSettings>,
     #[serde(default)]
     pub idle: IdleSettings,
+    /// Built-in data sources feeding live tiles (`[[sources]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<crate::Source>,
 }
 
 /// Dim decks nobody has pressed for a while.

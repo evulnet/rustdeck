@@ -24,6 +24,9 @@ base64.workspace = true
 clap.workspace = true
 # HTTP press actions. TLS via rustls + ring (see PLAN.md §2 "Pure Rust").
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+# Built-in sources: local time (bundled tz data on Windows) and CPU/RAM/disk.
+jiff = "1.1"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]

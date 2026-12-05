@@ -13,10 +13,12 @@ real hardware yet.
   GIFs, live tiles), runs press actions, and serves local IPC and the LAN API.
 - `streamdeck-ui`: an iced GUI with a key grid, inspector, crop/pan dialog, GIF
   trimming, rules editor, live-tile simulator and incoming list, tokens,
-  brightness, profiles, decks, idle dimming, LAN settings and backup.
+  brightness, profiles, decks, idle dimming, built-in sources, LAN settings
+  and backup.
 - `streamdeck-cli`: `push-tile` and `remote-status` from any machine, plus
-  `status`, `live`, `token`, `asset`, `profile`, `decks`, `brightness`, `idle`,
-  `lan`, `backup`, `restore`, `autostart`, and `paint`, `reset` and
+  `status`, `live`, `token`, `asset`, `profile`, `decks`, `source`,
+  `brightness`, `idle`, `lan`, `backup`, `restore`, `autostart`, and `paint`,
+  `reset` and
   `gif check|trim` for testing without the daemon.
 - `rustdeck-tray` (Windows): runs the daemon from the notification area, with
   Start at login, and opens the GUI.
@@ -118,6 +120,34 @@ Bodies are capped at 2 MiB, and each tile takes 4 pushes a second (bursts of
 (else `http://127.0.0.1:20520`); without `--token`, `push-tile` uses
 `STREAMDECK_TOKEN`. The full contract (limits, status codes, what a pusher
 should do) is in [integrations/template/AGENTS.md](integrations/template/AGENTS.md).
+
+## Built-in sources
+
+For things the deck's own machine can read, no pusher is needed: the daemon
+feeds a live tile itself. Settings → Sources, or:
+
+```bash
+streamdeck-cli source add clock --clock                 # 19:23 / Sat 5 Dec
+streamdeck-cli source add sys.cpu --cpu                 # CPU %, every 2 s
+streamdeck-cli source add ram --memory                  # memory in use, %
+streamdeck-cli source add ssd --disk --title SSD        # free space (default: system drive, or /)
+streamdeck-cli source add web.count --http https://example.com/stats.json \
+    --value /data/count --line "{value} online" --max 100 --every 30
+streamdeck-cli source list
+streamdeck-cli source remove clock
+```
+
+Then put the tile id on a key (Live tiles → Incoming → *Put on key…*). The
+reading is the tile's `value`, so rules colour it like a pushed one: CPU and
+memory are % in use, a disk is **% free** (`{ max = 10, bg = "#a01010" }`
+catches a full disk), a clock is the formatted time, and HTTP is the JSON at
+`--value` (a JSON pointer), or the whole reply. A failed fetch shows value
+`"error"` and why ("HTTP 503", "unreachable"). HTTP sources poll at most every
+5 s, wait 10 s, read at most 1 MiB, and can send headers (`--header
+"Authorization: Bearer …"`); the clock uses strftime formats (`--time %H:%M:%S`).
+
+Sources live in `settings.toml` as `[[sources]]` and can only be set up
+locally. A LAN client pushing to a tile a source feeds gets `409`.
 
 ## Several decks
 

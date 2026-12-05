@@ -83,6 +83,11 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   optional token hashes), validated strictly before anything is written, with
   an automatic `pre-restore-*.zip` safety backup (the newest 10 are kept).
 
+- Built-in sources (`[[sources]]` in settings): the daemon feeds a live tile
+  itself from an HTTP poll (JSON pointer or the whole reply; headers, line
+  template, progress max; every ≥ 5 s), the clock (strftime), CPU, memory or
+  a disk's free space. Readings are the tile's `value`, so rules apply; a
+  failed fetch has value `"error"`. Local settings only.
 - Profile export/import: one profile and its images in a zip. Imports never
   overwrite unless asked (a taken name gets `-2`); restoring an export as a
   backup is refused.
@@ -96,6 +101,7 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   port is taken.
 - Allow list: `lan.allow` (addresses or CIDR ranges), checked before the token;
   loopback is always allowed.
+- A push to a tile a built-in source feeds is refused with `409`.
 
 ### GUI (`streamdeck-ui`)
 
@@ -116,6 +122,8 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
 - "Several actions in order" editor, one line per step (steps with extra
   settings, e.g. HTTP headers, are kept and shown read-only).
 - Settings → Profiles → Export… / Import….
+- Settings → Sources: list, edit, remove and add built-in sources; a live
+  tile's inspector says when a source feeds it.
 - Settings → Idle, Settings → LAN API → Allow from, Settings → Backup.
 - Rules editor with a test box and labelled Background / Text colour / Title /
   Icon / Icon tint fields; the text-colour picker previews on a sample title.
@@ -158,6 +166,9 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   and stale marks.
 - `idle --after N --to P | --off`.
 - `profile delete|export|import` (`--as`, `--replace`).
+- `source list|add|remove` (`--http URL` / `--clock` / `--cpu` / `--memory` /
+  `--disk [PATH]`, with `--value`, `--header`, `--line`, `--max`, `--time`,
+  `--date`, `--title`, `--every`).
 - `lan --listen … --allow … | --allow-any | --enable | --disable`.
 - `token list` shows creation and last-use times as "5m ago". Creating a token
   (CLI and GUI) shows the URL other machines should use.

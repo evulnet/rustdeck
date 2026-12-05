@@ -1398,3 +1398,85 @@ fn shutdown_works_outside_the_runtime() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[tokio::test]
+async fn built_in_sources_feed_live_tiles_and_own_them() {
+    use sd_proto::{Source, SourceKind, StateValue};
+    // A local "service" to poll.
+    let app = axum::Router::new().route(
+        "/stats",
+        axum::routing::get(|| async { r#"{"data": {"n": 7}}"# }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(live(0, "web.n"));
+    p.set_tile(live(1, "sys.cpu"));
+    h.ok(Q::PutProfile { profile: p }).await;
+    let mut s = match h.ipc(Q::GetSettings).await {
+        R::Settings { settings } => settings,
+        other => panic!("{other:?}"),
+    };
+    let source = |tile: &str, kind| Source {
+        tile: TileId::new(tile).unwrap(),
+        kind,
+        title: None,
+        every_secs: None,
+    };
+    s.sources = vec![
+        source(
+            "web.n",
+            SourceKind::Http {
+                url: format!("http://127.0.0.1:{port}/stats"),
+                value: Some("/data/n".into()),
+                headers: Default::default(),
+                line: None,
+                max: None,
+            },
+        ),
+        source("sys.cpu", SourceKind::Cpu),
+    ];
+    // A bad clock format is refused before anything is saved.
+    let mut bad = s.clone();
+    bad.sources.push(source(
+        "clock",
+        SourceKind::Clock {
+            time: Some("%H:%".into()),
+            date: None,
+        },
+    ));
+    assert!(matches!(
+        h.ipc(Q::PutSettings { settings: bad }).await,
+        R::Error { .. }
+    ));
+    h.ok(Q::PutSettings { settings: s }).await;
+
+    let daemon = h.running.as_ref().unwrap().daemon.clone();
+    let value = |id: &str| {
+        daemon
+            .core()
+            .live
+            .get(&TileId::new(id).unwrap())
+            .and_then(|st| st.value.clone())
+    };
+    h.wait_for(
+        || value("web.n") == Some(StateValue::Number(7.0)) && value("sys.cpu").is_some(),
+        "sources to push",
+    )
+    .await;
+
+    // A LAN client can't overwrite a tile a source feeds.
+    let tok = h.token("any", &["*"]).await;
+    let r = reqwest::Client::new()
+        .post(format!("{}/tiles/web.n/state", h.lan()))
+        .bearer_auth(&tok)
+        .body(r#"{"value": 99}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+    assert_eq!(value("web.n"), Some(StateValue::Number(7.0)));
+}

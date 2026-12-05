@@ -1,0 +1,311 @@
+//! Built-in data sources: the daemon itself feeds a live tile, by polling a
+//! URL or reading the clock or this machine's CPU, memory or disk. Configured
+//! locally only (settings / IPC), never over the LAN API: a source makes the
+//! daemon send requests, so a token holder mustn't be able to add one.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{invalid, Invalid, TileId};
+
+/// At most this many sources.
+pub const MAX_SOURCES: usize = 32;
+/// Shortest poll interval, for HTTP sources (seconds).
+pub const MIN_HTTP_EVERY_SECS: u32 = 5;
+/// Longest poll interval (a day).
+pub const MAX_EVERY_SECS: u32 = 86_400;
+/// Longest title, line template or time format.
+pub const MAX_SOURCE_TEXT: usize = 64;
+/// At most this many HTTP headers.
+pub const MAX_SOURCE_HEADERS: usize = 16;
+
+/// One built-in source: what feeds the live tile `tile`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    /// The live tile it feeds (a LAN client can't push to it meanwhile).
+    pub tile: TileId,
+    #[serde(flatten)]
+    pub kind: SourceKind,
+    /// The key's title. Default: "CPU", "RAM", "Disk"; for a clock, the time;
+    /// for HTTP, none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Seconds between readings. Default: HTTP 60, CPU 2, memory 5, disk 60.
+    /// A clock ticks every second and ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SourceKind {
+    /// GET `url`; the tile's value is the JSON at `value` (a JSON pointer such
+    /// as `/data/count`), or the whole reply as text when `value` is unset.
+    Http {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+        /// The line under the title; `{value}` is replaced. Default: the value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<String>,
+        /// Draw a progress bar of value / max.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+    },
+    /// Local time. `time` and `date` are strftime formats (default `%H:%M`
+    /// and `%a %-d %b`); the value is the formatted time.
+    Clock {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
+    },
+    /// Total CPU use; the value is the percentage (0..=100).
+    Cpu,
+    /// Memory in use; the value is the percentage.
+    Memory,
+    /// The disk holding `path` (default: the system drive / root); the value
+    /// is the percentage **free**, the bar shows how full it is.
+    Disk {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+}
+
+impl SourceKind {
+    /// A short name for lists: "http", "clock", "cpu", "memory", "disk".
+    pub fn name(&self) -> &'static str {
+        match self {
+            SourceKind::Http { .. } => "http",
+            SourceKind::Clock { .. } => "clock",
+            SourceKind::Cpu => "cpu",
+            SourceKind::Memory => "memory",
+            SourceKind::Disk { .. } => "disk",
+        }
+    }
+}
+
+impl Source {
+    /// Seconds between readings, defaults applied.
+    pub fn interval_secs(&self) -> u32 {
+        self.every_secs.unwrap_or(match self.kind {
+            SourceKind::Http { .. } => 60,
+            SourceKind::Clock { .. } => 1,
+            SourceKind::Cpu => 2,
+            SourceKind::Memory => 5,
+            SourceKind::Disk { .. } => 60,
+        })
+    }
+
+    /// One line describing it, for lists: `cpu every 2s`, `http https://… /a/b`.
+    pub fn summary(&self) -> String {
+        let what = match &self.kind {
+            SourceKind::Http { url, value, .. } => match value {
+                Some(v) => format!("GET {url} → {v}"),
+                None => format!("GET {url}"),
+            },
+            SourceKind::Disk { path: Some(p) } => format!("disk {p}"),
+            k => k.name().to_string(),
+        };
+        if matches!(self.kind, SourceKind::Clock { .. }) {
+            what
+        } else {
+            format!("{what}, every {}s", self.interval_secs())
+        }
+    }
+
+    /// Everything but the clock formats, which the daemon checks (it owns the
+    /// time library).
+    pub fn validate(&self) -> Result<(), Invalid> {
+        let short = |what: &str, s: &str| {
+            if s.chars().count() > MAX_SOURCE_TEXT {
+                invalid(format!("{what} is over {MAX_SOURCE_TEXT} characters"))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(t) = &self.title {
+            short("title", t)?;
+        }
+        if let Some(e) = self.every_secs {
+            let min = match self.kind {
+                SourceKind::Http { .. } => MIN_HTTP_EVERY_SECS,
+                _ => 1,
+            };
+            if !(min..=MAX_EVERY_SECS).contains(&e) {
+                return invalid(format!(
+                    "every_secs must be {min}..={MAX_EVERY_SECS} for {} sources",
+                    self.kind.name()
+                ));
+            }
+        }
+        match &self.kind {
+            SourceKind::Http {
+                url,
+                value,
+                headers,
+                line,
+                max,
+            } => {
+                let lower = url.to_ascii_lowercase();
+                if !(lower.starts_with("http://") || lower.starts_with("https://"))
+                    || url.len() < 10
+                {
+                    return invalid(format!(
+                        "source url {url:?} must start with http:// or https://"
+                    ));
+                }
+                if url.len() > 2048 {
+                    return invalid("source url is over 2048 characters");
+                }
+                if let Some(v) = value {
+                    if !v.is_empty() && !v.starts_with('/') {
+                        return invalid(format!(
+                            "value {v:?} must be a JSON pointer starting with / (e.g. /data/count)"
+                        ));
+                    }
+                    short("value", v)?;
+                }
+                if headers.len() > MAX_SOURCE_HEADERS {
+                    return invalid(format!("at most {MAX_SOURCE_HEADERS} headers"));
+                }
+                for (k, v) in headers {
+                    if k.is_empty()
+                        || !k
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        return invalid(format!("bad header name {k:?}"));
+                    }
+                    if v.contains(['\r', '\n']) {
+                        return invalid(format!("header {k} has a line break"));
+                    }
+                }
+                if let Some(l) = line {
+                    short("line", l)?;
+                }
+                if let Some(m) = max {
+                    if !(m.is_finite() && *m > 0.0) {
+                        return invalid("max must be a number above 0");
+                    }
+                }
+            }
+            SourceKind::Clock { time, date } => {
+                for f in [time, date].into_iter().flatten() {
+                    short("time format", f)?;
+                }
+            }
+            SourceKind::Disk { path: Some(p) } => {
+                if p.is_empty() || p.len() > 1024 {
+                    return invalid("disk path must be 1..=1024 characters");
+                }
+            }
+            SourceKind::Cpu | SourceKind::Memory | SourceKind::Disk { path: None } => {}
+        }
+        Ok(())
+    }
+}
+
+/// Checks a whole list: each valid, at most [`MAX_SOURCES`], one per tile.
+pub fn validate_sources(sources: &[Source]) -> Result<(), Invalid> {
+    if sources.len() > MAX_SOURCES {
+        return invalid(format!("at most {MAX_SOURCES} sources"));
+    }
+    for (i, s) in sources.iter().enumerate() {
+        s.validate()
+            .map_err(|e| Invalid(format!("source for {}: {e}", s.tile)))?;
+        if sources[..i].iter().any(|o| o.tile == s.tile) {
+            return invalid(format!("two sources feed {}", s.tile));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tid(s: &str) -> TileId {
+        TileId::new(s).unwrap()
+    }
+
+    #[test]
+    fn toml_reads_naturally() {
+        #[derive(Deserialize, Serialize)]
+        struct W {
+            sources: Vec<Source>,
+        }
+        let w: W = toml::from_str(
+            r#"
+            [[sources]]
+            tile = "web.count"
+            type = "http"
+            url = "https://example.com/stats.json"
+            value = "/visitors"
+            every_secs = 30
+            max = 100
+            headers = { Authorization = "Bearer x" }
+
+            [[sources]]
+            tile = "sys.cpu"
+            type = "cpu"
+
+            [[sources]]
+            tile = "clock"
+            type = "clock"
+            time = "%H:%M:%S"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(w.sources.len(), 3);
+        assert!(matches!(&w.sources[0].kind, SourceKind::Http { max: Some(m), .. } if *m == 100.0));
+        assert_eq!(w.sources[0].interval_secs(), 30);
+        assert_eq!(w.sources[1].kind, SourceKind::Cpu);
+        assert_eq!(w.sources[1].interval_secs(), 2);
+        validate_sources(&w.sources).unwrap();
+        // Round trip.
+        let back: W = toml::from_str(&toml::to_string(&w).unwrap()).unwrap();
+        assert_eq!(back.sources, w.sources);
+    }
+
+    #[test]
+    fn validation_catches_mistakes() {
+        let http = |url: &str, value: Option<&str>| Source {
+            tile: tid("a"),
+            kind: SourceKind::Http {
+                url: url.into(),
+                value: value.map(Into::into),
+                headers: BTreeMap::new(),
+                line: None,
+                max: None,
+            },
+            title: None,
+            every_secs: None,
+        };
+        assert!(http("https://example.com/x", Some("/a/0"))
+            .validate()
+            .is_ok());
+        assert!(http("ftp://example.com/x", None).validate().is_err());
+        assert!(http("file:///etc/passwd", None).validate().is_err());
+        assert!(http("https://example.com/x", Some("a.b"))
+            .validate()
+            .is_err());
+        let mut fast = http("https://example.com/x", None);
+        fast.every_secs = Some(1);
+        assert!(fast.validate().is_err(), "HTTP polls at most every 5 s");
+        let cpu = Source {
+            tile: tid("a"),
+            kind: SourceKind::Cpu,
+            title: None,
+            every_secs: Some(1),
+        };
+        assert!(cpu.validate().is_ok());
+        assert!(
+            validate_sources(&[cpu.clone(), cpu]).is_err(),
+            "one source per tile"
+        );
+    }
+}

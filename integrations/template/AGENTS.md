@@ -56,6 +56,7 @@ Responses: `204` ok (no body). Errors have a JSON body `{"error": "…"}`:
 | 400 | bad tile id | bug: fix the id |
 | 401 | missing or invalid token | log clearly ("rustdeck: token rejected"); keep running, retry later |
 | 403 | token's scope doesn't cover this id, or this machine isn't on the deck's allow list | log clearly; retry later |
+| 409 | a built-in source on the deck's machine feeds this id | pick another tile id, or ask the deck's owner to remove the source |
 | 413 | body over 2 MiB | bug |
 | 422 | body invalid (unknown field, too long, bad colour…) | bug: the error says which |
 | 429 | over the rate limit (4/s per tile, bursts of 8), or the daemon already holds 256 other tile ids | slow down; you're pushing too often (or too many distinct ids) |

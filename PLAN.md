@@ -358,15 +358,17 @@ what you see is what the daemon has.
   built-in actions (page, back, brightness, open), long press, toggle keys,
   idle dimming, a built-in icon set, the GUI colour picker and draft preview,
   `sd-client`, the herdr plugin install/connect flow, and
-  `integrations/template`. See CHANGELOG.md.
+  `integrations/template`; then multi-step actions, the herdr "done" fade,
+  single-profile export/import, and built-in sources (HTTP polling, clock, CPU,
+  memory, disk). See CHANGELOG.md.
+- **Built-in sources** (`[[sources]]` in settings, `sd-daemon/src/sources.rs`):
+  the daemon feeds a live tile itself. They're configured over local IPC only
+  (they make the daemon send requests, so a token holder mustn't be able to add
+  one), and the LAN API answers 409 for a tile a source feeds, so the two never
+  fight. Readings go through `push_live` like a LAN push, so rules, stale
+  marking and the incoming list work unchanged. HTTP polls at most every 5 s,
+  with a 10 s timeout and a 1 MiB reply cap.
 - **Roadmap (asked for, not started).**
-  - Built-in pollers: the daemon fetches a URL every N s, takes a value from the JSON
-    by path, and drives a live tile (outbound only; the network still can't trigger
-    commands).
-  - Clock and system tiles (time/date, CPU, RAM, disk) rendered by the daemon.
-  - Multi-step actions: one key runs several actions in order with optional delays.
-  - herdr: acknowledge "done" (yellow) from the deck or let it fall back to green.
-  - Single-profile export/import (one file with its images).
   - GUI: drag keys on the grid to move them (drop on another key swaps the two),
     keeping actions, toggles and live ids with the tile.
 

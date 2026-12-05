@@ -8,6 +8,7 @@ pub mod ids;
 pub mod ipc;
 pub mod profile;
 pub mod rules;
+pub mod source;
 pub mod state;
 
 pub use color::Color;
@@ -17,6 +18,7 @@ pub use profile::{
     Toggle, SCHEMA_VERSION,
 };
 pub use rules::{Rule, StateValue};
+pub use source::{Source, SourceKind};
 pub use state::{Line, TileState};
 
 /// Default LAN API port (PLAN.md §4).

@@ -120,6 +120,10 @@ enum Cmd {
     /// Every live tile id the daemon has been sent or shows: when it was
     /// last pushed, by which token, and which keys show it (local).
     Live,
+    /// Built-in data sources: the daemon itself feeds a live tile from a URL,
+    /// the clock, or this machine's CPU, memory or a disk (local).
+    #[command(subcommand)]
+    Source(SourceCmd),
     /// Show or change idle dimming (local). With no options, shows it.
     Idle {
         /// Dim decks after this many seconds without a key press.
@@ -150,6 +154,63 @@ enum Cmd {
         #[arg(long)]
         disable: bool,
     },
+}
+
+#[derive(Subcommand)]
+// Parsed once per run; boxing the big variant buys nothing.
+#[allow(clippy::large_enum_variant)]
+enum SourceCmd {
+    /// Every source, and the tile it feeds.
+    List,
+    /// Feed live tile TILE (replacing its source, if it has one). Then put
+    /// TILE on a key, e.g. GUI → Live tiles → Incoming.
+    #[command(group(clap::ArgGroup::new("kind").required(true).multiple(false)))]
+    Add {
+        tile: String,
+        /// GET this URL every `--every` seconds (default 60, at least 5).
+        #[arg(long, group = "kind")]
+        http: Option<String>,
+        /// Local time and date.
+        #[arg(long, group = "kind")]
+        clock: bool,
+        /// CPU use, %.
+        #[arg(long, group = "kind")]
+        cpu: bool,
+        /// Memory in use, %.
+        #[arg(long, group = "kind")]
+        memory: bool,
+        /// Free space (value: % free) on the disk holding PATH (default: the
+        /// system drive, or /).
+        #[arg(long, group = "kind", value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
+        disk: Option<String>,
+        /// HTTP: the JSON pointer to the value, e.g. /data/count. Default: the
+        /// whole reply.
+        #[arg(long)]
+        value: Option<String>,
+        /// HTTP: a request header, `Name: value` (repeatable).
+        #[arg(long = "header")]
+        headers: Vec<String>,
+        /// HTTP: the line under the title; `{value}` is replaced.
+        #[arg(long)]
+        line: Option<String>,
+        /// HTTP: draw a progress bar of value / MAX.
+        #[arg(long)]
+        max: Option<f64>,
+        /// Clock: strftime format for the time (default %H:%M).
+        #[arg(long)]
+        time: Option<String>,
+        /// Clock: strftime format for the date (default "%a %-d %b"; "" for none).
+        #[arg(long)]
+        date: Option<String>,
+        /// The key's title (default: CPU / RAM / Disk; the time; none for HTTP).
+        #[arg(long)]
+        title: Option<String>,
+        /// Seconds between readings.
+        #[arg(long)]
+        every: Option<u32>,
+    },
+    /// Stop feeding TILE.
+    Remove { tile: String },
 }
 
 #[derive(Subcommand)]
@@ -350,6 +411,7 @@ fn run(cli: Cli) -> Result<(), String> {
             IpcResponse::Live { tiles } => print_live(&tiles),
             r => return Err(format!("unexpected reply {r:?}")),
         },
+        Cmd::Source(cmd) => source_cmd(cmd)?,
         Cmd::Idle { after, to, off } => {
             let mut s = match daemon(IpcRequest::GetSettings)? {
                 IpcResponse::Settings { settings } => settings,
@@ -915,4 +977,91 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
+    use sd_proto::{Source, SourceKind};
+    let mut s = match daemon(IpcRequest::GetSettings)? {
+        IpcResponse::Settings { settings } => settings,
+        r => return Err(format!("unexpected reply {r:?}")),
+    };
+    match cmd {
+        SourceCmd::List => {
+            if s.sources.is_empty() {
+                println!("no sources (add one with `streamdeck-cli source add`)");
+            }
+            for src in &s.sources {
+                println!("{:<20} {}", src.tile.as_str(), src.summary());
+            }
+            return Ok(());
+        }
+        SourceCmd::Remove { tile } => {
+            let before = s.sources.len();
+            s.sources.retain(|x| x.tile.as_str() != tile);
+            if s.sources.len() == before {
+                return Err(format!("no source feeds {tile}"));
+            }
+            daemon(IpcRequest::PutSettings { settings: s })?;
+            println!("{tile}: source removed (its last state stays until something else pushes)");
+        }
+        SourceCmd::Add {
+            tile,
+            http,
+            clock,
+            cpu,
+            memory,
+            disk,
+            value,
+            headers,
+            line,
+            max,
+            time,
+            date,
+            title,
+            every,
+        } => {
+            let tile = TileId::new(tile).map_err(|e| e.to_string())?;
+            let kind = if let Some(url) = http {
+                let mut h = std::collections::BTreeMap::new();
+                for x in headers {
+                    let (k, v) = x
+                        .split_once(':')
+                        .ok_or_else(|| format!("header {x:?}: want `Name: value`"))?;
+                    h.insert(k.trim().to_string(), v.trim().to_string());
+                }
+                SourceKind::Http {
+                    url,
+                    value,
+                    headers: h,
+                    line,
+                    max,
+                }
+            } else if clock {
+                SourceKind::Clock { time, date }
+            } else if cpu {
+                SourceKind::Cpu
+            } else if memory {
+                SourceKind::Memory
+            } else {
+                SourceKind::Disk {
+                    path: disk.filter(|d| !d.is_empty()),
+                }
+            };
+            let src = Source {
+                tile: tile.clone(),
+                kind,
+                title,
+                every_secs: every,
+            };
+            src.validate().map_err(|e| e.to_string())?;
+            let summary = src.summary();
+            match s.sources.iter_mut().find(|x| x.tile == tile) {
+                Some(old) => *old = src,
+                None => s.sources.push(src),
+            }
+            daemon(IpcRequest::PutSettings { settings: s })?;
+            println!("{tile}: {summary}");
+        }
+    }
+    Ok(())
 }

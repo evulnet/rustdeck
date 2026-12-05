@@ -158,6 +158,12 @@ async fn push_state(
             format!("token {:?} may not update {id}", token.label),
         );
     }
+    if d.core().settings.sources.iter().any(|s| s.tile == id) {
+        return error(
+            StatusCode::CONFLICT,
+            format!("{id} is fed by a built-in source on the deck's machine"),
+        );
+    }
     // Still capped while reading, for chunked bodies with no Content-Length.
     let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
         return too_large();

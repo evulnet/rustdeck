@@ -133,6 +133,9 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   HTTP) fire only on physical button press. This is the LAN threat model — a
   leaked token must never mean remote code execution. Enforce in `sd-daemon`
   routing, not in handler logic.
+- **Built-in sources are local config only.** They make the daemon send HTTP
+  requests, so only IPC (GUI/CLI) or `settings.toml` may add one, never the LAN
+  API. A LAN push to a tile a source feeds gets 409.
 - **Daemon is the single config writer and sole device owner.** GUI edits via
   localhost IPC only. Never let the GUI open the HID device.
 - **LAN listener binds 127.0.0.1 by default**; widening the bind is an

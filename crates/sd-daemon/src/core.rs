@@ -503,6 +503,8 @@ pub struct Daemon {
     core: Mutex<Core>,
     pub refresh: Notify,
     pub lan_restart: Notify,
+    /// Settings' built-in sources changed: restart their tasks.
+    pub sources_restart: Notify,
     pub device: DeviceHub,
     pub http: reqwest::Client,
     pub mock_dump: Option<PathBuf>,
@@ -516,6 +518,7 @@ impl Daemon {
             core: Mutex::new(core),
             refresh: Notify::new(),
             lan_restart: Notify::new(),
+            sources_restart: Notify::new(),
             device,
             http: crate::actions::http_client(),
             mock_dump,
@@ -1484,6 +1487,9 @@ impl Daemon {
                 if let Err(e) = s.idle.validate() {
                     return err(e);
                 }
+                if let Err(e) = check_sources(&s.sources) {
+                    return err(e);
+                }
                 s.lan.allow = s.lan.allow.iter().map(|a| a.trim().to_string()).collect();
                 let mut c = self.core();
                 // Profiles and decks change only through their own requests.
@@ -1491,6 +1497,7 @@ impl Daemon {
                 s.decks = c.settings.decks.clone();
                 let lan_changed = s.lan != c.settings.lan;
                 let idle_changed = s.idle != c.settings.idle;
+                let sources_changed = s.sources != c.settings.sources;
                 if let Err(e) = c.save_settings(s) {
                     return err(e);
                 }
@@ -1506,6 +1513,9 @@ impl Daemon {
                 drop(c);
                 if lan_changed {
                     self.lan_restart.notify_one();
+                }
+                if sources_changed {
+                    self.sources_restart.notify_one();
                 }
                 IpcResponse::Ok
             }
@@ -1577,6 +1587,7 @@ impl Daemon {
         if lan_changed {
             self.lan_restart.notify_one();
         }
+        self.sources_restart.notify_one();
         eprintln!(
             "restored {} (safety backup {})",
             path.display(),
@@ -1683,4 +1694,18 @@ fn dump_previews(dir: &std::path::Path, previews: &[Option<String>]) {
             let _ = sd_config::atomic::write_atomic(&dir.join(format!("key-{k:02}.png")), &b);
         }
     }
+}
+
+/// Sources as settings may hold them: the shape, and the clock formats.
+pub fn check_sources(sources: &[sd_proto::Source]) -> Result<(), String> {
+    sd_proto::source::validate_sources(sources).map_err(|e| e.to_string())?;
+    for s in sources {
+        if let sd_proto::SourceKind::Clock { time, date } = &s.kind {
+            for f in [time, date].into_iter().flatten() {
+                crate::sources::check_time_format(f)
+                    .map_err(|e| format!("source for {}: {e}", s.tile))?;
+            }
+        }
+    }
+    Ok(())
 }

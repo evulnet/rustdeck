@@ -8,6 +8,7 @@ pub mod ipc;
 pub mod lan;
 pub mod render;
 pub mod saved;
+pub mod sources;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -96,6 +97,7 @@ pub async fn start(opts: Options) -> std::io::Result<Running> {
         tokio::spawn(d.clone().render_loop()),
         tokio::spawn(serve_ipc),
         tokio::spawn(lan_supervisor(d.clone())),
+        tokio::spawn(sources::supervisor(d.clone())),
     ];
     let idler = d.clone();
     tasks.push(tokio::spawn(async move {
