@@ -19,8 +19,10 @@ run anything.
 
 ## Add it to a herdr
 
-Needs `git` and `cargo` on the herdr machine (the plugin builds only the small
-bridge crate: no device or image code).
+Needs `git`, Rust ([rustup](https://rustup.rs)) and a C linker (`build-essential`
+on Debian/Ubuntu; the MSVC build tools on Windows) on the herdr machine. The
+plugin builds only the small bridge crate (no device or image code), and finds
+cargo in `~/.cargo/bin` even though herdr's own `PATH` usually doesn't include it.
 
 1. **On the deck's machine**, let the herdr machine in and make a token:
 

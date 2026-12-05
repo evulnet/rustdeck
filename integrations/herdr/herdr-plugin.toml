@@ -1,6 +1,6 @@
 # herdr plugin: show on a rustdeck key whether any herdr agent needs you.
 #   green = nothing needs you   yellow = an agent finished   red = an agent is blocked
-# Install (needs git and cargo):  herdr plugin install evulnet/rustdeck/integrations/herdr
+# Install (needs git, Rust and a C linker):  herdr plugin install evulnet/rustdeck/integrations/herdr
 # then run its "rustdeck: connect" action once (see README.md).
 id = "evulnet.rustdeck"
 name = "rustdeck"
@@ -11,8 +11,14 @@ platforms = ["linux", "macos", "windows"]
 
 # Build the bridge from this checkout (only the small rustdeck-herdr crate and
 # what it needs: no device or image code).
+# build.sh / build.ps1 find cargo even when herdr's PATH lacks ~/.cargo/bin.
 [[build]]
-command = ["cargo", "build", "--release", "--manifest-path", "../../Cargo.toml", "-p", "rustdeck-herdr"]
+command = ["sh", "build.sh"]
+platforms = ["linux", "macos"]
+
+[[build]]
+command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "build.ps1"]
+platforms = ["windows"]
 
 # Every herdr start: start the bridge in the background unless it's running
 # (does nothing until it's connected).
