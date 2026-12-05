@@ -605,13 +605,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 for t in tokens {
                     let used = t
                         .last_used
-                        .map(|u| format!("last used {u}"))
+                        .map(|u| format!("last used {} ago", ago(since(u))))
                         .unwrap_or_else(|| "never used".into());
                     println!(
-                        "{:<24} {:<30} created {} {used}",
+                        "{:<24} {:<30} created {} ago, {used}",
                         t.label,
                         t.scopes.join(","),
-                        t.created
+                        ago(since(t.created))
                     );
                 }
             }
@@ -728,6 +728,15 @@ fn print_live(tiles: &[sd_proto::ipc::LiveInfo]) {
         };
         println!("{:<28} {last:<44} {keys}", t.id.as_str());
     }
+}
+
+/// Seconds from unix time `t` to now (0 if `t` is in the future).
+fn since(t: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        .saturating_sub(t)
 }
 
 fn ago(secs: u64) -> String {

@@ -84,6 +84,10 @@ async fn token_push_status_profile_asset() {
             ok && out.contains("nas.*") && !out.contains(&token[4..]),
             "list never shows secrets: {out}"
         );
+        assert!(
+            out.contains("s ago, never used") && !out.contains("created 17"),
+            "readable times: {out}"
+        );
 
         let push = |id: &str, tok: &str| {
             cli(
