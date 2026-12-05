@@ -18,6 +18,10 @@ Linux and macOS are written for but haven't run on real hardware yet (M6).
   Start at login, and opens the GUI.
 - `rustdeck-herdr`: an example client. A key goes green, yellow or red when a
   [herdr](https://herdr.dev) agent needs you (`integrations/herdr`).
+- A template for your own project's key (`integrations/template`): point a
+  coding agent in that project at its `AGENTS.md` and it builds the
+  integration, testing against a stand-in daemon that checks pushes like the
+  real one.
 
 **Security model:** the LAN API can only push tile *state*. Press actions run
 only on a physical key press (or the local GUI's "Test action"). Tokens are
