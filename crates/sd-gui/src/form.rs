@@ -39,10 +39,11 @@ pub enum ActionChoice {
     Back,
     Brightness,
     Open,
+    Sequence,
 }
 
 impl ActionChoice {
-    pub const ALL: [ActionChoice; 7] = [
+    pub const ALL: [ActionChoice; 8] = [
         ActionChoice::None,
         ActionChoice::Command,
         ActionChoice::Http,
@@ -50,7 +51,250 @@ impl ActionChoice {
         ActionChoice::Back,
         ActionChoice::Brightness,
         ActionChoice::Open,
+        ActionChoice::Sequence,
     ];
+}
+
+/// What one step of a sequence does, as picked in the step's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepChoice {
+    Command,
+    Http,
+    Page,
+    Back,
+    Brightness,
+    Open,
+    Wait,
+}
+
+impl StepChoice {
+    pub const ALL: [StepChoice; 7] = [
+        StepChoice::Command,
+        StepChoice::Http,
+        StepChoice::Page,
+        StepChoice::Back,
+        StepChoice::Brightness,
+        StepChoice::Open,
+        StepChoice::Wait,
+    ];
+
+    /// The text field's placeholder.
+    pub fn hint(self) -> &'static str {
+        match self {
+            StepChoice::Command => "program arg \"arg with spaces\"",
+            StepChoice::Http => "http://host/path",
+            StepChoice::Brightness => "10 or -10",
+            StepChoice::Open => "https://… or a file path",
+            StepChoice::Wait => "ms, e.g. 500",
+            StepChoice::Page | StepChoice::Back => "",
+        }
+    }
+}
+
+impl std::fmt::Display for StepChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StepChoice::Command => "Run",
+            StepChoice::Http => "HTTP",
+            StepChoice::Page => "Page",
+            StepChoice::Back => "Back",
+            StepChoice::Brightness => "Brightness",
+            StepChoice::Open => "Open",
+            StepChoice::Wait => "Wait",
+        })
+    }
+}
+
+/// One step of a sequence, edited on one line. A step with settings this line
+/// can't show (a shell, env, headers, a body, a non-default timeout) is kept
+/// as it was (`kept`) and shown read-only, so saving never loses them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepForm {
+    pub choice: StepChoice,
+    /// The command line, URL, brightness step, target or wait (ms).
+    pub text: String,
+    pub method: HttpMethod,
+    pub page: Option<sd_proto::ProfileName>,
+    pub kept: Option<Action>,
+}
+
+impl Default for StepForm {
+    fn default() -> Self {
+        StepForm {
+            choice: StepChoice::Command,
+            text: String::new(),
+            method: HttpMethod::Get,
+            page: None,
+            kept: None,
+        }
+    }
+}
+
+impl StepForm {
+    pub fn from_action(a: &Action) -> StepForm {
+        let mut f = StepForm::default();
+        match a {
+            Action::Command {
+                argv,
+                shell: false,
+                cwd: None,
+                env,
+                timeout_secs: 10,
+            } if env.is_empty() => {
+                f.text = join_command_line(argv);
+            }
+            Action::Http {
+                method,
+                url,
+                headers,
+                body: None,
+                timeout_secs: 10,
+            } if headers.is_empty() => {
+                f.choice = StepChoice::Http;
+                f.method = *method;
+                f.text = url.clone();
+            }
+            Action::Page { profile } => {
+                f.choice = StepChoice::Page;
+                f.page = Some(profile.clone());
+            }
+            Action::Back => f.choice = StepChoice::Back,
+            Action::Brightness { step } => {
+                f.choice = StepChoice::Brightness;
+                f.text = step.to_string();
+            }
+            Action::Open { target } => {
+                f.choice = StepChoice::Open;
+                f.text = target.clone();
+            }
+            Action::Wait { ms } => {
+                f.choice = StepChoice::Wait;
+                f.text = ms.to_string();
+            }
+            other => {
+                f.choice = match other {
+                    Action::Http { .. } => StepChoice::Http,
+                    _ => StepChoice::Command,
+                };
+                f.kept = Some(other.clone());
+            }
+        }
+        f
+    }
+
+    pub fn to_action(&self, n: usize) -> Result<Action, String> {
+        if let Some(k) = &self.kept {
+            return Ok(k.clone());
+        }
+        let t = self.text.trim();
+        let num = |what: &str| format!("step {n}: {what}");
+        Ok(match self.choice {
+            StepChoice::Command => Action::Command {
+                argv: split_command_line(t).map_err(|e| num(&e))?,
+                shell: false,
+                cwd: None,
+                env: BTreeMap::new(),
+                timeout_secs: 10,
+            },
+            StepChoice::Http => Action::Http {
+                method: self.method,
+                url: t.to_string(),
+                headers: BTreeMap::new(),
+                body: None,
+                timeout_secs: 10,
+            },
+            StepChoice::Page => Action::Page {
+                profile: self
+                    .page
+                    .clone()
+                    .ok_or_else(|| num("pick the page (profile) to go to"))?,
+            },
+            StepChoice::Back => Action::Back,
+            StepChoice::Brightness => Action::Brightness {
+                step: t
+                    .trim_start_matches('+')
+                    .parse()
+                    .map_err(|_| num("brightness step must be a number like 10 or -10"))?,
+            },
+            StepChoice::Open => Action::Open {
+                target: t.to_string(),
+            },
+            StepChoice::Wait => Action::Wait {
+                ms: t
+                    .trim_end_matches("ms")
+                    .trim()
+                    .parse()
+                    .map_err(|_| num("wait must be a whole number of ms"))?,
+            },
+        })
+    }
+
+    /// A short description, for a kept step.
+    pub fn summary(&self) -> String {
+        match &self.kept {
+            Some(Action::Command { argv, .. }) => {
+                format!(
+                    "run {} (more settings in the profile file)",
+                    join_command_line(argv)
+                )
+            }
+            Some(Action::Http { method, url, .. }) => {
+                format!("{method} {url} (more settings in the profile file)")
+            }
+            Some(_) | None => String::new(),
+        }
+    }
+}
+
+/// Split a command line on spaces; double quotes group words (`\"` is a quote).
+pub fn split_command_line(s: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut any) = (false, false);
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => match chars.next() {
+                Some(n) => cur.push(n),
+                None => cur.push('\\'),
+            },
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if quoted {
+        return Err("unclosed quote".into());
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    if out.is_empty() {
+        return Err("type the program to run".into());
+    }
+    Ok(out)
+}
+
+/// The inverse of `split_command_line`: quote words that need it.
+pub fn join_command_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| {
+            if !a.is_empty() && !a.chars().any(|c| c.is_whitespace() || c == '"') {
+                a.clone()
+            } else {
+                format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl std::fmt::Display for ActionChoice {
@@ -63,6 +307,7 @@ impl std::fmt::Display for ActionChoice {
             ActionChoice::Back => "Back to the previous page",
             ActionChoice::Brightness => "Brightness up / down",
             ActionChoice::Open => "Open a URL or file",
+            ActionChoice::Sequence => "Several actions in order",
         })
     }
 }
@@ -452,6 +697,7 @@ pub struct ActionForm {
     /// Brightness step, e.g. "10" or "-10".
     pub step: String,
     pub target: String,
+    pub steps: Vec<StepForm>,
 }
 
 impl Default for ActionForm {
@@ -470,6 +716,7 @@ impl Default for ActionForm {
             page: None,
             step: "10".into(),
             target: String::new(),
+            steps: Vec::new(),
         }
     }
 }
@@ -527,6 +774,12 @@ impl ActionForm {
                 f.choice = ActionChoice::Open;
                 f.target = target.clone();
             }
+            Some(Action::Sequence { steps }) => {
+                f.choice = ActionChoice::Sequence;
+                f.steps = steps.iter().map(StepForm::from_action).collect();
+            }
+            // Only valid inside a sequence; a key can't have one.
+            Some(Action::Wait { .. }) => {}
         }
         f
     }
@@ -577,6 +830,14 @@ impl ActionForm {
             },
             ActionChoice::Open => Action::Open {
                 target: self.target.trim().to_string(),
+            },
+            ActionChoice::Sequence => Action::Sequence {
+                steps: self
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| s.to_action(i + 1))
+                    .collect::<Result<_, _>>()?,
             },
         };
         Ok(Some(a))
@@ -686,6 +947,48 @@ mod tests {
             })),
             ..Tile::visual(3)
         });
+    }
+
+    #[test]
+    fn command_lines_split_and_join() {
+        let argv = split_command_line(r#"notify-send "Build done" "say \"hi\"" """#).unwrap();
+        assert_eq!(argv, ["notify-send", "Build done", "say \"hi\"", ""]);
+        assert_eq!(split_command_line(&join_command_line(&argv)).unwrap(), argv);
+        assert!(split_command_line("a \"b").is_err());
+        assert!(split_command_line("   ").is_err());
+    }
+
+    #[test]
+    fn sequences_round_trip_and_keep_what_a_line_cant_show() {
+        let rich = Action::Http {
+            method: HttpMethod::Post,
+            url: "http://host/hook".into(),
+            headers: [("X-Key".to_string(), "v".to_string())].into(),
+            body: Some("{}".into()),
+            timeout_secs: 10,
+        };
+        let a = Action::Sequence {
+            steps: vec![
+                Action::Command {
+                    argv: vec!["notify-send".into(), "Build done".into()],
+                    shell: false,
+                    cwd: None,
+                    env: Default::default(),
+                    timeout_secs: 10,
+                },
+                Action::Wait { ms: 250 },
+                Action::Back,
+                rich.clone(),
+            ],
+        };
+        let f = ActionForm::from_action(Some(&a));
+        assert_eq!(f.choice, ActionChoice::Sequence);
+        assert_eq!(f.steps[0].text, "notify-send \"Build done\"");
+        assert!(f.steps[3].kept.is_some() && f.steps[3].summary().contains("POST"));
+        assert_eq!(f.to_action().unwrap(), Some(a));
+        let mut bad = f.clone();
+        bad.steps[1].text = "soon".into();
+        assert!(bad.to_action().unwrap_err().contains("step 2"));
     }
 
     #[test]

@@ -117,6 +117,11 @@ it came from, step the **brightness** up or down, or **open** a URL or file with
 the default app. Pages are just profiles, so make one per page under Settings →
 Profiles and put a Back key on it.
 
+A key can run **several actions in order** ("Several actions in order" in
+the inspector, `type = "sequence"` in TOML): up to 16 steps, with `wait`
+steps (up to a minute each, five minutes in all) between them. It stops at the
+first step that fails.
+
 A key can also have a **long press** action, run when it's held for the
 profile's long-press time (default 500 ms); such a key runs its normal action
 on release instead of on press. And a visual key can be a **toggle**: a second

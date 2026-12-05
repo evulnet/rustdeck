@@ -69,6 +69,18 @@ label = { text = "Dash" }
 action = { type = "open", target = "https://example.com/dash" }  # URL or file, default app
 # On the "media" profile, a key with action = { type = "back" } returns here.
 
+# Several actions in order, stopping at the first that fails. `wait` pauses
+# (≤ 60000 ms each, ≤ 5 minutes in all); at most 16 steps; no nested sequences.
+[[tiles]]
+key = 3
+kind = "visual"
+label = { text = "Movie" }
+action = { type = "sequence", steps = [
+  { type = "page", profile = "media" },
+  { type = "wait", ms = 300 },
+  { type = "brightness", step = -40 },
+] }
+
 # A toggle key with a long press. Tap: run the current state's action and flip
 # (on release, since it has a long press). Hold 500 ms (long_press_ms): Back.
 [[tiles]]

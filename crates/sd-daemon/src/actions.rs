@@ -99,9 +99,11 @@ pub async fn run(action: &Action, state: &TileState, http: &reqwest::Client) -> 
             .await
         }
         // The daemon handles these itself (see `Daemon::builtin_action`).
-        Action::Page { .. } | Action::Back | Action::Brightness { .. } => {
-            fail("built-in action reached the runner")
-        }
+        Action::Page { .. }
+        | Action::Back
+        | Action::Brightness { .. }
+        | Action::Sequence { .. }
+        | Action::Wait { .. } => fail("built-in action reached the runner"),
     };
     o.duration_ms = started.elapsed().as_millis() as u64;
     o

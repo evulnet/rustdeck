@@ -534,6 +534,62 @@ async fn an_idle_deck_dims_and_the_waking_press_does_nothing_else() {
 }
 
 #[tokio::test]
+async fn a_sequence_runs_its_steps_in_order_and_stops_at_a_failure() {
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::default());
+    let mut t = labelled(0, "Go");
+    t.action = Some(Action::Sequence {
+        steps: vec![
+            Action::Brightness { step: 10 },
+            Action::Wait { ms: 200 },
+            Action::Brightness { step: 10 },
+        ],
+    });
+    p.set_tile(t);
+    let mut t = labelled(1, "Fails");
+    t.action = Some(Action::Sequence {
+        steps: vec![
+            Action::Command {
+                argv: vec!["rustdeck-no-such-program".into()],
+                shell: false,
+                cwd: None,
+                env: Default::default(),
+                timeout_secs: 5,
+            },
+            Action::Brightness { step: 30 },
+        ],
+    });
+    p.set_tile(t);
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.ok(Q::SetBrightness { percent: 50 }).await;
+    h.wait_for(|| last_brightness(&h) == Some(50), "50%").await;
+
+    let started = Instant::now();
+    h.mock.push_keys(&[0]);
+    h.mock.push_keys(&[]);
+    h.wait_for(|| last_brightness(&h) == Some(60), "first step")
+        .await;
+    h.wait_for(|| last_brightness(&h) == Some(70), "third step")
+        .await;
+    assert!(started.elapsed() >= Duration::from_millis(200), "waited");
+
+    let R::ActionResult { outcome } = h.ipc(Q::TestAction { key: 1 }).await else {
+        panic!()
+    };
+    assert!(
+        !outcome.ok && outcome.summary.contains("stopped"),
+        "{outcome:?}"
+    );
+    assert!(outcome.output.starts_with("1. "), "{}", outcome.output);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        last_brightness(&h),
+        Some(70),
+        "the step after the failure didn't run"
+    );
+}
+
+#[tokio::test]
 async fn invalid_profile_is_rejected_and_not_written() {
     let h = harness().await;
     let mut p = Profile::new(ProfileName::new("bad").unwrap());

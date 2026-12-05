@@ -802,8 +802,9 @@ impl Daemon {
             return;
         }
         let d = self.clone();
+        let deck = deck.to_string();
         tokio::spawn(async move {
-            let o = crate::actions::run(&action, &state, &d.http).await;
+            let o = d.run_action(&deck, &action, &state).await;
             eprintln!(
                 "key {key}: {} ({} ms){}",
                 o.summary,
@@ -947,6 +948,67 @@ impl Daemon {
         d.dimmed = false;
         d.last_active = Instant::now();
         self.device.send(&d.id, Command::Brightness(d.brightness()));
+    }
+
+    /// Run any action a key has, on deck `deck`: built-ins here, a sequence
+    /// step by step (stopping at the first failure), the rest as a process or
+    /// request.
+    pub async fn run_action(
+        &self,
+        deck: &str,
+        action: &sd_proto::Action,
+        state: &TileState,
+    ) -> sd_proto::ipc::ActionOutcome {
+        use sd_proto::Action;
+        let one = |a: &Action| {
+            let a = a.clone();
+            async move {
+                if a.is_builtin() {
+                    self.builtin_action(deck, &a)
+                } else {
+                    crate::actions::run(&a, state, &self.http).await
+                }
+            }
+        };
+        let Action::Sequence { steps } = action else {
+            return one(action).await;
+        };
+        let started = Instant::now();
+        let mut out = Vec::new();
+        let mut ok = true;
+        for (n, step) in steps.iter().enumerate() {
+            if let Action::Wait { ms } = step {
+                tokio::time::sleep(Duration::from_millis(u64::from(*ms))).await;
+                continue;
+            }
+            let o = one(step).await;
+            out.push(format!(
+                "{}. {}{}",
+                n + 1,
+                o.summary,
+                if o.ok { "" } else { " FAILED" }
+            ));
+            if !o.output.is_empty() {
+                out.push(o.output.trim_end().to_string());
+            }
+            if !o.ok {
+                ok = false;
+                break;
+            }
+        }
+        let ran = out.iter().filter(|l| l.split_once(". ").is_some()).count();
+        sd_proto::ipc::ActionOutcome {
+            ok,
+            summary: if ok {
+                format!("sequence: {} step(s) ok", steps.len())
+            } else {
+                format!("sequence stopped at a failed step ({ran} run)")
+            },
+            exit_code: None,
+            http_status: None,
+            output: out.join("\n"),
+            duration_ms: started.elapsed().as_millis() as u64,
+        }
     }
 
     /// Run a built-in action (page, back, brightness) on deck `deck`.
@@ -1314,13 +1376,8 @@ impl Daemon {
                 let Some(action) = action else {
                     return err(format!("key {key} has no action"));
                 };
-                if action.is_builtin() {
-                    return IpcResponse::ActionResult {
-                        outcome: self.builtin_action(&deck_id, &action),
-                    };
-                }
                 IpcResponse::ActionResult {
-                    outcome: crate::actions::run(&action, &state, &self.http).await,
+                    outcome: self.run_action(&deck_id, &action, &state).await,
                 }
             }
             IpcRequest::Previews => {

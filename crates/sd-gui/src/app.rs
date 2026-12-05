@@ -480,6 +480,15 @@ pub enum ActEdit {
     Page(ProfileName),
     Step(String),
     Target(String),
+    SeqAdd,
+    SeqRemove(usize),
+    SeqUp(usize),
+    SeqKind(usize, crate::form::StepChoice),
+    SeqText(usize, String),
+    SeqMethod(usize, HttpMethod),
+    SeqPage(usize, ProfileName),
+    /// Edit a kept step on its line, dropping the settings the line can't show.
+    SeqSimplify(usize),
 }
 
 /// An action's multi-line fields (iced keeps their cursor and selection).
@@ -1521,6 +1530,60 @@ impl App {
                             ActEdit::Page(p) => a.page = Some(p),
                             ActEdit::Step(s) => a.step = s,
                             ActEdit::Target(s) => a.target = s,
+                            ActEdit::SeqAdd => {
+                                if a.steps.len() < sd_proto::profile::MAX_SEQUENCE_STEPS {
+                                    a.steps.push(Default::default());
+                                }
+                            }
+                            ActEdit::SeqRemove(i) if i < a.steps.len() => {
+                                a.steps.remove(i);
+                            }
+                            ActEdit::SeqUp(i) if i > 0 && i < a.steps.len() => {
+                                a.steps.swap(i, i - 1)
+                            }
+                            ActEdit::SeqKind(i, k) => {
+                                if let Some(s) = a.steps.get_mut(i) {
+                                    *s = crate::form::StepForm {
+                                        choice: k,
+                                        ..Default::default()
+                                    };
+                                }
+                            }
+                            ActEdit::SeqText(i, t) => {
+                                if let Some(s) = a.steps.get_mut(i) {
+                                    s.text = t;
+                                }
+                            }
+                            ActEdit::SeqMethod(i, m) => {
+                                if let Some(s) = a.steps.get_mut(i) {
+                                    s.method = m;
+                                }
+                            }
+                            ActEdit::SeqPage(i, p) => {
+                                if let Some(s) = a.steps.get_mut(i) {
+                                    s.page = Some(p);
+                                }
+                            }
+                            ActEdit::SeqSimplify(i) => {
+                                if let Some(s) = a.steps.get_mut(i) {
+                                    let mut f = crate::form::StepForm {
+                                        choice: s.choice,
+                                        ..Default::default()
+                                    };
+                                    match s.kept.take() {
+                                        Some(sd_proto::Action::Command { argv, .. }) => {
+                                            f.text = crate::form::join_command_line(&argv)
+                                        }
+                                        Some(sd_proto::Action::Http { method, url, .. }) => {
+                                            f.method = method;
+                                            f.text = url;
+                                        }
+                                        _ => {}
+                                    }
+                                    *s = f;
+                                }
+                            }
+                            ActEdit::SeqRemove(_) | ActEdit::SeqUp(_) => {}
                             ActEdit::Argv(_) | ActEdit::Headers(_) | ActEdit::Body(_) => {}
                         }
                     }
@@ -2927,6 +2990,75 @@ impl App {
                         )
                         .size(12),
                     );
+            }
+            ActionChoice::Sequence => {
+                c = c.push(text("Runs each step in turn and stops at the first that fails. Commands are split on spaces (\"quote\" words with spaces); their working dir and timeout are the defaults.").size(12));
+                let pages: Vec<ProfileName> = self.profiles.clone();
+                for (i, s) in a.steps.iter().enumerate() {
+                    use crate::form::StepChoice;
+                    let mut r = row![text(format!("{}.", i + 1)).width(22)]
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+                    if s.kept.is_some() {
+                        r = r.push(text(s.summary()).size(13).width(Length::Fill)).push(
+                            button(text("Edit here").size(12))
+                                .on_press(Message::Act(slot, ActEdit::SeqSimplify(i))),
+                        );
+                    } else {
+                        r = r.push(
+                            pick_list(StepChoice::ALL, Some(s.choice), move |k| {
+                                Message::Act(slot, ActEdit::SeqKind(i, k))
+                            })
+                            .width(120),
+                        );
+                        match s.choice {
+                            StepChoice::Page => {
+                                r = r.push(
+                                    pick_list(pages.clone(), s.page.clone(), move |p| {
+                                        Message::Act(slot, ActEdit::SeqPage(i, p))
+                                    })
+                                    .placeholder("profile…")
+                                    .width(Length::Fill),
+                                );
+                            }
+                            StepChoice::Back => {
+                                r = r.push(
+                                    text("to the previous page").size(13).width(Length::Fill),
+                                );
+                            }
+                            k => {
+                                if k == StepChoice::Http {
+                                    r = r.push(
+                                        pick_list(HttpMethod::ALL, Some(s.method), move |m| {
+                                            Message::Act(slot, ActEdit::SeqMethod(i, m))
+                                        })
+                                        .width(90),
+                                    );
+                                }
+                                r = r.push(
+                                    text_input(k.hint(), &s.text)
+                                        .on_input(move |t| {
+                                            Message::Act(slot, ActEdit::SeqText(i, t))
+                                        })
+                                        .width(Length::Fill),
+                                );
+                            }
+                        }
+                    }
+                    r = r
+                        .push(button(text("↑").size(12)).on_press_maybe(
+                            (i > 0).then_some(Message::Act(slot, ActEdit::SeqUp(i))),
+                        ))
+                        .push(
+                            button(text("×").size(12))
+                                .style(button::danger)
+                                .on_press(Message::Act(slot, ActEdit::SeqRemove(i))),
+                        );
+                    c = c.push(r);
+                }
+                if a.steps.len() < sd_proto::profile::MAX_SEQUENCE_STEPS {
+                    c = c.push(button("+ Add step").on_press(Message::Act(slot, ActEdit::SeqAdd)));
+                }
             }
         }
         c.into()

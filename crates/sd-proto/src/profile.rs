@@ -579,7 +579,18 @@ pub enum Action {
     /// Open a URL or file with the OS's default handler (passed as one
     /// argument; no shell).
     Open { target: String },
+    /// Several actions in order. Stops at the first that fails. Steps can't be
+    /// sequences themselves.
+    Sequence { steps: Vec<Action> },
+    /// Pause a sequence (only valid as one of its steps).
+    Wait { ms: u32 },
 }
+
+/// The most steps a sequence may have.
+pub const MAX_SEQUENCE_STEPS: usize = 16;
+/// The longest single wait, and all of a sequence's waits together.
+pub const MAX_WAIT_MS: u32 = 60_000;
+pub const MAX_SEQUENCE_WAIT_MS: u64 = 300_000;
 
 /// The longest `Open` target.
 pub const MAX_OPEN_TARGET: usize = 2048;
@@ -607,7 +618,15 @@ impl Action {
         )
     }
 
+    /// Check an action a key runs (anything but a bare `wait`).
     pub fn validate(&self) -> Result<(), Invalid> {
+        if let Action::Wait { .. } = self {
+            return invalid("wait only makes sense as a step of a sequence");
+        }
+        self.validate_step()
+    }
+
+    fn validate_step(&self) -> Result<(), Invalid> {
         if !(1..=300).contains(&self.timeout_secs()) {
             return invalid("timeout must be 1..=300 seconds");
         }
@@ -636,6 +655,30 @@ impl Action {
                 }
             }
             Action::Page { .. } | Action::Back => {}
+            Action::Wait { ms } => {
+                if !(1..=MAX_WAIT_MS).contains(ms) {
+                    return invalid(format!("wait must be 1..={MAX_WAIT_MS} ms"));
+                }
+            }
+            Action::Sequence { steps } => {
+                if steps.is_empty() || steps.len() > MAX_SEQUENCE_STEPS {
+                    return invalid(format!("a sequence needs 1..={MAX_SEQUENCE_STEPS} steps"));
+                }
+                let mut waited = 0u64;
+                for (n, s) in steps.iter().enumerate() {
+                    if let Action::Sequence { .. } = s {
+                        return invalid("a sequence can't contain a sequence");
+                    }
+                    if let Action::Wait { ms } = s {
+                        waited += u64::from(*ms);
+                    }
+                    s.validate_step()
+                        .map_err(|e| Invalid(format!("step {}: {}", n + 1, e.0)))?;
+                }
+                if waited > MAX_SEQUENCE_WAIT_MS {
+                    return invalid("a sequence's waits add up to more than 5 minutes");
+                }
+            }
             Action::Http { url, headers, .. } => {
                 if !(url.starts_with("http://") || url.starts_with("https://")) {
                     return invalid("http url must start with http:// or https://");
@@ -688,6 +731,43 @@ impl std::fmt::Display for HttpMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequences_validate_and_parse() {
+        let a: Tile = toml::from_str(
+            r#"
+key = 0
+kind = "visual"
+action = { type = "sequence", steps = [
+  { type = "page", profile = "media" },
+  { type = "wait", ms = 500 },
+  { type = "brightness", step = 10 },
+] }
+"#,
+        )
+        .unwrap();
+        let Some(Action::Sequence { steps }) = &a.action else {
+            panic!("{:?}", a.action)
+        };
+        assert_eq!(steps.len(), 3);
+        assert!(a.action.as_ref().unwrap().validate().is_ok());
+        let seq = |steps: Vec<Action>| Action::Sequence { steps }.validate().is_ok();
+        assert!(!seq(vec![]), "empty");
+        assert!(!seq(vec![Action::Back; MAX_SEQUENCE_STEPS + 1]), "too long");
+        assert!(
+            !seq(vec![Action::Sequence {
+                steps: vec![Action::Back]
+            }]),
+            "nested"
+        );
+        assert!(!seq(vec![Action::Wait { ms: 0 }]));
+        assert!(
+            !seq(vec![Action::Wait { ms: MAX_WAIT_MS }; 6]),
+            "waits over 5 min"
+        );
+        assert!(!seq(vec![Action::Brightness { step: 0 }]), "a bad step");
+        assert!(Action::Wait { ms: 10 }.validate().is_err(), "wait alone");
+    }
 
     #[test]
     fn built_in_actions_validate_and_parse() {
