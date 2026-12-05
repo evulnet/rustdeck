@@ -10,7 +10,7 @@ can be told apart.
 | key | meaning |
 |---|---|
 | **green** "3 working" / "2 idle" | nothing needs you |
-| **yellow** "1 done", agent name | an agent finished and you haven't looked yet |
+| **yellow** "1 done", agent name | an agent finished and you haven't looked yet (turns back to green after 10 minutes; see below) |
 | **red** "1 blocked", agent name | an agent is waiting on an approval or question |
 | grey "offline" | `herdr` isn't reachable |
 
@@ -79,6 +79,15 @@ herdr plugin link "$PWD/integrations/herdr"     # herdr starts the bridge on lau
 The colours are pushed by the bridge; `setup --key` also writes matching rules
 on the tile (`value = "blocked" | "done" | "ok" | "offline"`), so you can
 recolour it or give it an icon in the GUI's Rules editor.
+
+## Yellow that nobody looked at
+
+herdr keeps an agent "done" until you look at its pane. So a finish you've
+already noticed some other way doesn't keep the key yellow all day, the bridge
+treats a "done" older than `done_fades_after_secs` (default 600, i.e. 10
+minutes) as idle. A new finish in the same pane is yellow again. Set it in
+`herdr-bridge.toml`, or `setup --done-fades-after <secs>`; `0` keeps it yellow
+until herdr clears it.
 
 ## Day to day
 

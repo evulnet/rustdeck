@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use rustdeck_herdr::{
-    default_tile_for, machine_name, offline, parse_agent_list, summarize, titled,
+    default_tile_for, machine_name, offline, parse_agent_list, summarize, titled, DoneAges,
 };
 use sd_client::{default_url, LanClient};
 use sd_config::ipc::IpcClient;
@@ -48,6 +48,9 @@ enum Cmd {
         /// Title on the key (default: this machine's host name).
         #[arg(long)]
         name: Option<String>,
+        /// Seconds before an unattended "done" (yellow) turns back to green; 0 = never.
+        #[arg(long, default_value_t = ten_minutes())]
+        done_fades_after: u64,
     },
     /// Interactive: ask for the rustdeck URL and a token made on the deck's
     /// machine, check them with a test push, save, and (re)start the bridge.
@@ -73,6 +76,14 @@ struct Config {
     name: Option<String>,
     #[serde(default = "two")]
     interval_secs: u64,
+    /// A "done" (yellow) nobody looked at turns back to green after this
+    /// many seconds; 0 = stay yellow until herdr clears it.
+    #[serde(default = "ten_minutes")]
+    done_fades_after_secs: u64,
+}
+
+fn ten_minutes() -> u64 {
+    600
 }
 
 impl Config {
@@ -81,9 +92,13 @@ impl Config {
     }
 
     /// The state to push now.
-    fn state(&self) -> TileState {
+    fn state(&self, ages: &mut DoneAges) -> TileState {
         let s = match herdr_agents() {
-            Ok(a) => summarize(&a),
+            Ok(mut a) => {
+                let after = Duration::from_secs(self.done_fades_after_secs);
+                ages.fade(&mut a, Instant::now(), after);
+                summarize(&a)
+            }
             Err(e) => offline(&e),
         };
         titled(s, &self.name())
@@ -127,6 +142,7 @@ fn setup(
     token: Option<String>,
     key: Option<u8>,
     name: Option<String>,
+    done_fades_after_secs: u64,
 ) -> Result<(), String> {
     let token = match token {
         Some(t) => t,
@@ -168,6 +184,7 @@ fn setup(
         tile,
         name,
         interval_secs: 2,
+        done_fades_after_secs,
     };
     test_push(&cfg)?;
     save_config(&cfg)?;
@@ -189,7 +206,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
 /// now rather than in a log later.
 fn test_push(cfg: &Config) -> Result<(), String> {
     let client = LanClient::new(&cfg.url, Some(cfg.token.clone()))?;
-    let state = cfg.state();
+    let state = cfg.state(&mut DoneAges::default());
     client.push(&cfg.tile, &state).map_err(|e| {
         format!(
             "test push to {} failed: {e}\n\
@@ -276,6 +293,10 @@ fn connect() -> Result<(), String> {
             // The host name is the default anyway: only save a chosen name.
             name: (name.trim() != host).then(|| name.trim().to_string()),
             interval_secs: 2,
+            done_fades_after_secs: old
+                .as_ref()
+                .map(|c| c.done_fades_after_secs)
+                .unwrap_or_else(ten_minutes),
         };
         match test_push(&cfg) {
             Ok(()) => {
@@ -344,8 +365,9 @@ fn run() -> Result<(), String> {
     let client = LanClient::new(&cfg.url, Some(cfg.token.clone()))?;
     eprintln!("rustdeck-herdr: {} -> {}", cfg.tile, cfg.url);
     let mut last: Option<(TileState, Instant)> = None;
+    let mut ages = DoneAges::default();
     loop {
-        let state = cfg.state();
+        let state = cfg.state(&mut ages);
         let due = match &last {
             Some((s, at)) => *s != state || at.elapsed() >= KEEPALIVE,
             None => true,
@@ -458,7 +480,8 @@ fn main() -> ExitCode {
             token,
             key,
             name,
-        } => setup(url, tile, token, key, name),
+            done_fades_after,
+        } => setup(url, tile, token, key, name, done_fades_after),
         Cmd::Connect => connect(),
         Cmd::Restart => restart(),
         Cmd::Run => run(),

@@ -28,6 +28,11 @@ pub struct Agent {
     pub cwd: Option<String>,
     #[serde(default)]
     pub terminal_title_stripped: Option<String>,
+    #[serde(default)]
+    pub pane_id: Option<String>,
+    /// herdr bumps this each time the agent finishes something.
+    #[serde(default)]
+    pub completion_seq: Option<u64>,
 }
 
 impl Agent {
@@ -211,6 +216,37 @@ pub fn offline(reason: &str) -> TileState {
     }
 }
 
+/// When each "done" first showed up, so a finish nobody looked at can fade.
+/// Keyed by pane and completion number: a new finish starts a new timer.
+#[derive(Debug, Default)]
+pub struct DoneAges(std::collections::HashMap<String, std::time::Instant>);
+
+impl DoneAges {
+    /// Treat agents that have been `done` for `after` or longer as `idle`, so
+    /// the key goes back to green. `after` of zero: never fade.
+    pub fn fade(
+        &mut self,
+        agents: &mut [Agent],
+        now: std::time::Instant,
+        after: std::time::Duration,
+    ) {
+        let mut live = std::collections::HashSet::new();
+        for a in agents.iter_mut().filter(|a| a.agent_status == "done") {
+            let key = format!(
+                "{}#{}",
+                a.pane_id.as_deref().unwrap_or(&a.agent),
+                a.completion_seq.unwrap_or(0)
+            );
+            let since = *self.0.entry(key.clone()).or_insert(now);
+            live.insert(key);
+            if !after.is_zero() && now.duration_since(since) >= after {
+                a.agent_status = "idle".into();
+            }
+        }
+        self.0.retain(|k, _| live.contains(k));
+    }
+}
+
 /// This machine's short host name (`laptop` from `laptop.lan`), for the
 /// key's title, so several herdrs on one deck can be told apart.
 pub fn machine_name() -> String {
@@ -263,6 +299,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_done_nobody_looked_at_fades_to_idle_and_a_new_one_starts_over() {
+        use std::time::{Duration, Instant};
+        let agent = |seq: u64| Agent {
+            agent: "claude".into(),
+            agent_status: "done".into(),
+            cwd: Some("/src/app".into()),
+            terminal_title_stripped: None,
+            pane_id: Some("w1:p1".into()),
+            completion_seq: Some(seq),
+        };
+        let mut ages = DoneAges::default();
+        let t0 = Instant::now();
+        let ten = Duration::from_secs(600);
+        let mut a = vec![agent(1)];
+        ages.fade(&mut a, t0, ten);
+        assert_eq!(level(&a), Level::Yellow);
+        let mut a = vec![agent(1)];
+        ages.fade(&mut a, t0 + Duration::from_secs(601), ten);
+        assert_eq!(level(&a), Level::Green, "faded");
+        // The same pane finishing again is a new "done".
+        let mut a = vec![agent(2)];
+        ages.fade(&mut a, t0 + Duration::from_secs(602), ten);
+        assert_eq!(level(&a), Level::Yellow);
+        // Zero: never fade.
+        let mut a = vec![agent(2)];
+        ages.fade(&mut a, t0 + Duration::from_secs(99_999), Duration::ZERO);
+        assert_eq!(level(&a), Level::Yellow);
+    }
+
+    #[test]
     fn each_machine_gets_its_own_title_and_tile() {
         assert_eq!(default_tile_for("LapTop"), "herdr.laptop");
         assert_eq!(default_tile_for("my box!"), "herdr.mybox");
@@ -302,6 +368,8 @@ mod tests {
             agent_status: "idle".into(),
             cwd: Some(r"C:\src\app".into()),
             terminal_title_stripped: None,
+            pane_id: None,
+            completion_seq: None,
         };
         assert_eq!(w.name(), "app");
     }
