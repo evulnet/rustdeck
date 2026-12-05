@@ -271,8 +271,9 @@ what you see is what the daemon has.
 - **M5 — GUI. DONE (2026-12-04).** Grid editor, crop dialog, inspector, simulate-push, brightness
   slider (live, through IPC).
 - **Open checks before calling M2–M5 verified** (Nick, at the deck, next session):
-  1. M2 on the real deck: still image on key 0, a GIF on key 7, brightness 40 → 70,
-     then `streamdeck-cli reset` (key 0 still shows an old test image).
+  1. ~~M2 on the real deck~~ **DONE (2026-12-05)**: still image on key 0, a
+     300-frame GIF on key 7, brightness 40 → 70, all verified by Nick at the
+     deck; deck reset afterwards.
   2. `streamdeckd` + `streamdeck-ui` end-to-end on Windows with the real deck
      (needs Nick's OK on that machine).
   3. GUI mouse interaction: crop drag/zoom and file drop.
