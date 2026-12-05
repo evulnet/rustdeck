@@ -111,9 +111,11 @@ Linux and macOS are written for but unproven.
 
 ### OS plumbing
 
-- **Linux**: ship `udev/99-streamdeck.rules`
-  (`SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", MODE="0666"`, or a `plugdev`-style
-  group). Installer docs + `streamdeck-cli install-udev`.
+- **Linux**: `udev/70-streamdeck.rules` (done 2026-12-05): `SUBSYSTEM=="hidraw"`,
+  `TAG+="uaccess"`, plus a commented group/MODE line for headless service users.
+  hidraw, not usb, because async-hid opens `/dev/hidraw*`. Named 70-, not 99-:
+  uaccess only works before `73-seat-late.rules`. Unproven on a real deck. Still to do:
+  install docs + maybe `streamdeck-cli install-udev`.
 - **Windows**: the deck enumerates under the inbox `HidUsb` driver (observed
   2026-12-04 on an MK.2 `0fd9:00a5`). `nusb` would need the driver rebound to
   WinUSB (Zadig/`wdi-simple`), which locks out Elgato's app and is invasive for
@@ -141,7 +143,7 @@ crates/
                         # axum HTTP API (LAN) + localhost IPC (GUI), scheduler
   sd-gui/               # streamdeck-ui: iced app
   sd-cli/               # streamdeck-cli
-udev/99-streamdeck.rules
+udev/70-streamdeck.rules
 docs/                   # protocol notes, per-model quirks learned in M0
 ```
 
@@ -182,7 +184,10 @@ Token lifecycle: `streamdeck-cli token create --label nas-backup` → prints
 `sd1_<64 hex>` once; stored hashed; revocable by label in GUI. Constant-time
 compare. Tokens carry allowed tile-id patterns (scope), e.g. `nas.*`.
 
-Default port **60520** (unassigned; confirm at implementation).
+Default port **60520**. Checked 2026-12-05: IANA-unassigned, but inside every
+OS's ephemeral range and the range Windows reserves for Hyper-V/WSL, so a bind
+can fail sometimes. The listener retries every 2 s. Open: move the default below
+32768 (e.g. 20520, IANA-unassigned)?
 
 ---
 

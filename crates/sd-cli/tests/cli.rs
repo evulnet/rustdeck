@@ -63,7 +63,7 @@ async fn token_push_status_profile_asset() {
     let u = url.clone();
     tokio::task::spawn_blocking(move || {
         let (ok, out, _) = cli(&h, &["status"]);
-        assert!(ok && out.contains("device: Mk2"), "{out}");
+        assert!(ok && out.contains("device: Stream Deck MK.2"), "{out}");
 
         let (ok, token, err) = cli(
             &h,

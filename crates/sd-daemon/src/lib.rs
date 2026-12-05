@@ -77,6 +77,8 @@ pub async fn start(opts: Options) -> std::io::Result<Running> {
     Ok(Running { daemon: d, tasks })
 }
 
+const LAN_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Runs the LAN listener per settings; rebinds when `lan_restart` fires.
 async fn lan_supervisor(d: Arc<Daemon>) {
     loop {
@@ -86,7 +88,26 @@ async fn lan_supervisor(d: Arc<Daemon>) {
             match lan.listen.parse::<SocketAddr>() {
                 Err(_) => eprintln!("lan: bad listen address {:?}; LAN API off", lan.listen),
                 Ok(addr) => match tokio::net::TcpListener::bind(addr).await {
-                    Err(e) => eprintln!("lan: cannot listen on {addr}: {e}; LAN API off"),
+                    Err(e) => {
+                        // Often transient: another process briefly holding the
+                        // port, or (Windows) a Hyper-V/WSL port reservation at
+                        // boot. Retry quietly until it frees up or settings change.
+                        eprintln!(
+                            "lan: cannot listen on {addr}: {e}; retrying every {}s",
+                            LAN_RETRY.as_secs()
+                        );
+                        let d2 = d.clone();
+                        server = Some(tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(LAN_RETRY).await;
+                                if tokio::net::TcpListener::bind(addr).await.is_ok() {
+                                    // The probe listener closes on drop; rebind for real.
+                                    d2.lan_restart.notify_one();
+                                    return;
+                                }
+                            }
+                        }));
+                    }
                     Ok(l) => {
                         let bound = l.local_addr().ok();
                         if let Some(b) = bound {

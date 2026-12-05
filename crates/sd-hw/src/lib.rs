@@ -15,5 +15,5 @@ pub mod transport;
 pub mod hid;
 
 pub use deck::{Deck, KeyEvent};
-pub use kind::{ImageFormat, Kind};
+pub use kind::{ImageFormat, Kind, Orientation, Protocol};
 pub use transport::{Transport, TransportError};

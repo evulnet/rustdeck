@@ -21,6 +21,9 @@ struct Args {
     /// With --mock: write key-NN.png previews to this directory.
     #[arg(long, requires = "mock")]
     mock_dump: Option<PathBuf>,
+    /// With --mock: which model to simulate.
+    #[arg(long, requires = "mock", default_value = "mk2", value_parser = ["mk2", "xl", "mini"])]
+    mock_model: String,
     /// Serve IPC on loopback TCP + key file even where Unix sockets exist.
     #[arg(long)]
     ipc_tcp: bool,
@@ -37,7 +40,10 @@ async fn main() -> std::process::ExitCode {
     );
     let opts = Options {
         paths,
-        mock: a.mock.then(sd_hw::mock::MockTransport::default),
+        mock: a.mock.then(|| {
+            let kind = sd_hw::Kind::from_slug(&a.mock_model).unwrap_or_default();
+            sd_hw::mock::MockTransport::new(kind).with_identity("mock", "MOCK0001")
+        }),
         mock_dump: a.mock_dump,
         ipc: if a.ipc_tcp {
             IpcMode::Tcp

@@ -67,7 +67,7 @@ impl<T: Transport> Deck<T> {
     }
 
     /// Show an image on a key. `image` must already be in the device's format
-    /// (see [`Kind::image_format`]) and orientation (see [`Kind::image_rotated_180`]).
+    /// (see [`Kind::image_format`]) and orientation (see [`Kind::orientation`]).
     pub fn set_key_image(&mut self, key: u8, image: &[u8]) -> Result<(), DeckError> {
         for report in codec::encode_key_image(self.kind, key, image)? {
             self.transport.write_output(&report)?;
@@ -99,13 +99,15 @@ impl<T: Transport> Deck<T> {
     }
 
     pub fn firmware_version(&mut self) -> Result<Option<String>, DeckError> {
-        let r = self.read_string_report_raw(codec::REPORT_FIRMWARE)?;
-        Ok(codec::decode_string_report(codec::REPORT_FIRMWARE, &r))
+        let id = codec::string_reports(self.kind).0;
+        let r = self.read_string_report_raw(id)?;
+        Ok(codec::decode_string_report(self.kind, id, &r))
     }
 
     pub fn serial_number(&mut self) -> Result<Option<String>, DeckError> {
-        let r = self.read_string_report_raw(codec::REPORT_SERIAL)?;
-        Ok(codec::decode_string_report(codec::REPORT_SERIAL, &r))
+        let id = codec::string_reports(self.kind).1;
+        let r = self.read_string_report_raw(id)?;
+        Ok(codec::decode_string_report(self.kind, id, &r))
     }
 
     /// Wait up to `timeout` for one input report; return the key transitions it carries.

@@ -184,6 +184,14 @@ impl Daemon {
                         "device connected: {} ({} keys, firmware {:?})",
                         status.model, status.key_count, status.firmware
                     );
+                    if !kind.verified_on_hardware() {
+                        eprintln!(
+                            "warning: rustdeck has not been tested on a {} yet. If keys look \
+                             wrong (rotated, mirrored, garbled) or presses land on the wrong \
+                             key, please open an issue.",
+                            status.model
+                        );
+                    }
                     let brightness = {
                         let mut c = self.core();
                         let n = usize::from(kind.key_count());

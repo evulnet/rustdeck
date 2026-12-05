@@ -63,10 +63,11 @@ fn solid(kind: Kind, c: Rgb<u8>) -> RgbImage {
 }
 
 fn to_device(kind: Kind, img: &RgbImage) -> Vec<u8> {
-    let img = if kind.image_rotated_180() {
-        image::imageops::rotate180(img)
-    } else {
-        img.clone()
+    let img = match kind.orientation() {
+        sd_hw::Orientation::Rotate180 => image::imageops::rotate180(img),
+        sd_hw::Orientation::Transpose => {
+            ImageBuffer::from_fn(img.height(), img.width(), |x, y| *img.get_pixel(y, x))
+        }
     };
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(Cursor::new(&mut out), 90)
@@ -108,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "{name} report {id:#04x} ({} bytes): {} -> {:?}",
                 raw.len(),
                 hex(&raw),
-                sd_hw::codec::decode_string_report(id, &raw)
+                sd_hw::codec::decode_string_report(kind, id, &raw)
             )),
             Err(e) => log(format!("{name} report {id:#04x} failed: {e}")),
         }

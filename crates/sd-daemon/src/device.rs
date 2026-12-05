@@ -54,7 +54,7 @@ pub struct MockConnector(pub sd_hw::mock::MockTransport);
 
 impl Connector for MockConnector {
     fn connect(&mut self) -> Option<(Kind, Box<dyn Transport>)> {
-        Some((Kind::Mk2, Box::new(self.0.clone())))
+        Some((self.0.kind(), Box::new(self.0.clone())))
     }
 }
 
@@ -135,7 +135,7 @@ fn run_connected(
     let kind = deck.kind();
     let firmware = deck.firmware_version().ok().flatten();
     let status = DeviceStatus {
-        model: format!("{kind:?}"),
+        model: kind.name().into(),
         key_count: kind.key_count(),
         firmware,
     };

@@ -27,12 +27,20 @@ impl Drop for Harness {
 }
 
 async fn harness_with(mode: IpcMode, settings: Option<DaemonSettings>) -> Harness {
+    harness_full(mode, settings, sd_hw::Kind::Mk2).await
+}
+
+async fn harness_full(
+    mode: IpcMode,
+    settings: Option<DaemonSettings>,
+    kind: sd_hw::Kind,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::under(dir.path());
     let mut s = settings.unwrap_or_default();
     s.lan.listen = "127.0.0.1:0".into();
     sd_config::settings::save(&paths.settings_file(), &s).unwrap();
-    let mock = MockTransport::default();
+    let mock = MockTransport::new(kind);
     let running = start(Options {
         paths: paths.clone(),
         mock: Some(mock.clone()),
@@ -47,12 +55,10 @@ async fn harness_with(mode: IpcMode, settings: Option<DaemonSettings>) -> Harnes
         mock,
         running: Some(running),
     };
-    // Initial paint of all 15 keys after connect.
-    h.wait_for(
-        || h.mock.image_writes_per_key().len() == 15,
-        "initial paint",
-    )
-    .await;
+    // Initial paint of every key after connect.
+    let n = usize::from(kind.key_count());
+    h.wait_for(|| h.mock.image_writes_per_key().len() == n, "initial paint")
+        .await;
     h
 }
 
@@ -858,4 +864,73 @@ async fn live_tile_rules_follow_the_pushed_value() {
         "3: tinted icon in the middle"
     );
     assert_eq!(px(&other, 2, 36), [90, 90, 90], "anything else: catch-all");
+}
+
+#[tokio::test]
+async fn other_models_get_their_own_layout() {
+    use sd_hw::Kind;
+    for kind in [Kind::Xl, Kind::Mini] {
+        let h = harness_full(IpcMode::platform_default(), None, kind).await;
+        let last = kind.key_count() - 1;
+        let R::Status { status } = h.ipc(Q::Status).await else {
+            panic!()
+        };
+        assert_eq!((status.rows, status.cols), (kind.rows(), kind.cols()));
+        assert_eq!(status.device.unwrap().key_count, kind.key_count());
+
+        // A tile on the last key paints there, in the model's image format.
+        let mut p = Profile::new(ProfileName::default());
+        p.set_tile(labelled(last, "End"));
+        h.mock.clear();
+        h.ok(Q::PutProfile { profile: p.clone() }).await;
+        h.wait_for(|| !h.mock.images_for_key(last).is_empty(), "last key")
+            .await;
+        let img = h.mock.images_for_key(last).pop().unwrap();
+        match kind {
+            Kind::Mini => assert_eq!(&img[..2], b"BM", "Mini takes BMP"),
+            _ => assert_eq!(&img[..2], &[0xff, 0xd8], "XL takes JPEG"),
+        }
+
+        // Its press arrives in the model's input layout (press feedback repaints it).
+        h.mock.clear();
+        h.mock.push_keys(&[last]);
+        h.wait_for(|| !h.mock.images_for_key(last).is_empty(), "pressed frame")
+            .await;
+        h.mock.push_keys(&[]);
+
+        // A key beyond the model is refused.
+        p.set_tile(labelled(kind.key_count(), "X"));
+        assert!(matches!(
+            h.ipc(Q::PutProfile { profile: p }).await,
+            R::Error { .. }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn lan_listener_retries_until_the_port_frees() {
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = squatter.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let mut s = DaemonSettings::default();
+    s.lan.listen = addr.to_string();
+    sd_config::settings::save(&paths.settings_file(), &s).unwrap();
+    let running = start(Options {
+        paths,
+        mock: Some(MockTransport::default()),
+        mock_dump: None,
+        ipc: IpcMode::platform_default(),
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(running.daemon.core().lan_bound, None, "port is taken");
+    drop(squatter);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running.daemon.core().lan_bound != Some(addr) {
+        assert!(Instant::now() < deadline, "LAN listener never came up");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    running.shutdown();
 }

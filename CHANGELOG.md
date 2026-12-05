@@ -24,3 +24,6 @@
 - Live-tile rules: pushers send a `value`; per-tile rules (equals / regex / number range, first match wins) set bg, text colour, title and an icon with optional tint. SVG assets (resvg, no file or font loading). GUI rules editor with a test box; `push-tile --value`; the herdr bridge now pushes a value and `setup` writes the colour rules.
 - MIT LICENSE file.
 - Backup/restore: one zip (settings, profiles, used images, optional token hashes) via `streamdeck-cli backup|restore` or GUI Settings; strict validation and an automatic pre-restore safety backup.
+- Stream Deck XL (32 keys, 96 px JPEG) and Mini (6 keys, 80 px BMP, gen-1 reports) support, not yet run on hardware: the daemon warns when one connects. `streamdeckd --mock --mock-model xl|mini`. Notes in docs/protocol-models.md.
+- Linux: udev/70-streamdeck.rules (hidraw, uaccess).
+- LAN listener retries every 2 s if its port is taken (60520 is inside the OS ephemeral ranges).

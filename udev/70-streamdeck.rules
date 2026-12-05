@@ -1,0 +1,17 @@
+# rustdeck: let the logged-in desktop user open Elgato Stream Deck HID nodes.
+#
+# Install:
+#   sudo install -m 0644 70-streamdeck.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# then unplug and replug the deck.
+#
+# rustdeck talks to the deck through /dev/hidraw* (async-hid's hidraw backend),
+# so only hidraw nodes are matched. The file name must sort before
+# 73-seat-late.rules, which is where systemd-logind applies "uaccess".
+
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0fd9", TAG+="uaccess"
+
+# Headless box (daemon running as a service user, no desktop login)? uaccess
+# only covers users with a seat. Use a group instead: uncomment, pick a group
+# that exists (e.g. "plugdev" on Debian/Ubuntu), and add the service user to it.
+#SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0fd9", GROUP="plugdev", MODE="0660"

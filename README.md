@@ -5,6 +5,7 @@ macOS, with a token-authenticated LAN API so other machines can put live status
 on keys.
 
 **Status: 0.1, M0–M5 done.** It is proven on a Stream Deck MK.2 under Windows 11.
+The XL and Mini are supported from protocol notes but untested on hardware.
 Linux and macOS are written for but haven't run on real hardware yet (M6).
 
 - `streamdeckd`: owns the device, renders keys (images, labels, animated
@@ -20,6 +21,29 @@ Linux and macOS are written for but haven't run on real hardware yet (M6).
 only on a physical key press (or the local GUI's "Test action"). Tokens are
 stored as SHA-256 hashes and scoped to tile-id patterns, and pushes are
 rate-limited per tile. The LAN listener binds `127.0.0.1:60520` unless you widen it.
+
+## What's different
+
+rustdeck is deliberately small. It is not a plugin platform, and it is not
+compatible with the Elgato ecosystem. What it does instead:
+
+- **Other machines can put live status on keys, safely.** A NAS, a backup job
+  or a build agent pushes a value over HTTP with a scoped token, and the key
+  updates. The network can only change what a key *shows*. Pressing a key is
+  the only thing that runs anything, so a leaked token can't run commands.
+- **Data in, looks decided locally.** Pushers send a number or a word, and your
+  profile's rules (exact value, regex or numeric range) pick the colours, text
+  and a tinted icon. Changing how a status looks never means touching the
+  machine that reports it.
+- **Native binaries, nothing else to install.** Pure Rust, including the USB
+  HID code: no browser engine, no scripting runtime, no C HID library. On
+  Windows it uses the standard HID driver, so there's no driver swap and
+  Elgato's own app keeps working when rustdeck isn't running.
+- **Plain files you own.** Profiles are hand-editable TOML, images live in a
+  content-addressed store, and a backup is one zip you can restore anywhere.
+- **One process owns the deck.** The daemon is the only thing that touches the
+  device or writes config. The GUI and CLI are clients over local IPC, so they
+  never conflict, and the deck keeps working with the GUI closed.
 
 ## Quick start
 
@@ -43,8 +67,9 @@ under a live key in the GUI.
 No deck handy? `streamdeckd --mock --mock-dump /tmp/keys` simulates one and
 writes a PNG per key.
 
-On Linux the deck needs udev access (rules ship in M6). Until then, run the
-daemon with access to `/dev/hidraw*`.
+On Linux the deck needs udev access. Install
+[udev/70-streamdeck.rules](udev/70-streamdeck.rules) (instructions inside), then
+replug the deck. Linux hasn't been run on a real deck yet.
 
 ## Backup and restore
 
@@ -67,8 +92,11 @@ See [PLAN.md](PLAN.md) for the architecture and milestones,
 [docs/protocol-mk2.md](docs/protocol-mk2.md) for our own MK.2 protocol notes, and
 [docs/example-profile.toml](docs/example-profile.toml) for a sample profile.
 
-Protocol reference: <https://github.com/nekename/opendeck> (GPL). It was consulted
-for protocol facts only, and no code was copied.
+Protocol references, consulted for protocol facts only (no code was copied):
+
+- <https://github.com/nekename/opendeck> (GPL)
+- <https://github.com/abcminiuser/python-elgato-streamdeck> (MIT), for the XL
+  and Mini report layouts
 
 ## License
 

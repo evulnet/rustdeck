@@ -16,5 +16,7 @@ ab_glyph.workspace = true
 resvg = { version = "0.50.0", default-features = false, features = ["raster-images"] }
 
 [dev-dependencies]
+# A second BMP implementation to cross-check ours (tests only).
+image = { workspace = true, features = ["bmp"] }
 base64.workspace = true
 tempfile.workspace = true
