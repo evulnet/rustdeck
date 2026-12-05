@@ -297,6 +297,10 @@ what you see is what the daemon has.
   survived sleep without an error, the gap check fired and every key came back.
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on
   those machines), tray icon / autostart, per-model geometry for Mini/XL.
+  Done 2026-12-05 (unverified on hardware where noted): XL/Mini support, udev rules,
+  `rustdeck-tray` (Windows, hosts the daemon, logs to `<data>/logs`), `streamdeck-cli
+  autostart` (Run key / systemd user unit / LaunchAgent), single-instance check,
+  docs/install.md. Next: winget packaging.
 
 ## 9. Non-goals (v1)
 

@@ -103,6 +103,21 @@ enum Cmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Start rustdeck at login, for this user only. Windows: the tray app
+    /// (Run key). Linux: a systemd user unit. macOS: a LaunchAgent.
+    #[command(subcommand)]
+    Autostart(AutostartCmd),
+}
+
+#[derive(Subcommand)]
+enum AutostartCmd {
+    /// Install the login entry. It runs the program next to this one, and keeps
+    /// `RUSTDECK_HOME` if set.
+    Enable,
+    /// Remove the login entry.
+    Disable,
+    /// Whether the login entry is installed.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -308,6 +323,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 gif::describe(&info)
             );
         }
+        Cmd::Autostart(c) => autostart(c)?,
         Cmd::Backup { file, no_tokens } => {
             let file = match file {
                 Some(f) => f,
@@ -515,6 +531,48 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Profile(ProfileCmd::Switch { name }) => {
             daemon(IpcRequest::SwitchProfile { name: name.clone() })?;
             println!("switched to {name}");
+        }
+    }
+    Ok(())
+}
+
+fn autostart(c: AutostartCmd) -> Result<(), String> {
+    use sd_config::autostart;
+    let err = |e: std::io::Error| e.to_string();
+    match c {
+        AutostartCmd::Enable => {
+            let program = if cfg!(windows) {
+                "rustdeck-tray.exe"
+            } else {
+                "streamdeckd"
+            };
+            let exe = std::env::current_exe().map_err(err)?;
+            let target = exe.with_file_name(program);
+            if !target.exists() {
+                return Err(format!(
+                    "{} not found; install it next to streamdeck-cli",
+                    target.display()
+                ));
+            }
+            let home = std::env::var_os("RUSTDECK_HOME").map(PathBuf::from);
+            let log = Paths::from_env().data.join("logs").join("streamdeckd.log");
+            let entry = autostart::Entry::new(target, home.as_deref());
+            println!("{}", autostart::enable(&entry, &log).map_err(err)?);
+        }
+        AutostartCmd::Disable => {
+            if autostart::disable().map_err(err)? {
+                println!("removed {}", autostart::location());
+            } else {
+                println!("autostart was not enabled");
+            }
+        }
+        AutostartCmd::Status => {
+            let on = autostart::is_enabled().map_err(err)?;
+            println!(
+                "autostart: {} ({})",
+                if on { "enabled" } else { "disabled" },
+                autostart::location()
+            );
         }
     }
     Ok(())

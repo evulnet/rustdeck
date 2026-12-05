@@ -934,3 +934,50 @@ async fn lan_listener_retries_until_the_port_frees() {
     }
     running.shutdown();
 }
+
+#[tokio::test]
+async fn a_second_daemon_on_the_same_config_is_refused() {
+    let h = harness().await;
+    let err = start(Options {
+        paths: h.paths.clone(),
+        mock: Some(MockTransport::default()),
+        mock_dump: None,
+        ipc: IpcMode::platform_default(),
+    })
+    .await
+    .err()
+    .expect("second daemon must not start");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    // The first one still answers.
+    assert!(matches!(h.ipc(Q::Status).await, R::Status { .. }));
+}
+
+/// Hosts like the tray app call `shutdown` from their own (non-tokio) thread.
+#[test]
+fn shutdown_works_outside_the_runtime() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let mut s = DaemonSettings::default();
+    s.lan.listen = "127.0.0.1:0".into();
+    sd_config::settings::save(&paths.settings_file(), &s).unwrap();
+    let mock = MockTransport::default();
+    let running = rt
+        .block_on(start(Options {
+            paths,
+            mock: Some(mock.clone()),
+            mock_dump: None,
+            ipc: IpcMode::platform_default(),
+        }))
+        .unwrap();
+    running.shutdown();
+    // The device thread resets the deck (Gen 2 reset report `03 02`).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !mock.features().iter().any(|f| f[..2] == [0x03, 0x02]) {
+        assert!(Instant::now() < deadline, "deck was not reset");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

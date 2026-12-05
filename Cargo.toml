@@ -9,6 +9,7 @@ members = [
     "crates/sd-gui",
     "crates/sd-cli",
     "crates/rustdeck-herdr",
+    "crates/rustdeck-tray",
 ]
 
 [workspace.package]

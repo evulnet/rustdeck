@@ -49,7 +49,30 @@ impl Running {
     }
 }
 
+/// Whether a daemon already answers IPC for `paths`. A stale socket or
+/// endpoint file doesn't count; a probe that hangs gives up after 2 s.
+pub async fn already_running(paths: &sd_config::Paths) -> bool {
+    let paths = paths.clone();
+    let probe = tokio::task::spawn_blocking(move || {
+        sd_config::ipc::IpcClient::connect(&paths)
+            .and_then(|mut c| c.request(&sd_proto::ipc::IpcRequest::Status))
+            .is_ok_and(|r| matches!(r, sd_proto::ipc::IpcResponse::Status { .. }))
+    });
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), probe).await,
+        Ok(Ok(true))
+    )
+}
+
 pub async fn start(opts: Options) -> std::io::Result<Running> {
+    // One daemon per config: a second would steal the IPC endpoint and fight
+    // over the deck.
+    if already_running(&opts.paths).await {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "streamdeckd is already running for this config",
+        ));
+    }
     let core = Core::load(opts.paths).map_err(std::io::Error::other)?;
     let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
     let handle = match opts.mock {

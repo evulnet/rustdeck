@@ -37,6 +37,8 @@ crates/sd-hw/       HID transport (nusb or hid crate) + report codec + MockDevic
 crates/sd-daemon/   streamdeckd: tokio+axum, LAN state API + localhost IPC
 crates/sd-gui/      streamdeck-ui: iced
 crates/sd-cli/      streamdeck-cli
+crates/rustdeck-tray/ Windows tray app hosting the daemon (win.rs; type-check here with
+                    --target x86_64-pc-windows-msvc --no-default-features, since ring won't build)
 udev/               70-streamdeck.rules (uaccess; must sort before 73-seat-late)
 docs/               per-model protocol quirks captured during the M0 spike
 ```

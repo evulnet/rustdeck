@@ -1,0 +1,28 @@
+[package]
+name = "rustdeck-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rustdeck tray app (Windows): runs the daemon in the notification area"
+
+[[bin]]
+name = "rustdeck-tray"
+path = "src/main.rs"
+
+[features]
+default = ["daemon"]
+# Host streamdeckd in-process. Off only to type-check the Windows UI code on a
+# box that can't build ring for Windows: `cargo check --target
+# x86_64-pc-windows-msvc -p rustdeck-tray --no-default-features`.
+daemon = ["dep:sd-daemon"]
+
+[target.'cfg(windows)'.dependencies]
+sd-config.workspace = true
+sd-daemon = { path = "../sd-daemon", optional = true }
+tokio.workspace = true
+clap.workspace = true
+tray-icon = { version = "0.28", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile.workspace = true

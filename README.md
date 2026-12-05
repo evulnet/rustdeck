@@ -14,6 +14,8 @@ Linux and macOS are written for but haven't run on real hardware yet (M6).
   trimming, live-tile simulator, tokens, brightness and profiles.
 - `streamdeck-cli`: `push-tile` from any machine, plus `status`, `token`, `asset`,
   `profile`, `backup`, `restore`, `brightness`, `paint` and `gif check|trim`.
+- `rustdeck-tray` (Windows): runs the daemon from the notification area, with
+  Start at login, and opens the GUI.
 - `rustdeck-herdr`: an example client. A key goes green, yellow or red when a
   [herdr](https://herdr.dev) agent needs you (`integrations/herdr`).
 
@@ -46,6 +48,9 @@ compatible with the Elgato ecosystem. What it does instead:
   never conflict, and the deck keeps working with the GUI closed.
 
 ## Quick start
+
+To install for daily use (tray app on Windows, a systemd/launchd service with
+autostart elsewhere), see [docs/install.md](docs/install.md). To try it from a checkout:
 
 ```bash
 cargo build --release --workspace

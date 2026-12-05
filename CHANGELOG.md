@@ -28,3 +28,7 @@
 - Linux: udev/70-streamdeck.rules (hidraw, uaccess).
 - LAN listener retries every 2 s if its port is taken (60520 is inside the OS ephemeral ranges).
 - Default LAN port is now 20520 (was 60520, which sits inside the OS ephemeral port ranges). Saved settings keep whatever they say.
+- `rustdeck-tray` (Windows): hosts the daemon in the notification area with a status line, Open rustdeck, Start at login, Open log and Quit; logs to `<data>/logs/streamdeckd.log`.
+- `streamdeck-cli autostart enable|disable|status`: per-user login entry (Windows Run key, systemd user unit, macOS LaunchAgent).
+- streamdeckd refuses to start if another daemon already answers on the same config.
+- Release GUI builds on Windows no longer open a console window. Install guide: docs/install.md.
