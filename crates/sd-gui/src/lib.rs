@@ -44,5 +44,7 @@ pub fn run() -> iced::Result {
         .subscription(App::subscription)
         .theme(|_: &App| iced::Theme::Dark)
         .window_size((1180.0, 760.0))
+        // The app decides: it asks first when a key has unapplied changes.
+        .exit_on_close_request(false)
         .run()
 }

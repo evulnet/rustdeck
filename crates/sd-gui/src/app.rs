@@ -154,6 +154,10 @@ pub struct App {
     live_list: Vec<sd_proto::ipc::LiveInfo>,
     /// Waiting for a key click to put this live id on.
     placing: Option<TileId>,
+    /// The window asked to close while a key had unapplied changes.
+    quit_prompt: Option<iced::window::Id>,
+    /// Quit once the pending save succeeds.
+    quit_after_save: bool,
     /// `lan.allow` as typed: comma-separated.
     lan_allow: String,
     /// The profile's cooldown as typed (ms).
@@ -320,6 +324,12 @@ pub enum Message {
     ClearLiveIcon,
     /// From the Incoming list: the next key clicked shows this id.
     PlaceLive(TileId),
+    /// The window's close button (or Alt+F4, or the OS logging out).
+    CloseRequested(iced::window::Id),
+    /// From the unsaved-changes prompt.
+    ApplyAndQuit,
+    QuitAnyway,
+    KeepEditing,
     CancelPlace,
     BackupTokens(bool),
     BackupPick,
@@ -463,6 +473,8 @@ impl App {
             deck_names: HashMap::new(),
             live_list: Vec::new(),
             placing: None,
+            quit_prompt: None,
+            quit_after_save: false,
             lan_allow: String::new(),
             profile_cooldown: String::new(),
             trim: None,
@@ -512,7 +524,8 @@ impl App {
             iced::Event::Window(iced::window::Event::FilesHoveredLeft) => Some(Message::DragLeft),
             _ => None,
         });
-        let mut subs = vec![tick, drops];
+        let closes = iced::window::close_requests().map(Message::CloseRequested);
+        let mut subs = vec![tick, drops, closes];
         let trim_playing = self.trim.as_ref().is_some_and(|t| t.preview.is_some());
         let crop_playing = self.crop.as_ref().is_some_and(|d| d.animated);
         if !self.anims.is_empty() || trim_playing || crop_playing {
@@ -566,6 +579,24 @@ impl App {
         {
             Some(Action::Command { env, .. }) => env.clone(),
             _ => BTreeMap::new(),
+        }
+    }
+
+    /// The selected key's inspector differs from what's saved: Apply hasn't
+    /// been pressed since the last change. Compared as tiles, so a field
+    /// that only looks different (whitespace, hex case) doesn't count; a
+    /// form that doesn't parse does.
+    pub fn unsaved_changes(&self) -> Option<u8> {
+        let key = self.selected?;
+        let profile = self.profile.as_ref()?;
+        let mut f = self.form.clone();
+        f.argv = self.argv_editor.text();
+        f.headers = self.headers_editor.text();
+        f.body = self.body_editor.text();
+        let saved = profile.tile(key).cloned();
+        match f.to_tile(key, self.existing_env(key)) {
+            Ok(t) if t == saved => None,
+            _ => Some(key),
         }
     }
 
@@ -1039,6 +1070,30 @@ impl App {
                 if t == Tab::Live {
                     return ask(Q::ListLive, Reply::Live);
                 }
+            }
+            Message::CloseRequested(id) => {
+                if self.unsaved_changes().is_some() {
+                    self.quit_prompt = Some(id);
+                } else {
+                    return iced::window::close(id);
+                }
+            }
+            Message::KeepEditing => self.quit_prompt = None,
+            Message::QuitAnyway => {
+                if let Some(id) = self.quit_prompt.take() {
+                    return iced::window::close(id);
+                }
+            }
+            Message::ApplyAndQuit => {
+                self.quit_after_save = true;
+                self.error = None;
+                let t = self.save_tile();
+                if self.error.is_some() {
+                    // Didn't parse: stay, so the error can be fixed.
+                    self.quit_after_save = false;
+                    self.quit_prompt = None;
+                }
+                return t;
             }
             Message::PlaceLive(id) => {
                 self.notice = Some(format!("Click an empty key to show {id} on it."));
@@ -1665,6 +1720,11 @@ impl App {
             }
             (Reply::Profiles, R::Profiles { names, .. }) => self.profiles = names,
             (Reply::Saved(what), R::Ok) => {
+                if self.quit_after_save {
+                    if let Some(id) = self.quit_prompt.take() {
+                        return iced::window::close(id);
+                    }
+                }
                 self.notice = Some(what.to_string());
                 self.error = None;
                 return self.reload_all();
@@ -1791,7 +1851,31 @@ impl App {
             );
         }
         let tabs = tabs.push(text(self.status_line()).size(13));
-        let body: Element<_> = if let Some(p) = &self.picker {
+        let body: Element<_> = if self.quit_prompt.is_some() {
+            let key = self.selected.map(|k| k.to_string()).unwrap_or_default();
+            container(
+                column![
+                    text("Unsaved changes").size(18),
+                    text(format!(
+                        "Key {key} has changes you haven't applied. Quit anyway and they're lost."
+                    )),
+                    row![
+                        button("Apply and quit").on_press(Message::ApplyAndQuit),
+                        button("Quit without applying")
+                            .on_press(Message::QuitAnyway)
+                            .style(button::danger),
+                        button("Keep editing")
+                            .on_press(Message::KeepEditing)
+                            .style(button::secondary),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(14),
+            )
+            .padding(20)
+            .style(container::rounded_box)
+            .into()
+        } else if let Some(p) = &self.picker {
             p.view(Message::Picker)
         } else if let Some(d) = &self.crop {
             self.view_crop(d)
@@ -2880,6 +2964,51 @@ mod tests {
             .picker_note(ColorTarget::RuleTint(0))
             .unwrap()
             .contains("washed"));
+    }
+
+    #[test]
+    fn quitting_with_unapplied_changes_asks_first() {
+        let mut a = app();
+        let mut p = Profile::new(sd_proto::ProfileName::default());
+        p.set_tile(sd_proto::Tile {
+            key: 1,
+            content: Content::default_visual(),
+            label: Some(sd_proto::Label::new("Hi")),
+            action: Some(sd_proto::Action::Command {
+                argv: vec!["notify-send".into(), "hi".into()],
+                shell: false,
+                cwd: None,
+                env: Default::default(),
+                timeout_secs: 10,
+            }),
+            press_feedback: None,
+            cooldown_ms: None,
+        });
+        a.profile = Some(p);
+        let _ = a.update(Message::SelectKey(1));
+        assert_eq!(a.unsaved_changes(), None, "just loaded");
+        let id = iced::window::Id::unique();
+        let _ = a.update(Message::CloseRequested(id));
+        assert!(a.quit_prompt.is_none(), "nothing to lose: closes");
+
+        a.form.label_text = "Hello".into();
+        assert_eq!(a.unsaved_changes(), Some(1));
+        let _ = a.update(Message::CloseRequested(id));
+        assert_eq!(a.quit_prompt, Some(id));
+        let _ = a.update(Message::KeepEditing);
+        assert!(a.quit_prompt.is_none());
+
+        // Applying clears it; a form that doesn't parse counts as a change.
+        let _ = a.update(Message::Apply);
+        assert_eq!(a.unsaved_changes(), None);
+        a.form.bg = "not a colour".into();
+        assert_eq!(a.unsaved_changes(), Some(1));
+        let _ = a.update(Message::CloseRequested(id));
+        let _ = a.update(Message::ApplyAndQuit);
+        assert!(
+            a.error.is_some() && a.quit_prompt.is_none(),
+            "stays to fix it"
+        );
     }
 
     #[test]
