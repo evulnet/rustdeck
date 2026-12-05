@@ -5,8 +5,18 @@ $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
 $home_cargo = Join-Path ($(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' })) 'bin\cargo.exe'
 if (-not $cargo -and (Test-Path $home_cargo)) { $cargo = $home_cargo }
 if (-not $cargo) {
-    [Console]::Error.WriteLine("rustdeck: cargo not found (looked on PATH and at $home_cargo).")
-    [Console]::Error.WriteLine("Install Rust (https://rustup.rs, with the MSVC build tools), then reinstall the plugin.")
+    $e = [Console]::Error
+    $e.WriteLine("")
+    $e.WriteLine("rustdeck: this plugin builds a small Rust program, and Rust (cargo) isn't installed")
+    $e.WriteLine("(looked on PATH and at $home_cargo).")
+    $e.WriteLine("")
+    $e.WriteLine("Install with:")
+    $e.WriteLine("  winget install --id Rustlang.Rustup -e")
+    $e.WriteLine("  winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override ""--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended""")
+    $e.WriteLine("(the second is the C++ build tools Rust links with; skip it if Visual Studio is installed)")
+    $e.WriteLine("")
+    $e.WriteLine("then open a new terminal and run the install again:")
+    $e.WriteLine("  herdr plugin install evulnet/rustdeck/integrations/herdr")
     exit 1
 }
 $env:PATH = (Split-Path $cargo) + ';' + $env:PATH
