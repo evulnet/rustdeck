@@ -129,6 +129,8 @@ pub struct App {
     status: Option<DaemonStatus>,
     error: Option<String>,
     notice: Option<String>,
+    /// When `notice` last changed; finished notices clear after [`NOTICE_TTL`].
+    notice_at: Instant,
     profile: Option<Profile>,
     profiles: Vec<ProfileName>,
     previews: Vec<(Option<String>, Option<img::Handle>)>,
@@ -406,6 +408,9 @@ fn color_message(t: ColorTarget, hex: String) -> Message {
     }
 }
 
+/// How long a finished status message stays at the bottom of the window.
+const NOTICE_TTL: Duration = Duration::from_secs(10);
+
 fn ask(req: Q, reply: Reply) -> Task<Message> {
     Task::perform(call(req), move |r| Message::Reply(reply.clone(), r))
 }
@@ -426,6 +431,7 @@ impl App {
             status: None,
             error: None,
             notice: None,
+            notice_at: Instant::now(),
             profile: None,
             profiles: Vec::new(),
             previews: Vec::new(),
@@ -693,6 +699,62 @@ impl App {
             .find(|t| matches!(&t.content, Content::Live { id: tid, .. } if tid == id))
     }
 
+    /// Fetch the selected key's rule icons we haven't decoded, so the rules
+    /// editor can tell whether a tint will show.
+    fn fetch_rule_icons(&self) -> Task<Message> {
+        let mut ids: Vec<AssetId> = self
+            .form
+            .rules
+            .iter()
+            .filter_map(|r| r.icon.clone())
+            .filter(|id| !self.picker_assets.contains_key(id))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Task::batch(
+            ids.into_iter()
+                .map(|id| ask(Q::GetAsset { id: id.clone() }, Reply::AssetForPicker(id))),
+        )
+    }
+
+    /// Why rule `i`'s tint won't look like a flat colour, if it won't.
+    /// `assume_tint`: judge as if a tint were set (the picker is choosing one).
+    fn tint_note(&self, i: usize, assume_tint: bool) -> Option<String> {
+        use sd_render::svg::{tint_effect, TintEffect};
+        let r = self.form.rules.get(i)?;
+        if !assume_tint && r.tint.trim().is_empty() {
+            return None;
+        }
+        let Some(id) = &r.icon else {
+            return Some(
+                "A tint recolours the rule's icon, and this rule has no icon, so the tint does \
+                 nothing. Pick an icon, or use bg to colour the whole key."
+                    .into(),
+            );
+        };
+        match tint_effect(self.picker_assets.get(id)?.first()) {
+            TintEffect::Shape => None,
+            TintEffect::Brightness { dark: true } => Some(
+                "This icon has no transparent background and is mostly dark, so tinted it looks \
+                 nearly black. Use a PNG or SVG with a transparent background, or a lighter image."
+                    .into(),
+            ),
+            TintEffect::Brightness { dark: false } => Some(
+                "This icon has no transparent background (a JPEG never does), so the tint keeps \
+                 its light and dark, like a one-colour photo. For a flat coloured shape, use a \
+                 PNG or SVG with a transparent background."
+                    .into(),
+            ),
+        }
+    }
+
+    fn picker_note(&self, t: ColorTarget) -> Option<String> {
+        match t {
+            ColorTarget::RuleTint(i) => self.tint_note(i, true),
+            _ => None,
+        }
+    }
+
     /// Images the picker's previews draw: the key's image and any rule icons.
     fn picker_asset_ids(&self, t: ColorTarget) -> Vec<AssetId> {
         if t == ColorTarget::SimBg {
@@ -845,8 +907,23 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
+        let before = self.notice.clone();
+        let task = self.update_inner(msg);
+        if self.notice != before {
+            self.notice_at = Instant::now();
+        }
+        task
+    }
+
+    fn update_inner(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::Tick => {
+                // "…" marks work in progress; that notice stays until it's done.
+                if self.notice.as_ref().is_some_and(|n| !n.ends_with('…'))
+                    && self.notice_at.elapsed() >= NOTICE_TTL
+                {
+                    self.notice = None;
+                }
                 self.ticks += 1;
                 if self.hooks.screenshot.is_some() && !self.shot_taken && self.ticks >= 2 {
                     self.shot_taken = true;
@@ -880,6 +957,7 @@ impl App {
                 if let Some(p) = self.pending_drop.take() {
                     return self.import(p);
                 }
+                return self.fetch_rule_icons();
             }
             Message::DragHover => {
                 if self.drag.is_none() {
@@ -1304,6 +1382,7 @@ impl App {
                 let mut p = Picker::new(t, &current);
                 p.before = self.picker_preview(t, p.color);
                 p.after = p.before.clone();
+                p.note = self.picker_note(t);
                 self.picker = Some(p);
                 let fetch: Vec<_> = self
                     .picker_asset_ids(t)
@@ -1368,6 +1447,7 @@ impl App {
                 if let Some(t) = self.hooks.picker.take() {
                     return self.update(Message::OpenPicker(t));
                 }
+                return self.fetch_rule_icons();
             }
             (Reply::Previews, R::Previews { keys, frame_counts }) => {
                 self.previews.resize(keys.len(), (None, None));
@@ -1473,6 +1553,7 @@ impl App {
                             Color::parse(self.color_field(p.target).trim()),
                         );
                         p.after = self.picker_preview(p.target, p.color);
+                        p.note = self.picker_note(p.target);
                         self.picker = Some(p);
                     }
                 }
@@ -1481,6 +1562,7 @@ impl App {
                 if let Some(r) = self.form.rules.get_mut(i) {
                     r.icon = Some(id);
                 }
+                return self.fetch_rule_icons();
             }
             (Reply::RuleIcon(_), R::GifOverLimit { .. }) => {
                 self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
@@ -1558,25 +1640,33 @@ impl App {
                 Tab::Settings => self.view_settings(),
             }
         };
-        let mut col = column![tabs].spacing(10).padding(12);
-        if let Some(e) = &self.error {
-            col = col.push(
-                container(
-                    row![
-                        text(e.clone()).size(14),
-                        space::horizontal(),
-                        button("×").on_press(Message::DismissError)
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .padding(8)
-                .style(container::danger)
-                .width(Length::Fill),
-            );
+        // Messages sit in a bar at the bottom so they never push the page down.
+        let bar: Element<_> = if let Some(e) = &self.error {
+            container(
+                row![
+                    text(e.clone()).size(14),
+                    space::horizontal(),
+                    button("×").on_press(Message::DismissError)
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding(8)
+            .style(container::danger)
+            .width(Length::Fill)
+            .into()
         } else if let Some(n) = &self.notice {
-            col = col.push(text(n.clone()).size(13));
-        }
-        col.push(body).into()
+            container(text(n.clone()).size(13))
+                .padding([4, 8])
+                .style(container::rounded_box)
+                .width(Length::Fill)
+                .into()
+        } else {
+            space::vertical().height(0).into()
+        };
+        column![tabs, container(body).height(Length::Fill), bar]
+            .spacing(10)
+            .padding(12)
+            .into()
     }
 
     fn status_line(&self) -> String {
@@ -2022,8 +2112,12 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center);
+            let mut rule_col = column![head, look].spacing(6);
+            if let Some(n) = self.tint_note(i, false) {
+                rule_col = rule_col.push(text(n).size(12).style(text::warning));
+            }
             c = c.push(
-                container(column![head, look].spacing(6))
+                container(rule_col)
                     .padding(6)
                     .style(container::bordered_box)
                     .width(Length::Fill),
@@ -2449,6 +2543,39 @@ mod tests {
         let p = dir.join("cat.png");
         std::fs::write(&p, b"not really a png; the daemon checks").unwrap();
         p
+    }
+
+    #[test]
+    fn finished_notices_clear_after_a_while_but_progress_stays() {
+        let mut a = app();
+        let _ = a.update(Message::Reply(Reply::Saved("deck name saved"), Ok(R::Ok)));
+        assert_eq!(a.notice.as_deref(), Some("deck name saved"));
+        let _ = a.update(Message::Tick);
+        assert!(a.notice.is_some(), "not yet");
+        a.notice_at -= NOTICE_TTL;
+        let _ = a.update(Message::Tick);
+        assert!(a.notice.is_none());
+
+        a.notice = Some("writing backup…".into());
+        a.notice_at -= NOTICE_TTL;
+        let _ = a.update(Message::Tick);
+        assert!(a.notice.is_some(), "still working");
+    }
+
+    #[test]
+    fn a_tint_with_nothing_to_tint_is_flagged() {
+        let mut a = app();
+        a.form.rules.push(Default::default());
+        assert!(a.tint_note(0, false).is_none(), "no tint, nothing to say");
+        a.form.rules[0].tint = "#20c040".into();
+        assert!(a.tint_note(0, false).unwrap().contains("no icon"));
+        let id = AssetId::new(format!("{}.jpg", "b".repeat(64))).unwrap();
+        a.form.rules[0].icon = Some(id.clone());
+        assert!(a.tint_note(0, false).is_none(), "not decoded yet: no guess");
+        let dark = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 10, 10, 255]));
+        a.picker_assets.insert(id, sd_render::Decoded::Still(dark));
+        assert!(a.tint_note(0, false).unwrap().contains("nearly black"));
+        assert!(a.picker_note(ColorTarget::RuleTint(0)).is_some());
     }
 
     #[test]

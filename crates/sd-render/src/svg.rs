@@ -64,7 +64,7 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Result<RgbaImage, RenderError> {
 /// becomes `color`; an opaque one keeps its brightness, in `color`.
 pub fn tint(img: &RgbaImage, color: Color) -> RgbaImage {
     let [r, g, b] = color.0;
-    let has_alpha = img.pixels().any(|p| p.0[3] < 250);
+    let has_alpha = has_transparency(img);
     let mut out = img.clone();
     for p in out.pixels_mut() {
         let [pr, pg, pb, a] = p.0;
@@ -78,6 +78,36 @@ pub fn tint(img: &RgbaImage, color: Color) -> RgbaImage {
         };
     }
     out
+}
+
+fn has_transparency(img: &RgbaImage) -> bool {
+    img.pixels().any(|p| p.0[3] < 250)
+}
+
+/// What [`tint`] will do to an image, so an editor can say so up front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TintEffect {
+    /// It has transparency: the shape is filled with the colour.
+    Shape,
+    /// It's opaque: its light and dark are kept, in the colour. `dark` means
+    /// it's mostly dark, so the result will look nearly black.
+    Brightness { dark: bool },
+}
+
+pub fn tint_effect(img: &RgbaImage) -> TintEffect {
+    if has_transparency(img) {
+        return TintEffect::Shape;
+    }
+    let n = (img.width() as f64 * img.height() as f64).max(1.0);
+    let mean = img
+        .pixels()
+        .map(|p| {
+            let [r, g, b, _] = p.0.map(f64::from);
+            (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+        })
+        .sum::<f64>()
+        / n;
+    TintEffect::Brightness { dark: mean < 0.3 }
 }
 
 #[cfg(test)]
@@ -139,6 +169,16 @@ mod tests {
         );
         let img = rasterize(svg.as_bytes(), 4).unwrap();
         assert_eq!(img.get_pixel(2, 2).0, [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn tint_effect_is_predicted() {
+        let shape = rasterize(CIRCLE.as_bytes(), 20).unwrap();
+        assert_eq!(tint_effect(&shape), TintEffect::Shape);
+        let dark = RgbaImage::from_pixel(4, 4, image::Rgba([20, 20, 30, 255]));
+        assert_eq!(tint_effect(&dark), TintEffect::Brightness { dark: true });
+        let light = RgbaImage::from_pixel(4, 4, image::Rgba([220, 210, 200, 255]));
+        assert_eq!(tint_effect(&light), TintEffect::Brightness { dark: false });
     }
 
     #[test]

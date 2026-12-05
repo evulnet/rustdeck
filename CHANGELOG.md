@@ -36,4 +36,6 @@
 - GUI: only one window per config; launching it again brings the open one to the front.
 - Several decks: each is remembered by hardware id (USB serial) with its own profile and optional name. GUI deck picker and Settings → Decks; `streamdeck-cli decks list|rename|forget` and a global `--deck` / `RUSTDECK_DECK`; `streamdeckd --list-decks` and `--mock --mock-decks mk2,xl`. Unplugging one deck (or a whole dock) leaves the others running; each reconnects on its own. Older settings carry over: the first deck seen takes over the existing profile.
 - Press cooldown: presses within `cooldown_ms` of a key's last action are ignored (profile default 250 ms, per-key override, max one hour).
+- GUI: a rule's tint is flagged when it can't show as a flat colour (no icon, or an opaque icon such as a JPEG, worse when it's mostly dark), both in the rules editor and the picker.
+- GUI: status messages sit in a bar at the bottom instead of pushing the page down, and clear after 10 s (progress messages stay until done).
 - GUI colour picker: a swatch button by every colour field (key background, label, simulator, rule bg/text/tint) opens a hue/saturation picker with swatches and a hex box. It previews the key now and with the new colour (icon tint included), rendered the way the deck draws it.

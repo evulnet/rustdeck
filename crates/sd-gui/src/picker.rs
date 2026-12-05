@@ -97,6 +97,8 @@ pub struct Picker {
     drag: Option<Drag>,
     pub before: img::Handle,
     pub after: img::Handle,
+    /// A caveat shown under the previews (e.g. a tint that can't show).
+    pub note: Option<String>,
 }
 
 impl Picker {
@@ -117,6 +119,7 @@ impl Picker {
             hue_img: blank.clone(),
             drag: None,
             before: blank.clone(),
+            note: None,
             after: blank,
         };
         p.redraw_markers();
@@ -273,7 +276,15 @@ impl Picker {
             text(help).size(12),
             row![
                 column![sv, hue, container(swatches).width(SV_PX as f32)].spacing(10),
-                column![previews, hex_row].spacing(14),
+                column![
+                    previews,
+                    hex_row,
+                    text(self.note.clone().unwrap_or_default())
+                        .size(13)
+                        .width(340)
+                        .style(text::warning),
+                ]
+                .spacing(14),
             ]
             .spacing(24),
             row![
