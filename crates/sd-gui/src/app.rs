@@ -3215,6 +3215,14 @@ impl App {
                     column![
                         text("New token. Copy it now; it won't be shown again.").size(14),
                         text(t.clone()).font(iced::Font::MONOSPACE),
+                        text(match self.status.as_ref().and_then(|s| s.lan_listen.as_deref()) {
+                            Some(l) => match sd_client::reach_url(l) {
+                                Some(url) => format!("Other machines push to {url} with it (for herdr: its \"rustdeck: connect\" action asks for both)."),
+                                None => "The LAN API only listens on this machine: widen \"Listen on\" under Settings for other machines.".into(),
+                            },
+                            None => "The LAN API is off: turn it on under Settings.".into(),
+                        })
+                        .size(12),
                         row![
                             button("Copy").on_press(Message::CopyToken),
                             button("Done").on_press(Message::DismissToken)

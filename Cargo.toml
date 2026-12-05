@@ -8,6 +8,7 @@ members = [
     "crates/sd-daemon",
     "crates/sd-gui",
     "crates/sd-cli",
+    "crates/sd-client",
     "crates/rustdeck-herdr",
     "crates/rustdeck-tray",
 ]
@@ -20,6 +21,7 @@ license = "MIT"
 [workspace.dependencies]
 sd-proto = { path = "crates/sd-proto" }
 sd-config = { path = "crates/sd-config" }
+sd-client = { path = "crates/sd-client" }
 sd-render = { path = "crates/sd-render" }
 sd-hw = { path = "crates/sd-hw", default-features = false }
 serde = { version = "1", features = ["derive"] }

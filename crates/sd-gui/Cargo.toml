@@ -12,6 +12,7 @@ name = "streamdeck-ui"
 path = "src/main.rs"
 
 [dependencies]
+sd-client.workspace = true
 sd-proto.workspace = true
 sd-config.workspace = true
 sd-render.workspace = true

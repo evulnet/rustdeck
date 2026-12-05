@@ -3919,7 +3919,7 @@ name = "rustdeck-herdr"
 version = "0.1.0"
 dependencies = [
  "clap",
- "sd-cli",
+ "sd-client",
  "sd-config",
  "sd-proto",
  "serde",
@@ -4102,6 +4102,7 @@ dependencies = [
  "base64",
  "clap",
  "image",
+ "sd-client",
  "sd-config",
  "sd-daemon",
  "sd-hw",
@@ -4111,6 +4112,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "sd-client"
+version = "0.1.0"
+dependencies = [
+ "sd-proto",
+ "serde_json",
  "ureq",
 ]
 
@@ -4159,6 +4168,7 @@ dependencies = [
  "iced",
  "image",
  "rfd",
+ "sd-client",
  "sd-config",
  "sd-proto",
  "sd-render",

@@ -1,7 +1,8 @@
 # herdr → rustdeck
 
 An example LAN-API client: one Stream Deck key that shows whether any
-[herdr](https://herdr.dev) agent needs your attention.
+[herdr](https://herdr.dev) agent needs your attention. One deck can show
+several herdrs: give each its own tile id.
 
 | key | meaning |
 |---|---|
@@ -10,34 +11,74 @@ An example LAN-API client: one Stream Deck key that shows whether any
 | **red** "1 blocked", agent name | an agent is waiting on an approval or question |
 | grey "offline" | `herdr` isn't reachable |
 
-The colours are rules on the tile, which `setup` writes: the bridge pushes
-`value = "blocked" | "done" | "ok" | "offline"`, and you can recolour it, or give
-it an icon, in the GUI's Rules editor without touching the bridge.
-
 The bridge (`rustdeck-herdr`, in `crates/rustdeck-herdr`) polls `herdr agent list`
 every 2 s and pushes the tile to rustdeck's LAN API. It re-pushes only on change,
 plus every 60 s so a restarted daemon catches up. It only **reads** herdr and only
 **pushes tile state**: it can't send input to agents, and rustdeck's LAN API can't
 run anything.
 
-## Setup
+## Add it to a herdr
 
-With `streamdeckd` running on the same machine:
+Needs `git` and `cargo` on the herdr machine (the plugin builds only the small
+bridge crate: no device or image code).
+
+1. **On the deck's machine**, let the herdr machine in and make a token:
+
+   ```bash
+   streamdeck-cli lan --listen 0.0.0.0:20520 --allow <herdr machine's address>
+   streamdeck-cli token create --label herdr-laptop --scope 'herdr.*'
+   ```
+
+   (or GUI → Settings → LAN API, and Tokens). The token is shown once, with
+   the URL to use. Windows may also need a firewall rule for port 20520.
+
+2. **On the herdr machine**, install the plugin:
+
+   ```bash
+   herdr plugin install evulnet/rustdeck/integrations/herdr
+   ```
+
+3. In herdr, run the **rustdeck: connect** action. It asks for the URL and the
+   token, test-pushes (and says what to check if that fails), saves, and starts
+   the bridge.
+
+4. **On the deck**: GUI → Live tiles → Incoming → `herdr.agents` → *Put on key…*
+
+That's it. herdr starts the bridge whenever it starts, and an agent status
+change restarts it if it ever stopped, so it survives reboots without a
+service. The config (URL and token) lives in `<rustdeck config>/herdr-bridge.toml`
+(0600), outside herdr's managed plugin checkout, so `herdr plugin update` keeps it.
+
+Without herdr's action: `rustdeck-herdr connect` (interactive) or
+`rustdeck-herdr setup --url http://deck-host:20520 --token sd1_…`.
+
+**Two herdrs, one deck**: on the second, use a different tile id so they get a
+key each: `rustdeck-herdr setup --url … --token … --tile herdr.laptop`.
+
+## On the deck's own machine
+
+With `streamdeck-cli` and the daemon on the same machine, setup can make the
+token and place the tile itself:
 
 ```bash
 cargo build --release -p rustdeck-herdr
-target/release/rustdeck-herdr setup --key 4    # makes a token scoped to herdr.*, puts the tile on key 4
+target/release/rustdeck-herdr setup --key 4     # token scoped to herdr.*, tile + colour rules on key 4
 herdr plugin link "$PWD/integrations/herdr"     # herdr starts the bridge on launch
 ```
 
-If the daemon runs on another machine, make the token there
-(`streamdeck-cli token create --label herdr --scope 'herdr.*'`) and run
-`rustdeck-herdr setup --url http://deck-host:20520 --token sd1_…` here. That needs
-the daemon's LAN listener widened in its settings.
+The colours are pushed by the bridge; `setup --key` also writes matching rules
+on the tile (`value = "blocked" | "done" | "ok" | "offline"`), so you can
+recolour it or give it an icon in the GUI's Rules editor.
 
-Tested with herdr 0.9.5: the manifest links and herdr runs the actions from the
-plugin root. The bridge drives a live tile from real `herdr agent list` output.
+## Day to day
 
-The config is in `<rustdeck config>/herdr-bridge.toml` (0600, holds the token) and
-the log is in `<runtime>/herdr-bridge.log`. Run `rustdeck-herdr run` to watch it in the
-foreground.
+| | |
+|---|---|
+| `rustdeck: bridge status` action / `rustdeck-herdr status` | running? which deck? |
+| `rustdeck: stop bridge` / `rustdeck-herdr stop` | stop until the next herdr start |
+| `rustdeck-herdr restart` | after editing the config by hand |
+| `rustdeck-herdr run` | foreground, to watch it |
+
+The log is `<rustdeck runtime>/herdr-bridge.log`.
+
+Tested with herdr 0.9.5.

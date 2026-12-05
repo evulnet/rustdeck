@@ -593,6 +593,23 @@ fn run(cli: Cli) -> Result<(), String> {
                         "token {:?} for {:?}. This is the only time it is shown; store it now.",
                         info.label, info.scopes
                     );
+                    let listen = match daemon(IpcRequest::Status) {
+                        Ok(IpcResponse::Status { status }) => status.lan_listen,
+                        _ => None,
+                    };
+                    match listen.as_deref().map(sd_client::reach_url) {
+                        Some(Some(url)) if info.scopes.iter().any(|s| s == "herdr.*") => eprintln!(
+                            "On the herdr machine: run herdr's \"rustdeck: connect\" action with URL {url}, \
+                             or: rustdeck-herdr setup --url {url} --token <the token above>"
+                        ),
+                        Some(Some(url)) => eprintln!("Other machines push to {url}"),
+                        Some(None) => eprintln!(
+                            "The LAN API only listens on this machine; for other machines widen it: \
+                             streamdeck-cli lan --listen 0.0.0.0:{} --allow <their address>",
+                            sd_proto::DEFAULT_LAN_PORT
+                        ),
+                        None => eprintln!("The LAN API is off: streamdeck-cli lan --enable"),
+                    }
                 }
                 r => return Err(format!("unexpected reply {r:?}")),
             }

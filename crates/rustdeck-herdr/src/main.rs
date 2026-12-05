@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use rustdeck_herdr::{offline, parse_agent_list, summarize};
-use sd_cli::lan::{default_url, LanClient};
+use sd_client::{default_url, LanClient};
 use sd_config::ipc::IpcClient;
 use sd_config::Paths;
 use sd_proto::ipc::{IpcRequest, IpcResponse};
@@ -44,11 +44,17 @@ enum Cmd {
         #[arg(long)]
         key: Option<u8>,
     },
+    /// Interactive: ask for the rustdeck URL and a token made on the deck's
+    /// machine, check them with a test push, save, and (re)start the bridge.
+    /// What herdr's "Connect to rustdeck" action runs.
+    Connect,
     /// Run in the foreground.
     Run,
     /// Start in the background unless already running (herdr startup hook).
     Start,
     Stop,
+    /// Stop, then start (picks up a changed config).
+    Restart,
     Status,
 }
 
@@ -133,15 +139,149 @@ fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> R
         tile,
         interval_secs: 2,
     };
-    let text = toml::to_string(&cfg).map_err(|e| e.to_string())?;
+    test_push(&cfg)?;
+    save_config(&cfg)?;
+    if is_running() {
+        restart()?;
+    }
+    Ok(())
+}
+
+fn save_config(cfg: &Config) -> Result<(), String> {
+    let text = toml::to_string(cfg).map_err(|e| e.to_string())?;
     sd_config::atomic::write_atomic_private(&config_file(), text.as_bytes())
         .map_err(|e| e.to_string())?;
     println!("saved {}", config_file().display());
     Ok(())
 }
 
+/// Push the current state once, so a wrong URL, token or firewall shows up
+/// now rather than in a log later.
+fn test_push(cfg: &Config) -> Result<(), String> {
+    let client = LanClient::new(&cfg.url, Some(cfg.token.clone()))?;
+    let state = match herdr_agents() {
+        Ok(a) => summarize(&a),
+        Err(e) => offline(&e),
+    };
+    client.push(&cfg.tile, &state).map_err(|e| {
+        format!(
+            "test push to {} failed: {e}\n\
+             Check: the deck machine's LAN API listens on a reachable address \
+             (streamdeck-cli lan), its allow list and firewall let this machine in, \
+             and the token's scope covers {}.",
+            cfg.url, cfg.tile
+        )
+    })?;
+    println!("test push ok: {} on {}", cfg.tile, cfg.url);
+    Ok(())
+}
+
+fn prompt(q: &str, default: Option<&str>) -> Result<String, String> {
+    use std::io::Write;
+    match default {
+        Some(d) => print!("{q} [{d}]: "),
+        None => print!("{q}: "),
+    }
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    if std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?
+        == 0
+    {
+        return Err("no input".into());
+    }
+    let line = line.trim();
+    Ok(match (line.is_empty(), default) {
+        (true, Some(d)) => d.to_string(),
+        _ => line.to_string(),
+    })
+}
+
+fn connect() -> Result<(), String> {
+    println!("Connect this herdr to a rustdeck daemon.");
+    println!("On the deck's machine, make a token with:");
+    println!("  streamdeck-cli token create --label herdr --scope 'herdr.*'");
+    println!("(or GUI → Tokens). Its LAN API must listen on an address this machine can reach.");
+    println!();
+    let old = load_config().ok();
+    loop {
+        let url = prompt(
+            "rustdeck URL (http://host:20520)",
+            old.as_ref().map(|c| c.url.as_str()),
+        )?;
+        let token = match &old {
+            Some(c) => {
+                let t = prompt("Token (Enter keeps the saved one)", None)?;
+                if t.is_empty() {
+                    c.token.clone()
+                } else {
+                    t
+                }
+            }
+            None => prompt("Token (sd1_…)", None)?,
+        };
+        let tile = prompt(
+            "Tile id (another herdr on the same deck needs its own, e.g. herdr.laptop)",
+            Some(
+                old.as_ref()
+                    .map(|c| c.tile.as_str())
+                    .unwrap_or(DEFAULT_TILE),
+            ),
+        )?;
+        let tile = match TileId::new(tile) {
+            Ok(t) => t,
+            Err(e) => {
+                println!("{e}");
+                continue;
+            }
+        };
+        let cfg = Config {
+            url,
+            token,
+            tile,
+            interval_secs: 2,
+        };
+        match test_push(&cfg) {
+            Ok(()) => {
+                save_config(&cfg)?;
+                restart()?;
+                println!();
+                println!(
+                    "Done. On the deck: Live tiles → Incoming → {} → Put on key…",
+                    cfg.tile
+                );
+                let _ = prompt("Press Enter to close", None);
+                return Ok(());
+            }
+            Err(e) => {
+                println!("{e}");
+                if prompt("Try again? (y/n)", Some("y"))?.to_lowercase() != "y" {
+                    return Err("not connected".into());
+                }
+            }
+        }
+    }
+}
+
+fn restart() -> Result<(), String> {
+    stop()?;
+    // The old bridge holds its lock until it has exited.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while is_running() {
+        if Instant::now() > deadline {
+            return Err("the old bridge didn't stop".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    start()
+}
+
 fn herdr_agents() -> Result<Vec<rustdeck_herdr::Agent>, String> {
-    let out = Command::new("herdr")
+    // Under herdr (startup hook, action, or a bridge they started) herdr says
+    // where its binary is; otherwise it's on PATH.
+    let herdr = std::env::var_os("HERDR_BIN_PATH").unwrap_or_else(|| "herdr".into());
+    let out = Command::new(herdr)
         .args(["agent", "list"])
         .stdin(Stdio::null())
         .output()
@@ -210,6 +350,13 @@ fn is_running() -> bool {
 }
 
 fn start() -> Result<(), String> {
+    // Not set up yet is fine for a startup or event hook: nothing to do.
+    if !config_file().exists() {
+        println!(
+            "not set up yet: run herdr's \"rustdeck: connect\" action, or rustdeck-herdr connect"
+        );
+        return Ok(());
+    }
     load_config()?;
     if is_running() {
         println!("already running");
@@ -279,6 +426,8 @@ fn main() -> ExitCode {
             token,
             key,
         } => setup(url, tile, token, key),
+        Cmd::Connect => connect(),
+        Cmd::Restart => restart(),
         Cmd::Run => run(),
         Cmd::Start => start(),
         Cmd::Stop => stop(),

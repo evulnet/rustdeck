@@ -1,20 +1,21 @@
 # herdr plugin: show on a rustdeck key whether any herdr agent needs you.
 #   green = nothing needs you   yellow = an agent finished   red = an agent is blocked
-# Install from a rustdeck checkout:  herdr plugin link /path/to/rustdeck/integrations/herdr
-# then once:  rustdeck-herdr setup --key 4      (see README.md)
+# Install (needs git and cargo):  herdr plugin install evulnet/rustdeck/integrations/herdr
+# then run its "rustdeck: connect" action once (see README.md).
 id = "evulnet.rustdeck"
 name = "rustdeck"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.9.0"
 description = "Stream Deck key (via rustdeck) that turns yellow/red when a herdr agent needs attention"
 platforms = ["linux", "macos", "windows"]
 
-# Build the bridge from this checkout.
+# Build the bridge from this checkout (only the small rustdeck-herdr crate and
+# what it needs: no device or image code).
 [[build]]
 command = ["cargo", "build", "--release", "--manifest-path", "../../Cargo.toml", "-p", "rustdeck-herdr"]
-platforms = ["linux", "macos", "windows"]
 
-# One-shot per herdr start: starts the bridge in the background unless running.
+# Every herdr start: start the bridge in the background unless it's running
+# (does nothing until it's connected).
 [[startup]]
 command = ["../../target/release/rustdeck-herdr", "start"]
 platforms = ["linux", "macos"]
@@ -23,30 +24,76 @@ platforms = ["linux", "macos"]
 command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "start"]
 platforms = ["windows"]
 
+# Whenever an agent's status changes: make sure the bridge is up, so one that
+# died (or a machine that slept) comes back without a herdr restart.
+[[events]]
+on = "pane.agent_status_changed"
+command = ["../../target/release/rustdeck-herdr", "start"]
+platforms = ["linux", "macos"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "start"]
+platforms = ["windows"]
+
+# "rustdeck: connect": asks for the deck machine's URL and a token, test-pushes,
+# saves, and (re)starts the bridge.
+[[actions]]
+id = "connect"
+title = "rustdeck: connect"
+contexts = ["global", "workspace"]
+command = ["herdr", "plugin", "pane", "open", "--plugin", "evulnet.rustdeck", "--entrypoint", "connect", "--placement", "popup"]
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "connect-windows"
+title = "rustdeck: connect"
+contexts = ["global", "workspace"]
+command = ["herdr", "plugin", "pane", "open", "--plugin", "evulnet.rustdeck", "--entrypoint", "connect-windows", "--placement", "popup"]
+platforms = ["windows"]
+
+[[panes]]
+id = "connect"
+title = "Connect to rustdeck"
+placement = "popup"
+width = "80%"
+height = 24
+command = ["../../target/release/rustdeck-herdr", "connect"]
+platforms = ["linux", "macos"]
+
+[[panes]]
+id = "connect-windows"
+title = "Connect to rustdeck"
+placement = "popup"
+width = "80%"
+height = 24
+command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "connect"]
+platforms = ["windows"]
+
 [[actions]]
 id = "status"
 title = "rustdeck: bridge status"
-contexts = ["workspace"]
+contexts = ["global", "workspace"]
 command = ["../../target/release/rustdeck-herdr", "status"]
 platforms = ["linux", "macos"]
 
 [[actions]]
 id = "status-windows"
 title = "rustdeck: bridge status"
-contexts = ["workspace"]
+contexts = ["global", "workspace"]
 command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "status"]
 platforms = ["windows"]
 
 [[actions]]
 id = "stop"
 title = "rustdeck: stop bridge"
-contexts = ["workspace"]
+contexts = ["global", "workspace"]
 command = ["../../target/release/rustdeck-herdr", "stop"]
 platforms = ["linux", "macos"]
 
 [[actions]]
 id = "stop-windows"
 title = "rustdeck: stop bridge"
-contexts = ["workspace"]
+contexts = ["global", "workspace"]
 command = ["..\\..\\target\\release\\rustdeck-herdr.exe", "stop"]
 platforms = ["windows"]

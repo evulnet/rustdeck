@@ -8,4 +8,4 @@
 
 pub mod direct;
 pub mod gif;
-pub mod lan;
+pub use sd_client as lan;
