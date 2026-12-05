@@ -80,6 +80,14 @@ pub enum IpcRequest {
     Restore {
         path: std::path::PathBuf,
     },
+    /// Move key `from`'s tile to key `to` in profile `profile`; whatever was
+    /// on `to` goes to `from` (a swap; moving onto an empty key just moves).
+    /// A toggle key's current state moves with it.
+    MoveKey {
+        profile: ProfileName,
+        from: u8,
+        to: u8,
+    },
     /// Write one profile and the images it uses to `path` (a profile export).
     ExportProfile {
         name: ProfileName,

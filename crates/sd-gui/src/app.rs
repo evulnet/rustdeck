@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use iced::widget::{
-    button, checkbox, column, container, image as img, pick_list, row, scrollable, slider, space,
-    text, text_editor, text_input, toggler,
+    button, checkbox, column, container, image as img, mouse_area, pick_list, row, scrollable,
+    slider, space, text, text_editor, text_input, toggler,
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use sd_proto::api::TokenInfo;
@@ -194,6 +194,8 @@ pub struct App {
     shot_taken: bool,
     /// A file is being dragged over the window: `Some(key under the cursor)`.
     drag: Option<Option<u8>>,
+    /// A key is being dragged on the grid: (from, key under the cursor).
+    key_drag: Option<(u8, u8)>,
     /// The first file of the current drop was taken (multi-file drops use one).
     drop_taken: bool,
     /// Dropped where we couldn't tell the key: waiting for a click on one.
@@ -258,6 +260,14 @@ pub enum Message {
     Reply(Reply, Result<R, String>),
     Tab(Tab),
     SelectKey(u8),
+    /// The mouse went down / came up / moved over a key on the grid.
+    KeyDown(u8),
+    KeyUp(u8),
+    KeyHover(u8),
+    /// The mouse left the grid (or came up between keys): no drag.
+    GridLeft,
+    /// Move key `from`'s tile to `to` (swapping with what's there).
+    MoveKey(u8, u8),
     Kind(KindChoice),
     Fit(Fit),
     Bg(String),
@@ -633,6 +643,7 @@ impl App {
             ticks: 0,
             shot_taken: false,
             drag: None,
+            key_drag: None,
             drop_taken: false,
             pending_drop: None,
             backup_tokens: true,
@@ -759,6 +770,8 @@ impl App {
                 self.status.as_ref().and_then(|s| s.deck.as_deref()) != Some(d.id.as_str())
             }
             Message::SwitchProfile(_) | Message::CloseRequested(_) => true,
+            // The form reloads after a move: apply or discard first.
+            Message::MoveKey(..) => true,
             _ => false,
         }
     }
@@ -1345,6 +1358,57 @@ impl App {
                         Reply::IconFor(t),
                     );
                 }
+            }
+            Message::KeyDown(k) => {
+                // A placement or a dropped file waits for a plain click.
+                if self.placing.is_none() && self.pending_drop.is_none() {
+                    self.key_drag = Some((k, k));
+                }
+            }
+            Message::KeyHover(k) => {
+                if let Some((_, over)) = &mut self.key_drag {
+                    *over = k;
+                }
+            }
+            Message::GridLeft => self.key_drag = None,
+            Message::KeyUp(k) => {
+                return match self.key_drag.take() {
+                    Some((from, _)) if from != k => self.update(Message::MoveKey(from, k)),
+                    _ => self.update(Message::SelectKey(k)),
+                };
+            }
+            Message::MoveKey(from, to) => {
+                let Some(p) = &self.profile else {
+                    return Task::none();
+                };
+                if p.tile(from).is_none() {
+                    return Task::none(); // dragging an empty key moves nothing
+                }
+                let what = if p.tile(to).is_some() {
+                    format!("swapped keys {from} and {to}")
+                } else {
+                    format!("moved key {from} to {to}")
+                };
+                let name = p.name.clone();
+                // Locally too, so the form still matches its key until the
+                // daemon's copy arrives.
+                if let Some(p) = &mut self.profile {
+                    p.move_key(from, to);
+                }
+                self.selected = match self.selected {
+                    Some(k) if k == from => Some(to),
+                    Some(k) if k == to => Some(from),
+                    s => s,
+                };
+                self.notice = Some(what);
+                return ask(
+                    Q::MoveKey {
+                        profile: name,
+                        from,
+                        to,
+                    },
+                    Reply::Saved("key moved"),
+                );
             }
             Message::SelectKey(k)
                 if self.selected == Some(k)
@@ -2475,19 +2539,34 @@ impl App {
                         .into(),
                 };
                 let selected = self.selected == Some(k);
-                let target = self.drag == Some(Some(k));
-                let b = button(face)
-                    .padding(3)
-                    .on_press(Message::SelectKey(k))
-                    .style(move |t: &Theme, s| {
-                        if target {
-                            button::success(t, button::Status::Hovered)
-                        } else if selected {
-                            button::primary(t, s)
-                        } else {
-                            button::secondary(t, s)
-                        }
-                    });
+                let moving = self.key_drag;
+                // A file dragged over it, or a key dragged onto it.
+                let target = self.drag == Some(Some(k))
+                    || moving.is_some_and(|(from, over)| over == k && from != k);
+                let dragged = moving.is_some_and(|(from, over)| from == k && over != k);
+                let b = mouse_area(container(face).padding(3).style(move |t: &Theme| {
+                    let p = t.extended_palette();
+                    let bg = if target {
+                        p.success.base.color
+                    } else if dragged {
+                        p.primary.weak.color
+                    } else if selected {
+                        p.primary.base.color
+                    } else {
+                        p.secondary.base.color
+                    };
+                    container::Style::default()
+                        .background(bg)
+                        .border(iced::border::rounded(2))
+                }))
+                .on_press(Message::KeyDown(k))
+                .on_release(Message::KeyUp(k))
+                .on_enter(Message::KeyHover(k))
+                .interaction(if self.key_drag.is_some_and(|(f, o)| f != o) {
+                    iced::mouse::Interaction::Grabbing
+                } else {
+                    iced::mouse::Interaction::Pointer
+                });
                 line = line.push(container(b).id(drop::key_id(k)));
             }
             grid = grid.push(line);
@@ -2512,13 +2591,26 @@ impl App {
                 Some(Some(k)) => format!("Release to put the image on key {k}."),
                 Some(None) if drop::cursor_supported() => "Drag onto the key it goes on.".into(),
                 Some(None) => "Drop it, then click the key it goes on.".into(),
-                None => {
-                    "Click a key to edit it. Drop an image file onto a key to put it there.".into()
-                }
+                None => match self.key_drag {
+                    Some((from, over)) if from != over => {
+                        if self.profile.as_ref().is_some_and(|p| p.tile(over).is_some()) {
+                            format!("Release to swap keys {from} and {over}.")
+                        } else {
+                            format!("Release to move key {from} to {over}.")
+                        }
+                    }
+                    _ => "Click a key to edit it; drag it onto another key to move it (onto a used key: swap). Drop an image file onto a key to put it there.".into(),
+                },
             };
-            text(t).size(12).into()
+            text(t)
+                .size(12)
+                .width(Length::Fixed(f32::from(cols) * (KEY_PX + 14.0)))
+                .into()
         };
         let profile_press = self.profile.as_ref().map(|p| p.press_feedback);
+        let grid = mouse_area(grid)
+            .on_exit(Message::GridLeft)
+            .on_release(Message::GridLeft);
         let left = column![
             text("Device").size(18),
             grid,
@@ -4137,6 +4229,52 @@ mod tests {
         let _ = a.update(Message::ApplyAndGo);
         assert!(a.error.is_some() && a.leaving.is_none(), "stays to fix it");
         assert!(a.after_save.is_none());
+    }
+
+    #[test]
+    fn a_click_selects_and_a_drag_moves_the_key() {
+        let mut a = app_with_tiles();
+        let _ = a.update(Message::KeyDown(2));
+        let _ = a.update(Message::KeyUp(2));
+        assert_eq!(
+            a.selected,
+            Some(2),
+            "press and release on one key is a click"
+        );
+
+        let _ = a.update(Message::KeyDown(2));
+        let _ = a.update(Message::KeyHover(4));
+        assert_eq!(a.key_drag, Some((2, 4)));
+        let _ = a.update(Message::KeyUp(4));
+        assert_eq!(a.key_drag, None);
+        assert_eq!(a.notice.as_deref(), Some("moved key 2 to 4"));
+        assert_eq!(a.selected, Some(4), "the selection follows the tile");
+
+        // Dragging an empty key does nothing; leaving the grid cancels a drag.
+        a.notice = None;
+        let _ = a.update(Message::KeyDown(0));
+        let _ = a.update(Message::KeyUp(3));
+        assert_eq!(a.notice, None);
+        let _ = a.update(Message::KeyDown(1));
+        let _ = a.update(Message::GridLeft);
+        let _ = a.update(Message::KeyUp(2));
+        assert_eq!(a.notice, None);
+        assert_eq!(
+            a.selected,
+            Some(2),
+            "a release after leaving is just a click"
+        );
+    }
+
+    #[test]
+    fn moving_a_key_with_unapplied_changes_asks_first() {
+        let mut a = app_with_tiles();
+        a.form.label_text = "Edited".into();
+        let _ = a.update(Message::KeyDown(2));
+        let _ = a.update(Message::KeyUp(1));
+        assert!(a.leaving.is_some());
+        assert_eq!(a.selected, Some(1));
+        assert_eq!(a.form.label_text, "Edited");
     }
 
     #[test]

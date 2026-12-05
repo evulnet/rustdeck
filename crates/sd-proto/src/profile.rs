@@ -157,6 +157,18 @@ impl Profile {
         std::time::Duration::from_millis(u64::from(ms))
     }
 
+    /// Put key `from`'s tile on key `to`, and `to`'s (if any) on `from`.
+    pub fn move_key(&mut self, from: u8, to: u8) {
+        for t in &mut self.tiles {
+            if t.key == from {
+                t.key = to;
+            } else if t.key == to {
+                t.key = from;
+            }
+        }
+        self.tiles.sort_by_key(|t| t.key);
+    }
+
     /// Insert or replace the tile on `tile.key`; keeps tiles sorted by key.
     pub fn set_tile(&mut self, tile: Tile) {
         self.tiles.retain(|t| t.key != tile.key);
@@ -963,5 +975,20 @@ action = { type = "command", argv = ["notify-send", "hi"] }
         assert!(p.tile(3).unwrap().label.is_some());
         p.clear_tile(1);
         assert_eq!(p.tiles.len(), 1);
+        // Moving onto an empty key moves; onto a used one swaps.
+        p.set_tile(Tile::visual(5));
+        p.move_key(3, 0);
+        assert_eq!(
+            p.tiles.iter().map(|t| t.key).collect::<Vec<_>>(),
+            vec![0, 5]
+        );
+        assert!(p.tile(0).unwrap().label.is_some());
+        p.move_key(5, 0);
+        assert_eq!(
+            p.tiles.iter().map(|t| t.key).collect::<Vec<_>>(),
+            vec![0, 5]
+        );
+        assert!(p.tile(5).unwrap().label.is_some());
+        assert!(p.tile(0).unwrap().label.is_none());
     }
 }

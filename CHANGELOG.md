@@ -124,6 +124,9 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
 - Settings → Profiles → Export… / Import….
 - Settings → Sources: list, edit, remove and add built-in sources; a live
   tile's inspector says when a source feeds it.
+- Drag a key onto another on the grid to move it (onto a used key: swap).
+  The tile keeps its actions, toggle state and live id; unapplied edits are
+  asked about first.
 - Settings → Idle, Settings → LAN API → Allow from, Settings → Backup.
 - Rules editor with a test box and labelled Background / Text colour / Title /
   Icon / Icon tint fields; the text-colour picker previews on a sample title.
@@ -165,7 +168,8 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
 - `live`: every live id pushed or shown, with when, which token, which keys,
   and stale marks.
 - `idle --after N --to P | --off`.
-- `profile delete|export|import` (`--as`, `--replace`).
+- `profile delete|export|import` (`--as`, `--replace`), and
+  `profile move-key FROM TO [--profile]`.
 - `source list|add|remove` (`--http URL` / `--clock` / `--cpu` / `--memory` /
   `--disk [PATH]`, with `--value`, `--header`, `--line`, `--max`, `--time`,
   `--date`, `--title`, `--every`).

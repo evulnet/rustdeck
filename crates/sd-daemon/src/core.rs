@@ -1266,6 +1266,43 @@ impl Daemon {
                 };
                 self.apply_profile(c, profile, keys)
             }
+            IpcRequest::MoveKey { profile, from, to } => {
+                let mut c = self.core();
+                let keys = match &deck {
+                    Some(_) => c.decks[idx!(c)].kind.key_count(),
+                    None => c.keys_for(&profile),
+                };
+                if from >= keys || to >= keys {
+                    return err(format!("keys are 0..{keys}"));
+                }
+                let mut p = match c.decks.iter().find(|d| d.profile.name == profile) {
+                    Some(d) => d.profile.clone(),
+                    None => match c.profiles.load(&profile) {
+                        Ok(p) => p,
+                        Err(e) => return err(e),
+                    },
+                };
+                if from == to {
+                    return IpcResponse::Ok;
+                }
+                p.move_key(from, to);
+                if let Err(e) = p.validate(keys) {
+                    return err(e);
+                }
+                // Toggle states are kept per (deck, profile, key): follow the tiles.
+                let moved: Vec<_> = c
+                    .toggled
+                    .iter()
+                    .filter(|(_, pr, k)| pr == profile.as_str() && (*k == from || *k == to))
+                    .cloned()
+                    .collect();
+                for (d, pr, k) in moved {
+                    c.toggled.remove(&(d.clone(), pr.clone(), k));
+                    c.toggled.insert((d, pr, if k == from { to } else { from }));
+                }
+                c.live_dirty = true;
+                self.apply_profile(c, p, keys)
+            }
             IpcRequest::DeleteProfile { name } => {
                 let c = self.core();
                 if let Some(user) = c.profile_user(&name) {

@@ -298,6 +298,14 @@ enum ProfileCmd {
         #[arg(long)]
         replace: bool,
     },
+    /// Move key FROM's tile to key TO; what was on TO goes to FROM.
+    MoveKey {
+        from: u8,
+        to: u8,
+        /// The profile (default: the one the deck shows).
+        #[arg(long)]
+        profile: Option<ProfileName>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -788,6 +796,21 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Profile(ProfileCmd::Switch { name }) => {
             daemon(IpcRequest::SwitchProfile { name: name.clone() })?;
             println!("switched to {name}");
+        }
+        Cmd::Profile(ProfileCmd::MoveKey { from, to, profile }) => {
+            let profile = match profile {
+                Some(p) => p,
+                None => match daemon(IpcRequest::GetProfile { name: None })? {
+                    IpcResponse::Profile { profile } => profile.name,
+                    r => return Err(format!("unexpected reply {r:?}")),
+                },
+            };
+            daemon(IpcRequest::MoveKey {
+                profile: profile.clone(),
+                from,
+                to,
+            })?;
+            println!("{profile}: key {from} → {to}");
         }
         Cmd::Profile(ProfileCmd::Delete { name }) => {
             daemon(IpcRequest::DeleteProfile { name: name.clone() })?;

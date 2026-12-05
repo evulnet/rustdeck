@@ -97,6 +97,9 @@ may call it: `streamdeck-cli lan --listen 192.0.2.5:20520 --allow 192.0.2.7`
 (addresses or CIDR ranges, checked before the token; loopback always may;
 `--allow-any` removes the list). The GUI has the same under Settings → LAN API.
 
+In the GUI, drag a key onto another to move it there (onto a used key, the
+two swap), or `streamdeck-cli profile move-key 3 7`.
+
 No deck handy? `streamdeckd --mock --mock-dump /tmp/keys` simulates one and
 writes a PNG per key.
 

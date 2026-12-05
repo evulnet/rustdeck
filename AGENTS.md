@@ -9,8 +9,9 @@ GitHub-hosted, **public** (Nick confirmed 2026-12-04), org `evulnet`, repo
 full workspace tests + secret scan) must be green before any push or handoff.
 Browser tier: N/A, there's no web UI. The iced GUI is covered by unit tests (form,
 crop math), daemon IPC tests, and headless screenshots under Xvfb (below);
-mouse interaction (crop drag/zoom, file drop) needs a manual check after any change
-to it.
+mouse interaction (crop drag/zoom, file drop, dragging keys on the grid) needs a
+manual check after any change to it (crop and file drop verified by Nick on Windows
+2026-12-05; key dragging not yet).
 Hardware tier needs a physical deck: `STREAMDECK_HW_TEST=1 cargo test -p sd-hw`
 — a skip is not a pass; run it on the box that has the deck before calling
 `sd-hw` done.

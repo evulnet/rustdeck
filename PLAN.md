@@ -368,9 +368,11 @@ what you see is what the daemon has.
   fight. Readings go through `push_live` like a LAN push, so rules, stale
   marking and the incoming list work unchanged. HTTP polls at most every 5 s,
   with a 10 s timeout and a 1 MiB reply cap.
-- **Roadmap (asked for, not started).**
-  - GUI: drag keys on the grid to move them (drop on another key swaps the two),
-    keeping actions, toggles and live ids with the tile.
+- **Moving keys** (2026-12-05): drag a key onto another on the GUI grid
+  (onto a used key: swap), or `streamdeck-cli profile move-key`. One IPC
+  request (`MoveKey`), so the daemon moves a toggle key's current state with
+  the tile. Not yet tried with a real mouse on Windows.
+- **Roadmap:** everything asked for so far is done.
 
 ## 9. Non-goals (v1)
 

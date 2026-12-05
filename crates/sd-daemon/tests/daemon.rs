@@ -479,6 +479,36 @@ async fn a_toggle_key_flips_its_look_and_action() {
     until([0, 0, 200]).await;
     press();
     until([200, 0, 0]).await;
+
+    // Moving the key (here, swapping it with key 7's) keeps it toggled.
+    let R::Profile { mut profile } = h.ipc(Q::GetProfile { name: None }).await else {
+        panic!()
+    };
+    profile.set_tile(labelled(7, "seven"));
+    h.ok(Q::PutProfile { profile }).await;
+    h.ok(Q::MoveKey {
+        profile: ProfileName::default(),
+        from: 2,
+        to: 7,
+    })
+    .await;
+    let R::Profile { profile } = h.ipc(Q::GetProfile { name: None }).await else {
+        panic!()
+    };
+    assert!(profile.tile(7).unwrap().toggle.is_some());
+    assert!(profile.tile(2).unwrap().label.is_some());
+    let core = h.running.as_ref().unwrap().daemon.clone();
+    let toggled: Vec<u8> = core.core().toggled.iter().map(|(_, _, k)| *k).collect();
+    assert_eq!(toggled, vec![7]);
+    assert!(matches!(
+        h.ipc(Q::MoveKey {
+            profile: ProfileName::default(),
+            from: 2,
+            to: 15,
+        })
+        .await,
+        R::Error { .. }
+    ));
 }
 
 #[tokio::test]
