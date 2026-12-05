@@ -288,7 +288,8 @@ what you see is what the daemon has.
 - **M5 — also (Nick, 2026-12-05):** animated previews in the GUI (grid,
   inspector, crop dialog, trim prompt with its loop seam); a press no longer
   restarts a key's animation. Daemon reconnects/repaints after system sleep
-  (wall-clock gap); **a real sleep/wake on the Windows box is still untested.**
+  (wall-clock gap). **Verified 2026-12-05** on the Windows box: the USB handle
+  survived sleep without an error, the gap check fired and every key came back.
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on
   those machines), tray icon / autostart, per-model geometry for Mini/XL.
 
