@@ -154,10 +154,12 @@ pub struct App {
     live_list: Vec<sd_proto::ipc::LiveInfo>,
     /// Waiting for a key click to put this live id on.
     placing: Option<TileId>,
-    /// The window asked to close while a key had unapplied changes.
-    quit_prompt: Option<iced::window::Id>,
-    /// Quit once the pending save succeeds.
-    quit_after_save: bool,
+    /// Something that would throw away the inspector's unapplied changes
+    /// (another key, deck or profile, or closing the window), held while
+    /// the user decides.
+    leaving: Option<Box<Message>>,
+    /// Carry on with this once the pending save succeeds.
+    after_save: Option<Box<Message>>,
     /// `lan.allow` as typed: comma-separated.
     lan_allow: String,
     /// The profile's cooldown as typed (ms).
@@ -326,9 +328,10 @@ pub enum Message {
     PlaceLive(TileId),
     /// The window's close button (or Alt+F4, or the OS logging out).
     CloseRequested(iced::window::Id),
-    /// From the unsaved-changes prompt.
-    ApplyAndQuit,
-    QuitAnyway,
+    /// From the unsaved-changes prompt: apply, then carry on with what was
+    /// asked; throw the changes away, then carry on; or stay.
+    ApplyAndGo,
+    DiscardAndGo,
     KeepEditing,
     CancelPlace,
     BackupTokens(bool),
@@ -473,8 +476,8 @@ impl App {
             deck_names: HashMap::new(),
             live_list: Vec::new(),
             placing: None,
-            quit_prompt: None,
-            quit_after_save: false,
+            leaving: None,
+            after_save: None,
             lan_allow: String::new(),
             profile_cooldown: String::new(),
             trim: None,
@@ -597,6 +600,20 @@ impl App {
         match f.to_tile(key, self.existing_env(key)) {
             Ok(t) if t == saved => None,
             _ => Some(key),
+        }
+    }
+
+    /// Whether `msg` would replace the inspector's form with something else.
+    fn discards_edits(&self, msg: &Message) -> bool {
+        match msg {
+            Message::SelectKey(k) => self.selected != Some(*k),
+            // Even on the same key: the dropped image restarts its form.
+            Message::DropOn(_, Some(_)) => true,
+            Message::SelectDeck(d) => {
+                self.status.as_ref().and_then(|s| s.deck.as_deref()) != Some(d.id.as_str())
+            }
+            Message::SwitchProfile(_) | Message::CloseRequested(_) => true,
+            _ => false,
         }
     }
 
@@ -1027,6 +1044,10 @@ impl App {
     }
 
     fn update_inner(&mut self, msg: Message) -> Task<Message> {
+        if self.discards_edits(&msg) && self.unsaved_changes().is_some() {
+            self.leaving = Some(Box::new(msg));
+            return Task::none();
+        }
         match msg {
             Message::Tick => {
                 // "…" marks work in progress; that notice stays until it's done.
@@ -1071,29 +1092,25 @@ impl App {
                     return ask(Q::ListLive, Reply::Live);
                 }
             }
-            Message::CloseRequested(id) => {
-                if self.unsaved_changes().is_some() {
-                    self.quit_prompt = Some(id);
-                } else {
-                    return iced::window::close(id);
+            // Only reached with nothing unapplied (see `discards_edits`).
+            Message::CloseRequested(id) => return iced::window::close(id),
+            Message::KeepEditing => self.leaving = None,
+            Message::DiscardAndGo => {
+                if let Some(next) = self.leaving.take() {
+                    self.load_form();
+                    return self.update(*next);
                 }
             }
-            Message::KeepEditing => self.quit_prompt = None,
-            Message::QuitAnyway => {
-                if let Some(id) = self.quit_prompt.take() {
-                    return iced::window::close(id);
+            Message::ApplyAndGo => {
+                if let Some(next) = self.leaving.take() {
+                    self.error = None;
+                    let t = self.save_tile();
+                    if self.error.is_none() {
+                        self.after_save = Some(next);
+                    }
+                    // Else it didn't parse: stay, so the error can be fixed.
+                    return t;
                 }
-            }
-            Message::ApplyAndQuit => {
-                self.quit_after_save = true;
-                self.error = None;
-                let t = self.save_tile();
-                if self.error.is_some() {
-                    // Didn't parse: stay, so the error can be fixed.
-                    self.quit_after_save = false;
-                    self.quit_prompt = None;
-                }
-                return t;
             }
             Message::PlaceLive(id) => {
                 self.notice = Some(format!("Click an empty key to show {id} on it."));
@@ -1129,6 +1146,13 @@ impl App {
             },
             Message::LiveIconPicked(None) => {}
             Message::ClearLiveIcon => self.form.image = None,
+            Message::SelectKey(k)
+                if self.selected == Some(k)
+                    && self.placing.is_none()
+                    && self.pending_drop.is_none() =>
+            {
+                // Already editing it: keep the form as it is.
+            }
             Message::SelectKey(k) => {
                 if let Some(id) = self.placing.take() {
                     if self.profile.as_ref().and_then(|p| p.tile(k)).is_some() {
@@ -1720,14 +1744,14 @@ impl App {
             }
             (Reply::Profiles, R::Profiles { names, .. }) => self.profiles = names,
             (Reply::Saved(what), R::Ok) => {
-                if self.quit_after_save {
-                    if let Some(id) = self.quit_prompt.take() {
-                        return iced::window::close(id);
-                    }
-                }
                 self.notice = Some(what.to_string());
                 self.error = None;
-                return self.reload_all();
+                let reload = self.reload_all();
+                if let Some(next) = self.after_save.take() {
+                    let go = self.update(*next);
+                    return Task::batch([reload, go]);
+                }
+                return reload;
             }
             (Reply::Uploaded(key, _), R::Asset { id }) => {
                 self.notice = None;
@@ -1851,18 +1875,27 @@ impl App {
             );
         }
         let tabs = tabs.push(text(self.status_line()).size(13));
-        let body: Element<_> = if self.quit_prompt.is_some() {
+        let body: Element<_> = if let Some(next) = &self.leaving {
             let key = self.selected.map(|k| k.to_string()).unwrap_or_default();
+            let (doing, go) = match next.as_ref() {
+                Message::CloseRequested(_) => ("quit".to_string(), "quit"),
+                Message::SelectKey(k) | Message::DropOn(_, Some(k)) => {
+                    (format!("go to key {k}"), "switch")
+                }
+                Message::SelectDeck(d) => (format!("switch to {}", d.label), "switch"),
+                Message::SwitchProfile(n) => (format!("switch to profile {n}"), "switch"),
+                _ => ("carry on".to_string(), "continue"),
+            };
             container(
                 column![
                     text("Unsaved changes").size(18),
                     text(format!(
-                        "Key {key} has changes you haven't applied. Quit anyway and they're lost."
+                        "Key {key} has changes you haven't applied. If you {doing} now, they're lost."
                     )),
                     row![
-                        button("Apply and quit").on_press(Message::ApplyAndQuit),
-                        button("Quit without applying")
-                            .on_press(Message::QuitAnyway)
+                        button(text(format!("Apply and {go}"))).on_press(Message::ApplyAndGo),
+                        button("Discard changes")
+                            .on_press(Message::DiscardAndGo)
                             .style(button::danger),
                         button("Keep editing")
                             .on_press(Message::KeepEditing)
@@ -2966,37 +2999,48 @@ mod tests {
             .contains("washed"));
     }
 
-    #[test]
-    fn quitting_with_unapplied_changes_asks_first() {
+    fn app_with_tiles() -> App {
         let mut a = app();
         let mut p = Profile::new(sd_proto::ProfileName::default());
-        p.set_tile(sd_proto::Tile {
-            key: 1,
-            content: Content::default_visual(),
-            label: Some(sd_proto::Label::new("Hi")),
-            action: Some(sd_proto::Action::Command {
-                argv: vec!["notify-send".into(), "hi".into()],
-                shell: false,
-                cwd: None,
-                env: Default::default(),
-                timeout_secs: 10,
-            }),
-            press_feedback: None,
-            cooldown_ms: None,
-        });
+        for key in [1, 2] {
+            p.set_tile(sd_proto::Tile {
+                key,
+                content: Content::default_visual(),
+                label: Some(sd_proto::Label::new("Hi")),
+                action: Some(sd_proto::Action::Command {
+                    argv: vec!["notify-send".into(), "hi".into()],
+                    shell: false,
+                    cwd: None,
+                    env: Default::default(),
+                    timeout_secs: 10,
+                }),
+                press_feedback: None,
+                cooldown_ms: None,
+            });
+        }
         a.profile = Some(p);
         let _ = a.update(Message::SelectKey(1));
+        a
+    }
+
+    #[test]
+    fn quitting_with_unapplied_changes_asks_first() {
+        let mut a = app_with_tiles();
         assert_eq!(a.unsaved_changes(), None, "just loaded");
         let id = iced::window::Id::unique();
         let _ = a.update(Message::CloseRequested(id));
-        assert!(a.quit_prompt.is_none(), "nothing to lose: closes");
+        assert!(a.leaving.is_none(), "nothing to lose: closes");
 
         a.form.label_text = "Hello".into();
         assert_eq!(a.unsaved_changes(), Some(1));
         let _ = a.update(Message::CloseRequested(id));
-        assert_eq!(a.quit_prompt, Some(id));
+        assert!(matches!(
+            a.leaving.as_deref(),
+            Some(Message::CloseRequested(_))
+        ));
         let _ = a.update(Message::KeepEditing);
-        assert!(a.quit_prompt.is_none());
+        assert!(a.leaving.is_none());
+        assert_eq!(a.form.label_text, "Hello", "edits kept");
 
         // Applying clears it; a form that doesn't parse counts as a change.
         let _ = a.update(Message::Apply);
@@ -3004,11 +3048,73 @@ mod tests {
         a.form.bg = "not a colour".into();
         assert_eq!(a.unsaved_changes(), Some(1));
         let _ = a.update(Message::CloseRequested(id));
-        let _ = a.update(Message::ApplyAndQuit);
-        assert!(
-            a.error.is_some() && a.quit_prompt.is_none(),
-            "stays to fix it"
+        let _ = a.update(Message::ApplyAndGo);
+        assert!(a.error.is_some() && a.leaving.is_none(), "stays to fix it");
+        assert!(a.after_save.is_none());
+    }
+
+    #[test]
+    fn switching_keys_with_unapplied_changes_asks_first() {
+        let mut a = app_with_tiles();
+        a.form.label_text = "Edited".into();
+        let _ = a.update(Message::SelectKey(1));
+        assert_eq!(
+            a.form.label_text, "Edited",
+            "clicking the same key keeps edits"
         );
+        assert!(a.leaving.is_none());
+
+        let _ = a.update(Message::SelectKey(2));
+        assert_eq!(a.selected, Some(1), "held until the user decides");
+        assert!(a.leaving.is_some());
+        let _ = a.update(Message::DiscardAndGo);
+        assert_eq!(a.selected, Some(2));
+        assert_eq!(a.form.label_text, "Hi");
+        assert_eq!(
+            a.profile
+                .as_ref()
+                .unwrap()
+                .tile(1)
+                .unwrap()
+                .label
+                .as_ref()
+                .unwrap()
+                .text,
+            "Hi",
+            "discarded, not saved"
+        );
+
+        // Apply and switch: saved locally now, the switch waits for the reply.
+        a.form.label_text = "Two".into();
+        let _ = a.update(Message::SelectKey(1));
+        let _ = a.update(Message::ApplyAndGo);
+        assert_eq!(
+            a.profile
+                .as_ref()
+                .unwrap()
+                .tile(2)
+                .unwrap()
+                .label
+                .as_ref()
+                .unwrap()
+                .text,
+            "Two"
+        );
+        assert!(matches!(
+            a.after_save.as_deref(),
+            Some(Message::SelectKey(1))
+        ));
+        let _ = a.update(Message::Reply(Reply::Saved("saved"), Ok(R::Ok)));
+        assert_eq!(a.selected, Some(1));
+        assert!(a.after_save.is_none());
+
+        // Switching profile is guarded too.
+        a.form.label_text = "Three".into();
+        let _ = a.update(Message::SwitchProfile(sd_proto::ProfileName::default()));
+        assert!(matches!(
+            a.leaving.as_deref(),
+            Some(Message::SwitchProfile(_))
+        ));
     }
 
     #[test]
