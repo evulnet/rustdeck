@@ -4,6 +4,9 @@ An example LAN-API client: one Stream Deck key that shows whether any
 [herdr](https://herdr.dev) agent needs your attention. One deck can show
 several herdrs: give each its own tile id.
 
+The key's title is the herdr machine's name, so several herdrs on one deck
+can be told apart.
+
 | key | meaning |
 |---|---|
 | **green** "3 working" / "2 idle" | nothing needs you |
@@ -57,8 +60,10 @@ service. The config (URL and token) lives in `<rustdeck config>/herdr-bridge.tom
 Without herdr's action: `rustdeck-herdr connect` (interactive) or
 `rustdeck-herdr setup --url http://deck-host:20520 --token sd1_…`.
 
-**Two herdrs, one deck**: on the second, use a different tile id so they get a
-key each: `rustdeck-herdr setup --url … --token … --tile herdr.laptop`.
+**Several herdrs, one deck**: each key is titled with its machine's host name
+(e.g. "laptop"), and `connect` suggests a tile id per machine
+(`herdr.laptop`), so each herdr gets its own key. `connect` asks for both;
+change the title with `rustdeck-herdr setup … --name <title>`.
 
 ## On the deck's own machine
 

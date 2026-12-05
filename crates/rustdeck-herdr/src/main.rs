@@ -6,7 +6,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use rustdeck_herdr::{offline, parse_agent_list, summarize};
+use rustdeck_herdr::{
+    default_tile_for, machine_name, offline, parse_agent_list, summarize, titled,
+};
 use sd_client::{default_url, LanClient};
 use sd_config::ipc::IpcClient;
 use sd_config::Paths;
@@ -43,6 +45,9 @@ enum Cmd {
         /// Put the live tile on this key of the active profile.
         #[arg(long)]
         key: Option<u8>,
+        /// Title on the key (default: this machine's host name).
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Interactive: ask for the rustdeck URL and a token made on the deck's
     /// machine, check them with a test push, save, and (re)start the bridge.
@@ -63,8 +68,26 @@ struct Config {
     url: String,
     token: String,
     tile: TileId,
+    /// Shown as the key's title; default: this machine's host name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     #[serde(default = "two")]
     interval_secs: u64,
+}
+
+impl Config {
+    fn name(&self) -> String {
+        self.name.clone().unwrap_or_else(machine_name)
+    }
+
+    /// The state to push now.
+    fn state(&self) -> TileState {
+        let s = match herdr_agents() {
+            Ok(a) => summarize(&a),
+            Err(e) => offline(&e),
+        };
+        titled(s, &self.name())
+    }
 }
 
 fn two() -> u64 {
@@ -98,7 +121,13 @@ fn ipc(req: IpcRequest) -> Result<IpcResponse, String> {
     }
 }
 
-fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> Result<(), String> {
+fn setup(
+    url: String,
+    tile: TileId,
+    token: Option<String>,
+    key: Option<u8>,
+    name: Option<String>,
+) -> Result<(), String> {
     let token = match token {
         Some(t) => t,
         None => match ipc(IpcRequest::CreateToken {
@@ -137,6 +166,7 @@ fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> R
         url,
         token,
         tile,
+        name,
         interval_secs: 2,
     };
     test_push(&cfg)?;
@@ -159,10 +189,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
 /// now rather than in a log later.
 fn test_push(cfg: &Config) -> Result<(), String> {
     let client = LanClient::new(&cfg.url, Some(cfg.token.clone()))?;
-    let state = match herdr_agents() {
-        Ok(a) => summarize(&a),
-        Err(e) => offline(&e),
-    };
+    let state = cfg.state();
     client.push(&cfg.tile, &state).map_err(|e| {
         format!(
             "test push to {} failed: {e}\n\
@@ -221,13 +248,19 @@ fn connect() -> Result<(), String> {
             }
             None => prompt("Token (sd1_…)", None)?,
         };
-        let tile = prompt(
-            "Tile id (another herdr on the same deck needs its own, e.g. herdr.laptop)",
+        let host = machine_name();
+        let name = prompt(
+            "Name on the key, to tell this herdr from others",
             Some(
-                old.as_ref()
-                    .map(|c| c.tile.as_str())
-                    .unwrap_or(DEFAULT_TILE),
+                &old.as_ref()
+                    .map(|c| c.name())
+                    .unwrap_or_else(|| host.clone()),
             ),
+        )?;
+        let fresh_tile = default_tile_for(&host);
+        let tile = prompt(
+            "Tile id (each herdr on a deck needs its own)",
+            Some(old.as_ref().map(|c| c.tile.as_str()).unwrap_or(&fresh_tile)),
         )?;
         let tile = match TileId::new(tile) {
             Ok(t) => t,
@@ -240,6 +273,8 @@ fn connect() -> Result<(), String> {
             url,
             token,
             tile,
+            // The host name is the default anyway: only save a chosen name.
+            name: (name.trim() != host).then(|| name.trim().to_string()),
             interval_secs: 2,
         };
         match test_push(&cfg) {
@@ -310,10 +345,7 @@ fn run() -> Result<(), String> {
     eprintln!("rustdeck-herdr: {} -> {}", cfg.tile, cfg.url);
     let mut last: Option<(TileState, Instant)> = None;
     loop {
-        let state = match herdr_agents() {
-            Ok(a) => summarize(&a),
-            Err(e) => offline(&e),
-        };
+        let state = cfg.state();
         let due = match &last {
             Some((s, at)) => *s != state || at.elapsed() >= KEEPALIVE,
             None => true,
@@ -425,7 +457,8 @@ fn main() -> ExitCode {
             tile,
             token,
             key,
-        } => setup(url, tile, token, key),
+            name,
+        } => setup(url, tile, token, key, name),
         Cmd::Connect => connect(),
         Cmd::Restart => restart(),
         Cmd::Run => run(),
@@ -435,7 +468,7 @@ fn main() -> ExitCode {
             let running = is_running();
             println!("{}", if running { "running" } else { "not running" });
             match load_config() {
-                Ok(c) => println!("tile {} -> {}", c.tile, c.url),
+                Ok(c) => println!("tile {} (\"{}\") -> {}", c.tile, c.name(), c.url),
                 Err(e) => println!("{e}"),
             }
             Ok(())

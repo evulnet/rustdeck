@@ -211,9 +211,67 @@ pub fn offline(reason: &str) -> TileState {
     }
 }
 
+/// This machine's short host name (`laptop` from `laptop.lan`), for the
+/// key's title, so several herdrs on one deck can be told apart.
+pub fn machine_name() -> String {
+    let raw = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| {
+            let out = std::process::Command::new("hostname").output().ok()?;
+            String::from_utf8(out.stdout).ok()
+        })
+        .unwrap_or_default();
+    let short = raw.trim().split('.').next().unwrap_or("").to_string();
+    if short.is_empty() {
+        "herdr".into()
+    } else {
+        short
+    }
+}
+
+/// A tile id for this machine: `herdr.<host>`, lowercased, with anything a
+/// tile id can't hold dropped.
+pub fn default_tile_for(name: &str) -> String {
+    let host: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    if host.is_empty() {
+        "herdr.agents".into()
+    } else {
+        format!("herdr.{host}")
+    }
+}
+
+/// Longest title that still reads on a 72-pixel key.
+pub const MAX_TITLE_CHARS: usize = 12;
+
+/// `state` with `name` as its title (shortened to fit a key).
+pub fn titled(mut state: TileState, name: &str) -> TileState {
+    let name = name.trim();
+    if !name.is_empty() {
+        state.title = Some(name.chars().take(MAX_TITLE_CHARS).collect());
+    }
+    state
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_machine_gets_its_own_title_and_tile() {
+        assert_eq!(default_tile_for("LapTop"), "herdr.laptop");
+        assert_eq!(default_tile_for("my box!"), "herdr.mybox");
+        assert_eq!(default_tile_for("!!"), "herdr.agents");
+        assert!(sd_proto::TileId::new(default_tile_for(&machine_name())).is_ok());
+        let s = titled(summarize(&[]), "a-very-long-hostname");
+        assert_eq!(s.title.as_deref(), Some("a-very-long-"));
+        assert_eq!(titled(offline("x"), " ").title.as_deref(), Some("herdr"));
+    }
 
     fn list(statuses: &[(&str, &str)]) -> Vec<Agent> {
         let agents: Vec<String> = statuses
