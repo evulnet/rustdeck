@@ -1,0 +1,70 @@
+# Push a tag `vX.Y.Z` (matching the workspace version) to build the Windows
+# zip and open a DRAFT release with it and the filled-in winget manifests.
+# Nothing is published until someone reviews the draft and clicks Publish.
+# Run it by hand (Actions → release → Run workflow) for a dry run: the same
+# zip and manifests as build artifacts, and no release.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Static C runtime: the exes then don't need the VC++ redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: version matches tag
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != version $v"; exit 1; }
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "TAG=v$v" >> "$GITHUB_ENV"
+      - name: test
+        run: cargo test --workspace
+      - name: build
+        run: cargo build --release -p sd-daemon -p sd-gui -p sd-cli -p rustdeck-tray
+      - name: zip
+        shell: pwsh
+        run: |
+          $name = "rustdeck-$env:VERSION-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          foreach ($exe in 'rustdeck-tray','streamdeck-ui','streamdeck-cli','streamdeckd') {
+            Copy-Item "target\release\$exe.exe" $name
+          }
+          Copy-Item LICENSE, README.md, docs\install.md $name
+          Compress-Archive -Path "$name\*" -DestinationPath "$name.zip"
+          $sha = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash
+          "ZIP=$name.zip" | Out-File -Append $env:GITHUB_ENV
+          "SHA=$sha" | Out-File -Append $env:GITHUB_ENV
+      - name: winget manifests
+        shell: bash
+        run: |
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ZIP}"
+          packaging/winget/fill.sh "$VERSION" "$url" "$SHA" "$(date -u +%F)" winget
+          (cd winget && 7z a "../rustdeck-$VERSION-winget-manifests.zip" . > /dev/null)
+      - name: dry-run artifacts
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdeck-${{ env.VERSION }}-dry-run
+          path: |
+            ${{ env.ZIP }}
+            rustdeck-${{ env.VERSION }}-winget-manifests.zip
+      - name: draft release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --title "rustdeck $VERSION" \
+            --notes "Windows: unzip, run rustdeck-tray.exe, right-click the tray icon → Start at login. See install.md. SHA-256 of $ZIP: $SHA" \
+            "$ZIP" "rustdeck-$VERSION-winget-manifests.zip"

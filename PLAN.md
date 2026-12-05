@@ -300,7 +300,9 @@ what you see is what the daemon has.
   Done 2026-12-05 (unverified on hardware where noted): XL/Mini support, udev rules,
   `rustdeck-tray` (Windows, hosts the daemon, logs to `<data>/logs`), `streamdeck-cli
   autostart` (Run key / systemd user unit / LaunchAgent), single-instance check,
-  docs/install.md. Next: winget packaging.
+  docs/install.md. Tray verified on Windows 11 + MK.2 2026-12-05 (start, GUI, autostart
+  on/off, second instance, unplug/replug, quit). winget: CI + draft-release workflow +
+  manifests in packaging/winget (validated with winget 1.29); first release not yet cut.
 
 ## 9. Non-goals (v1)
 

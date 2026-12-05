@@ -20,6 +20,21 @@ cargo build --release -p sd-daemon -p sd-gui -p sd-cli -p rustdeck-tray
 
 ## Windows
 
+With winget (once a release is published):
+
+```powershell
+winget install evulnet.rustdeck
+rustdeck-tray        # then right-click its icon → Start at login
+```
+
+winget installs it per user, with no admin prompt, and adds the four programs to
+your PATH. There's no Start-menu entry: run `rustdeck-tray` once and let **Start
+at login** take it from there. `winget upgrade evulnet.rustdeck` updates it, so
+quit the tray first. `winget uninstall evulnet.rustdeck` removes it, so untick
+Start at login first.
+
+By hand:
+
 1. Quit Elgato's Stream Deck app (only one program can drive the deck at a
    time). rustdeck uses the standard Windows HID driver, so there's no driver to
    install, and Elgato's app keeps working whenever rustdeck isn't running.

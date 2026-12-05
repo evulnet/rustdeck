@@ -32,3 +32,5 @@
 - `streamdeck-cli autostart enable|disable|status`: per-user login entry (Windows Run key, systemd user unit, macOS LaunchAgent).
 - streamdeckd refuses to start if another daemon already answers on the same config.
 - Release GUI builds on Windows no longer open a console window. Install guide: docs/install.md.
+- CI on Linux and Windows (fmt, clippy, tests). Release workflow: a `vX.Y.Z` tag builds a static-CRT Windows zip and opens a draft release with filled winget manifests; manual runs are dry runs. Templates and steps in packaging/winget/.
+- GUI: only one window per config; launching it again brings the open one to the front.
