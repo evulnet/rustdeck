@@ -310,6 +310,16 @@ what you see is what the daemon has.
   shared across decks; brightness stays per profile. Press cooldown (`cooldown_ms`,
   profile default 250 ms, per-key override) enforced in the daemon's event loop.
   Hermetic tests with two mock decks; one real deck verified, two untested.
+- **Roadmap (asked for, not started).**
+  - Built-in pollers: the daemon fetches a URL every N s, takes a value from the JSON
+    by path, and drives a live tile (outbound only; the network still can't trigger
+    commands).
+  - Clock and system tiles (time/date, CPU, RAM, disk) rendered by the daemon.
+  - Multi-step actions: one key runs several actions in order with optional delays.
+  - herdr: acknowledge "done" (yellow) from the deck or let it fall back to green.
+  - Single-profile export/import (one file with its images).
+  - GUI: drag keys on the grid to move them (drop on another key swaps the two),
+    keeping actions, toggles and live ids with the tile.
 
 ## 9. Non-goals (v1)
 
