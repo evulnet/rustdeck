@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use sd_config::{settings, AssetStore, ConfigError, Paths, ProfileStore, TokenStore};
+use sd_config::{backup, settings, AssetStore, ConfigError, Paths, ProfileStore, TokenStore};
 use sd_hw::{KeyEvent, Kind};
 use sd_proto::ipc::{
-    DaemonSettings, DaemonStatus, DeviceStatus, GifLimit, IpcRequest, IpcResponse,
+    BackupInfo, DaemonSettings, DaemonStatus, DeviceStatus, GifLimit, IpcRequest, IpcResponse,
 };
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 use sd_proto::{Profile, TileId, TileState};
 use tokio::sync::Notify;
 
@@ -468,6 +470,46 @@ impl Daemon {
             IpcRequest::GetSettings => IpcResponse::Settings {
                 settings: self.core().settings.clone(),
             },
+            IpcRequest::Backup {
+                path,
+                include_tokens,
+            } => {
+                let paths = self.core().paths.clone();
+                let r = tokio::task::spawn_blocking(move || {
+                    let m = backup::write(&paths, &path, include_tokens, VERSION)?;
+                    let b = backup::read(&path)?; // what we wrote must read back
+                    Ok::<_, ConfigError>(backup_info(&path, &b, &m))
+                })
+                .await;
+                match r {
+                    Ok(Ok(info)) => IpcResponse::BackupInfo { info },
+                    Ok(Err(e)) => err(e),
+                    Err(e) => err(e),
+                }
+            }
+            IpcRequest::InspectBackup { path } => {
+                let r = tokio::task::spawn_blocking(move || {
+                    backup::read(&path).map(|b| backup_info(&path, &b, &b.manifest))
+                })
+                .await;
+                match r {
+                    Ok(Ok(info)) => IpcResponse::BackupInfo { info },
+                    Ok(Err(e)) => err(e),
+                    Err(e) => err(e),
+                }
+            }
+            IpcRequest::Restore { path } => {
+                let d = self.clone();
+                let r = tokio::task::spawn_blocking(move || d.restore_from(&path)).await;
+                match r {
+                    Ok(Ok((info, safety_backup))) => IpcResponse::Restored {
+                        info,
+                        safety_backup,
+                    },
+                    Ok(Err(e)) => err(e),
+                    Err(e) => err(e),
+                }
+            }
             IpcRequest::PutSettings { settings: mut s } => {
                 if s.lan.listen.parse::<SocketAddr>().is_err() {
                     return err(format!(
@@ -492,6 +534,49 @@ impl Daemon {
         }
     }
 
+    /// Restore a backup and reload everything from disk. Runs on a blocking
+    /// thread; holds the core lock so nothing else writes meanwhile.
+    fn restore_from(&self, path: &std::path::Path) -> Result<(BackupInfo, PathBuf), ConfigError> {
+        let b = backup::read(path)?;
+        let info = backup_info(path, &b, &b.manifest);
+        let mut c = self.core();
+        let safety_dir = c.paths.data.join("backups");
+        std::fs::create_dir_all(&safety_dir)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let safety = safety_dir.join(format!(
+            "pre-restore-{}",
+            backup::default_file_name(now).trim_start_matches("rustdeck-backup-")
+        ));
+        backup::write(&c.paths, &safety, true, VERSION)?;
+        prune_safety_backups(&safety_dir, 10);
+        backup::restore(&c.paths, &b)?;
+
+        let settings = settings::load(&c.paths.settings_file())?;
+        let profile = c.profiles.load_or_create(&settings.active_profile)?;
+        let tokens = TokenStore::load(c.paths.tokens_file())?;
+        let lan_changed = settings.lan != c.settings.lan;
+        c.settings = settings;
+        c.profile = profile;
+        c.tokens = tokens;
+        let n = c.sent.len();
+        c.sent = vec![None; n];
+        self.device.send(Command::Brightness(c.profile.brightness));
+        drop(c);
+        self.refresh.notify_one();
+        if lan_changed {
+            self.lan_restart.notify_one();
+        }
+        eprintln!(
+            "restored {} (safety backup {})",
+            path.display(),
+            safety.display()
+        );
+        Ok((info, safety))
+    }
+
     async fn put_asset(&self, data_b64: String, trim: Option<(usize, usize)>) -> IpcResponse {
         let bytes = match base64::engine::general_purpose::STANDARD.decode(data_b64.as_bytes()) {
             Ok(b) => b,
@@ -501,6 +586,40 @@ impl Daemon {
         tokio::task::spawn_blocking(move || store_asset(&assets, bytes, trim))
             .await
             .unwrap_or_else(|e| err(format!("asset task failed: {e}")))
+    }
+}
+
+fn backup_info(path: &std::path::Path, b: &backup::Backup, m: &backup::Manifest) -> BackupInfo {
+    BackupInfo {
+        path: path.to_path_buf(),
+        version: m.version.clone(),
+        created_unix: m.created_unix,
+        profiles: m.profiles.clone(),
+        assets: m.assets,
+        tokens: m.tokens,
+        missing_assets: m.missing_assets.len(),
+        lan_listen: b.settings.as_ref().map(|s| s.lan.listen.clone()),
+        lan_enabled: b.settings.as_ref().map(|s| s.lan.enabled),
+    }
+}
+
+/// Keep the `keep` newest `pre-restore-*.zip` files.
+fn prune_safety_backups(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("pre-restore-") && n.ends_with(".zip"))
+        })
+        .collect();
+    names.sort(); // timestamped names sort by age
+    let excess = names.len().saturating_sub(keep);
+    for p in &names[..excess] {
+        let _ = std::fs::remove_file(p);
     }
 }
 

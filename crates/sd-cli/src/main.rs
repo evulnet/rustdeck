@@ -84,6 +84,22 @@ enum Cmd {
     /// List, show and switch profiles (local).
     #[command(subcommand)]
     Profile(ProfileCmd),
+    /// Back up settings, profiles, their images and token hashes to one zip.
+    Backup {
+        /// Output file (default: rustdeck-backup-<date>-<time>.zip here).
+        file: Option<PathBuf>,
+        /// Leave the LAN API tokens out (they'd need re-creating after a restore).
+        #[arg(long)]
+        no_tokens: bool,
+    },
+    /// Replace the current config with a backup. A safety backup of the
+    /// current state is saved first.
+    Restore {
+        file: PathBuf,
+        /// Don't ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -179,6 +195,35 @@ fn read(p: &PathBuf) -> Result<Vec<u8>, String> {
     std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+/// The daemon resolves paths itself, so send it absolute ones.
+fn absolute(p: &std::path::Path) -> Result<PathBuf, String> {
+    std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn print_backup(info: &sd_proto::ipc::BackupInfo) {
+    let names: Vec<&str> = info.profiles.iter().map(|p| p.as_str()).collect();
+    println!(
+        "  rustdeck {}, {} profile(s) [{}], {} image(s), tokens: {}",
+        info.version,
+        names.len(),
+        names.join(", "),
+        info.assets,
+        if info.tokens { "yes" } else { "no" }
+    );
+    if info.missing_assets > 0 {
+        println!(
+            "  {} image(s) were already missing when it was made",
+            info.missing_assets
+        );
+    }
+    if let (Some(listen), Some(enabled)) = (&info.lan_listen, info.lan_enabled) {
+        println!(
+            "  LAN API: {} on {listen}",
+            if enabled { "enabled" } else { "disabled" }
+        );
+    }
+}
+
 fn ipc(req: IpcRequest) -> Result<Option<IpcResponse>, String> {
     let Ok(mut c) = IpcClient::connect(&Paths::from_env()) else {
         return Ok(None);
@@ -259,6 +304,55 @@ fn run(cli: Cli) -> Result<(), String> {
                 output.display(),
                 gif::describe(&info)
             );
+        }
+        Cmd::Backup { file, no_tokens } => {
+            let file = match file {
+                Some(f) => f,
+                None => PathBuf::from(sd_config::backup::default_file_name(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0),
+                )),
+            };
+            let path = absolute(&file)?;
+            match daemon(IpcRequest::Backup {
+                path,
+                include_tokens: !no_tokens,
+            })? {
+                IpcResponse::BackupInfo { info } => {
+                    println!("wrote {}", info.path.display());
+                    print_backup(&info);
+                }
+                r => return Err(format!("unexpected reply: {r:?}")),
+            }
+        }
+        Cmd::Restore { file, yes } => {
+            let path = absolute(&file)?;
+            let info = match daemon(IpcRequest::InspectBackup { path: path.clone() })? {
+                IpcResponse::BackupInfo { info } => info,
+                r => return Err(format!("unexpected reply: {r:?}")),
+            };
+            print_backup(&info);
+            if !yes {
+                eprint!("Replace the current settings and profiles with this backup? [y/N] ");
+                let mut line = String::new();
+                std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| e.to_string())?;
+                if !matches!(line.trim(), "y" | "Y" | "yes") {
+                    return Err("not restored".into());
+                }
+            }
+            match daemon(IpcRequest::Restore { path })? {
+                IpcResponse::Restored { safety_backup, .. } => {
+                    println!(
+                        "restored; the previous state is in {}",
+                        safety_backup.display()
+                    );
+                }
+                r => return Err(format!("unexpected reply: {r:?}")),
+            }
         }
         Cmd::Status => match daemon(IpcRequest::Status)? {
             IpcResponse::Status { status: s } => {

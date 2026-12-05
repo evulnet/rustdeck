@@ -691,3 +691,67 @@ async fn tcp_ipc_requires_the_key() {
     .unwrap();
     assert!(r.is_err(), "{r:?}");
 }
+
+#[tokio::test]
+async fn backup_and_restore_round_trip() {
+    let h = harness().await;
+    let tok = h.token("nas", &["nas.*"]).await;
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(labelled(2, "Before"));
+    h.ok(Q::PutProfile { profile: p }).await;
+    let file = h._dir.path().join("b.zip");
+    let R::BackupInfo { info } = h
+        .ipc(Q::Backup {
+            path: file.clone(),
+            include_tokens: true,
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert!(info.tokens && file.is_file());
+    assert_eq!(info.profiles.len(), 1);
+
+    // Change everything, then restore.
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(labelled(2, "After"));
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.ok(Q::RevokeToken {
+        label: "nas".into(),
+    })
+    .await;
+    let R::BackupInfo { info: seen } = h.ipc(Q::InspectBackup { path: file.clone() }).await else {
+        panic!()
+    };
+    assert_eq!(seen.profiles, info.profiles);
+    let R::Restored { safety_backup, .. } = h.ipc(Q::Restore { path: file.clone() }).await else {
+        panic!()
+    };
+    assert!(safety_backup.is_file(), "{}", safety_backup.display());
+
+    let R::Profile { profile } = h.ipc(Q::GetProfile { name: None }).await else {
+        panic!()
+    };
+    assert_eq!(
+        profile.tile(2).unwrap().label.as_ref().unwrap().text,
+        "Before"
+    );
+    // The token works again over the LAN API.
+    let addr = h.running.as_ref().unwrap().daemon.core().lan_bound.unwrap();
+    let r = reqwest::Client::new()
+        .post(format!("http://{addr}/api/v1/tiles/nas.disk/state"))
+        .bearer_auth(&tok)
+        .json(&serde_json::json!({"title": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+
+    // A broken file is refused and changes nothing.
+    let junk = h._dir.path().join("junk.zip");
+    std::fs::write(&junk, b"not a zip").unwrap();
+    assert!(matches!(
+        h.ipc(Q::Restore { path: junk }).await,
+        R::Error { .. }
+    ));
+}

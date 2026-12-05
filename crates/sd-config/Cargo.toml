@@ -14,6 +14,9 @@ serde_json.workspace = true
 toml.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
+# Backups (src/backup.rs). Pure-Rust deflate (flate2's miniz_oxide backend).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 tempfile.workspace = true

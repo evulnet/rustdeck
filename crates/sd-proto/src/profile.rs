@@ -87,6 +87,23 @@ impl Profile {
         self.tiles.iter().find(|t| t.key == key)
     }
 
+    /// Every asset this profile refers to (what a backup must carry).
+    pub fn asset_ids(&self) -> Vec<AssetId> {
+        let mut ids: Vec<AssetId> = self
+            .tiles
+            .iter()
+            .filter_map(|t| match &t.content {
+                Content::Visual {
+                    image: Some(id), ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        ids.dedup();
+        ids
+    }
+
     /// The press feedback key `key` uses: its tile's override, else the profile's.
     pub fn press_feedback_for(&self, key: u8) -> PressFeedback {
         self.tile(key)

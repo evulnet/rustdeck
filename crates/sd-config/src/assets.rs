@@ -30,6 +30,13 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The id an asset with these bytes is stored under.
+pub fn id_for(bytes: &[u8]) -> Result<AssetId> {
+    let ext = sniff(bytes).ok_or_else(|| ConfigError::Invalid("not a PNG, JPEG or GIF".into()))?;
+    AssetId::new(format!("{}.{ext}", hex(&Sha256::digest(bytes))))
+        .map_err(|e| ConfigError::Invalid(e.to_string()))
+}
+
 impl AssetStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         AssetStore { dir: dir.into() }
@@ -45,10 +52,7 @@ impl AssetStore {
                 "asset larger than {MAX_ASSET_BYTES} bytes"
             )));
         }
-        let ext =
-            sniff(bytes).ok_or_else(|| ConfigError::Invalid("not a PNG, JPEG or GIF".into()))?;
-        let id = AssetId::new(format!("{}.{ext}", hex(&Sha256::digest(bytes))))
-            .map_err(|e| ConfigError::Invalid(e.to_string()))?;
+        let id = id_for(bytes)?;
         let path = self.path(&id);
         if !path.is_file() {
             write_atomic(&path, bytes)?;

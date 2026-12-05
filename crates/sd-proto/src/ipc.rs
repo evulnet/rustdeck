@@ -67,6 +67,19 @@ pub enum IpcRequest {
     KeyFrames {
         key: u8,
     },
+    /// Write a backup zip to `path` (absolute; the daemon's view of the disk).
+    Backup {
+        path: std::path::PathBuf,
+        include_tokens: bool,
+    },
+    /// Read and validate a backup without changing anything.
+    InspectBackup {
+        path: std::path::PathBuf,
+    },
+    /// Replace the current config with a backup (after saving a safety backup).
+    Restore {
+        path: std::path::PathBuf,
+    },
     GetSettings,
     PutSettings {
         settings: DaemonSettings,
@@ -125,6 +138,30 @@ pub enum IpcResponse {
     Settings {
         settings: DaemonSettings,
     },
+    BackupInfo {
+        info: BackupInfo,
+    },
+    Restored {
+        info: BackupInfo,
+        /// What was there before, saved first in case the restore was a mistake.
+        safety_backup: std::path::PathBuf,
+    },
+}
+
+/// What a backup holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub path: std::path::PathBuf,
+    pub version: String,
+    pub created_unix: u64,
+    pub profiles: Vec<ProfileName>,
+    pub assets: usize,
+    pub tokens: bool,
+    /// Images some profile used that were already missing when it was made.
+    pub missing_assets: usize,
+    /// The LAN listener the backup's settings use (`None`: no settings in it).
+    pub lan_listen: Option<String>,
+    pub lan_enabled: Option<bool>,
 }
 
 /// One frame of an animated key preview: a PNG (as the GUI shows it, not

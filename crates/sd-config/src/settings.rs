@@ -17,6 +17,10 @@ pub fn load(path: &Path) -> Result<DaemonSettings> {
     }
 }
 
+pub fn parse(text: &str) -> Result<DaemonSettings> {
+    toml::from_str(text).map_err(|e| ConfigError::Parse(format!("settings: {e}")))
+}
+
 pub fn save(path: &Path, s: &DaemonSettings) -> Result<()> {
     let text = toml::to_string_pretty(s).map_err(|e| ConfigError::Parse(e.to_string()))?;
     write_atomic(path, text.as_bytes())?;

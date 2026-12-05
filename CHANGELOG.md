@@ -21,3 +21,4 @@
 - Animated keys keep playing through a press (the pressed variant resumes at the same frame).
 - GUI: animated previews in the grid and inspector, the trim prompt plays the suggested loop and shows its seam, and the crop dialog's key preview plays a GIF with the crop applied.
 - Daemon: after the machine sleeps (a >5 s wall-clock gap), reconnect to the deck and repaint everything.
+- Backup/restore: one zip (settings, profiles, used images, optional token hashes) via `streamdeck-cli backup|restore` or GUI Settings; strict validation and an automatic pre-restore safety backup.

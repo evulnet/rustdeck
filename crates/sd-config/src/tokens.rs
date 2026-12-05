@@ -63,6 +63,17 @@ fn parse_hex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// Check a `tokens.json` (e.g. from a backup) without loading it as a store.
+pub fn validate_file(bytes: &[u8]) -> Result<usize> {
+    let file: File =
+        serde_json::from_slice(bytes).map_err(|e| ConfigError::Parse(format!("tokens: {e}")))?;
+    for e in &file.tokens {
+        parse_hex32(&e.sha256)
+            .ok_or_else(|| ConfigError::Parse(format!("token {:?}: bad sha256", e.info.label)))?;
+    }
+    Ok(file.tokens.len())
+}
+
 impl TokenStore {
     pub fn load(path: impl Into<PathBuf>) -> Result<TokenStore> {
         let path = path.into();

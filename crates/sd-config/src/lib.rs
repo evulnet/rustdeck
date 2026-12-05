@@ -5,6 +5,7 @@
 
 pub mod assets;
 pub mod atomic;
+pub mod backup;
 pub mod ipc;
 pub mod paths;
 pub mod profiles;

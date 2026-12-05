@@ -12,7 +12,7 @@ Linux and macOS are written for but haven't run on real hardware yet (M6).
 - `streamdeck-ui`: an iced GUI with a key grid, inspector, crop/pan dialog, GIF
   trimming, live-tile simulator, tokens, brightness and profiles.
 - `streamdeck-cli`: `push-tile` from any machine, plus `status`, `token`, `asset`,
-  `profile`, `brightness`, `paint` and `gif check|trim`.
+  `profile`, `backup`, `restore`, `brightness`, `paint` and `gif check|trim`.
 - `rustdeck-herdr`: an example client. A key goes green, yellow or red when a
   [herdr](https://herdr.dev) agent needs you (`integrations/herdr`).
 
@@ -37,6 +37,16 @@ writes a PNG per key.
 
 On Linux the deck needs udev access (rules ship in M6). Until then, run the
 daemon with access to `/dev/hidraw*`.
+
+## Backup and restore
+
+`streamdeck-cli backup` (or Settings → Back up… in the GUI) writes one zip with
+the settings, every profile, the images they use and the LAN token hashes
+(`--no-tokens` leaves those out). `streamdeck-cli restore <file>` replaces the
+current config with it, after saving the current state to
+`<data>/backups/pre-restore-*.zip`. Backups are checked strictly before
+anything is written: unknown files, corrupted images and profiles that don't
+load are refused.
 
 ## Develop
 

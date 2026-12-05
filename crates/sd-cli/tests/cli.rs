@@ -133,10 +133,25 @@ async fn token_push_status_profile_asset() {
         let (ok, out, err) = cli(&h, &["asset", "add", img.to_str().unwrap()]);
         assert!(ok && out.trim().ends_with(".png"), "{err}");
 
+        // Back up while the token exists...
+        let zip = h.join("backup.zip");
+        let (ok, out, err) = cli(&h, &["backup", zip.to_str().unwrap()]);
+        assert!(ok && zip.is_file(), "{out}{err}");
+        assert!(
+            out.contains("1 profile(s) [default]") && out.contains("tokens: yes"),
+            "{out}"
+        );
+
         let (ok, _, _) = cli(&h, &["token", "revoke", "nas"]);
         assert!(ok);
         let (ok, _, err) = push("nas.disk", &token);
         assert!(!ok && err.contains("401"), "{err}");
+
+        // ...and restoring brings it back.
+        let (ok, out, err) = cli(&h, &["restore", zip.to_str().unwrap(), "--yes"]);
+        assert!(ok && out.contains("previous state"), "{out}{err}");
+        let (ok, _, err) = push("nas.disk", &token);
+        assert!(ok, "{err}");
     })
     .await
     .unwrap();

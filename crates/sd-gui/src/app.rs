@@ -155,6 +155,10 @@ pub struct App {
     drop_taken: bool,
     /// Dropped where we couldn't tell the key: waiting for a click on one.
     pending_drop: Option<PathBuf>,
+    /// Backups: include token hashes (default on).
+    backup_tokens: bool,
+    /// A backup picked for restore, inspected, waiting for "Restore".
+    restore_pending: Option<sd_proto::ipc::BackupInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +176,9 @@ pub enum Reply {
     TokenCreated,
     Action,
     KeyFrames,
+    BackupWritten,
+    BackupInspected,
+    Restored,
 }
 
 #[derive(Debug, Clone)]
@@ -245,6 +252,13 @@ pub enum Message {
     Shot(iced::window::Screenshot),
     /// Redraw animated previews.
     AnimTick,
+    BackupTokens(bool),
+    BackupPick,
+    BackupTo(Option<PathBuf>),
+    RestorePick,
+    RestoreFrom(Option<PathBuf>),
+    RestoreConfirm,
+    RestoreCancel,
     TrimPreview(Result<Vec<(img::Handle, Duration)>, String>),
 }
 
@@ -330,6 +344,8 @@ impl App {
             drag: None,
             drop_taken: false,
             pending_drop: None,
+            backup_tokens: true,
+            restore_pending: None,
         };
         let mut tasks = vec![app.reload_all()];
         if let Some(p) = app.hooks.image.clone() {
@@ -690,6 +706,59 @@ impl App {
                     Message::Picked,
                 );
             }
+            Message::BackupTokens(b) => self.backup_tokens = b,
+            Message::BackupPick => {
+                let name = sd_config::backup::default_file_name(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0),
+                );
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("rustdeck backup", &["zip"])
+                            .set_file_name(name)
+                            .save_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::BackupTo,
+                );
+            }
+            Message::BackupTo(Some(path)) => {
+                self.notice = Some("writing backup…".into());
+                return ask(
+                    Q::Backup {
+                        path,
+                        include_tokens: self.backup_tokens,
+                    },
+                    Reply::BackupWritten,
+                );
+            }
+            Message::RestorePick => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("rustdeck backup", &["zip"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::RestoreFrom,
+                );
+            }
+            Message::RestoreFrom(Some(path)) => {
+                return ask(Q::InspectBackup { path }, Reply::BackupInspected);
+            }
+            Message::BackupTo(None) | Message::RestoreFrom(None) => {}
+            Message::RestoreConfirm => {
+                if let Some(info) = self.restore_pending.take() {
+                    self.notice = Some("restoring…".into());
+                    return ask(Q::Restore { path: info.path }, Reply::Restored);
+                }
+            }
+            Message::RestoreCancel => self.restore_pending = None,
             Message::Picked(Some(p)) => return self.import(p),
             Message::Picked(None) => {}
             Message::EditCrop => {
@@ -982,6 +1051,24 @@ impl App {
                 return ask(Q::ListTokens, Reply::Tokens);
             }
             (Reply::Action, R::ActionResult { outcome }) => self.outcome = Some(outcome),
+            (Reply::BackupWritten, R::BackupInfo { info }) => {
+                self.notice = Some(format!(
+                    "Backed up to {} ({} profile(s), {} image(s)).",
+                    info.path.display(),
+                    info.profiles.len(),
+                    info.assets
+                ));
+            }
+            (Reply::BackupInspected, R::BackupInfo { info }) => self.restore_pending = Some(info),
+            (Reply::Restored, R::Restored { safety_backup, .. }) => {
+                self.notice = Some(format!(
+                    "Restored. What was here before is saved in {}.",
+                    safety_backup.display()
+                ));
+                self.error = None;
+                self.anims.clear();
+                return self.reload_all();
+            }
             (k, r) => self.error = Some(format!("unexpected reply to {k:?}: {r:?}")),
         }
         Task::none()
@@ -1556,6 +1643,69 @@ impl App {
                 );
             }
             c = c.push(button("Save LAN settings").on_press(Message::SaveSettings));
+        }
+        c = c.push(text("Backup").size(18)).push(
+            text("One zip with the settings, every profile, the images they use and (optionally) the token hashes.").size(12),
+        );
+        match &self.restore_pending {
+            None => {
+                c = c.push(
+                    row![
+                        button("Back up…").on_press(Message::BackupPick),
+                        checkbox(self.backup_tokens)
+                            .label("Include LAN tokens")
+                            .on_toggle(Message::BackupTokens),
+                        button("Restore…").on_press(Message::RestorePick),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                );
+            }
+            Some(info) => {
+                let names: Vec<&str> = info.profiles.iter().map(|p| p.as_str()).collect();
+                let mut lines = vec![
+                    format!("{}", info.path.display()),
+                    format!("rustdeck {}, made {}", info.version, ago(info.created_unix)),
+                    format!(
+                        "{} profile(s): {}. {} image(s). Tokens: {}.",
+                        names.len(),
+                        names.join(", "),
+                        info.assets,
+                        if info.tokens {
+                            "yes"
+                        } else {
+                            "no (current ones are kept)"
+                        }
+                    ),
+                ];
+                if let (Some(l), Some(on)) = (&info.lan_listen, info.lan_enabled) {
+                    lines.push(format!(
+                        "LAN API: {} on {l}",
+                        if on { "enabled" } else { "disabled" }
+                    ));
+                }
+                let mut panel = column![text("Restore this backup?").size(16)].spacing(4);
+                for l in lines {
+                    panel = panel.push(text(l).size(13));
+                }
+                panel = panel
+                    .push(text("It replaces the current settings and profiles (profiles not in the backup are removed). What's here now is saved to a safety backup first.").size(12))
+                    .push(
+                        row![
+                            button("Restore")
+                                .on_press(Message::RestoreConfirm)
+                                .style(button::danger),
+                            button("Cancel").on_press(Message::RestoreCancel),
+                        ]
+                        .spacing(8),
+                    );
+                c = c.push(
+                    container(panel)
+                        .padding(10)
+                        .style(container::bordered_box)
+                        .width(Length::Fill),
+                );
+            }
         }
         let active = self.status.as_ref().map(|s| s.active_profile.clone());
         c = c.push(text("Profiles").size(18));
