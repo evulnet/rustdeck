@@ -40,6 +40,9 @@ cargo in `~/.cargo/bin` even though herdr's own `PATH` usually doesn't include i
    herdr plugin install evulnet/rustdeck/integrations/herdr
    ```
 
+   It builds the bridge first, which takes a minute or two on a fresh machine,
+   and herdr prints nothing while it does. It hasn't hung.
+
 3. In herdr, run the **rustdeck: connect** action. It asks for the URL and the
    token, test-pushes (and says what to check if that fails), saves, and starts
    the bridge.
