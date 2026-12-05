@@ -65,6 +65,10 @@ pub struct DeckState {
     pub held: Vec<bool>,
     /// When a key with a long press went down, until that press is decided.
     pub down_at: Vec<Option<Instant>>,
+    /// Last key press or brightness change (idle dimming).
+    pub last_active: Instant,
+    /// Dimmed for idleness: the next press only wakes the deck.
+    pub dimmed: bool,
     /// When each key's action last ran (press cooldown).
     pub last_fired: Vec<Option<Instant>>,
     /// Pages this deck came from, for `Back` (most recent last).
@@ -90,6 +94,8 @@ impl DeckState {
             rendered: vec![None; n],
             held: vec![false; n],
             down_at: vec![None; n],
+            last_active: Instant::now(),
+            dimmed: false,
             last_fired: vec![None; n],
             back: Vec::new(),
             page_brightness: None,
@@ -110,8 +116,11 @@ impl DeckState {
         self.sent = vec![None; n];
         self.rendered = vec![None; n];
         self.held = vec![false; n];
+        self.down_at = vec![None; n];
         self.last_fired = vec![None; n];
         self.previews.resize(n, None);
+        self.last_active = Instant::now();
+        self.dimmed = false;
     }
 
     /// The frames key `key` should show now, if they differ from what was
@@ -605,6 +614,10 @@ impl Daemon {
                     deck,
                     event: KeyEvent::Down(key),
                 } => {
+                    if self.wake(&deck) {
+                        // The press that wakes a dimmed deck does nothing else.
+                        continue;
+                    }
                     self.set_held(&deck, key, true);
                     let long = {
                         let mut c = self.core();
@@ -666,6 +679,41 @@ impl Daemon {
                         self.press(&deck, key, Press::Short);
                     }
                 }
+            }
+        }
+    }
+
+    /// A key went down on `deck`: note the activity, and if the deck was
+    /// dimmed for idleness, restore its brightness and return true.
+    fn wake(&self, deck: &str) -> bool {
+        let mut c = self.core();
+        let Some(d) = c.decks.iter_mut().find(|d| d.id == deck) else {
+            return false;
+        };
+        let was = d.dimmed;
+        if was {
+            self.send_brightness(d);
+        }
+        d.last_active = Instant::now();
+        was
+    }
+
+    /// Dim every attached deck idle for longer than the settings allow.
+    pub fn dim_idle(&self) {
+        let mut c = self.core();
+        let idle = c.settings.idle;
+        let Some(after) = idle.dim_after_secs else {
+            return;
+        };
+        let after = Duration::from_secs(u64::from(after));
+        for d in c.decks.iter_mut() {
+            if d.device.is_some()
+                && !d.dimmed
+                && d.last_active.elapsed() >= after
+                && idle.dim_to < d.brightness()
+            {
+                d.dimmed = true;
+                self.device.send(&d.id, Command::Brightness(idle.dim_to));
             }
         }
     }
@@ -849,7 +897,10 @@ impl Daemon {
     }
 
     /// Send the deck's profile brightness to it.
-    fn send_brightness(&self, d: &DeckState) {
+    /// Also wakes a dimmed deck: a brightness change is activity.
+    fn send_brightness(&self, d: &mut DeckState) {
+        d.dimmed = false;
+        d.last_active = Instant::now();
         self.device.send(&d.id, Command::Brightness(d.brightness()));
     }
 
@@ -904,7 +955,7 @@ impl Daemon {
             }
         })();
         // Whatever changed, every deck gets its brightness and keys again.
-        for d in &self.core().decks {
+        for d in self.core().decks.iter_mut() {
             self.send_brightness(d);
         }
         self.refresh.notify_one();
@@ -1106,7 +1157,7 @@ impl Daemon {
                 c.decks[i].profile = profile;
                 c.decks[i].page_brightness = None;
                 c.decks[i].back.clear();
-                self.send_brightness(&c.decks[i]);
+                self.send_brightness(&mut c.decks[i]);
                 drop(c);
                 self.refresh.notify_one();
                 IpcResponse::Ok
@@ -1294,14 +1345,27 @@ impl Daemon {
                 if let Err(e) = s.lan.allow_nets() {
                     return err(e);
                 }
+                if let Err(e) = s.idle.validate() {
+                    return err(e);
+                }
                 s.lan.allow = s.lan.allow.iter().map(|a| a.trim().to_string()).collect();
                 let mut c = self.core();
                 // Profiles and decks change only through their own requests.
                 s.active_profile = c.settings.active_profile.clone();
                 s.decks = c.settings.decks.clone();
                 let lan_changed = s.lan != c.settings.lan;
+                let idle_changed = s.idle != c.settings.idle;
                 if let Err(e) = c.save_settings(s) {
                     return err(e);
+                }
+                if idle_changed {
+                    // Start counting again, and undo a dim the new settings don't want.
+                    for d in c.decks.iter_mut() {
+                        if d.dimmed {
+                            self.send_brightness(d);
+                        }
+                        d.last_active = Instant::now();
+                    }
                 }
                 drop(c);
                 if lan_changed {

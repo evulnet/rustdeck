@@ -121,6 +121,13 @@ current state's action and flips to the other; the daemon remembers the state
 across restarts. Toggles track presses only: rustdeck can't know whether the
 thing it toggled changed some other way.
 
+## Idle dimming
+
+Settings → Idle (or `streamdeck-cli idle --after 600 --to 10`) dims every deck
+after that long without a key press. The press that wakes a dimmed deck only
+restores its brightness; it doesn't run the key's action. Pushed live states
+don't wake it. Off by default (`streamdeck-cli idle --off`).
+
 ## Press cooldown
 
 After a key's action runs, further presses of that key are ignored for

@@ -334,6 +334,61 @@ pub struct DaemonSettings {
     /// Per deck, by hardware id: what goes on which deck.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub decks: std::collections::BTreeMap<String, DeckSettings>,
+    #[serde(default)]
+    pub idle: IdleSettings,
+}
+
+/// Dim decks nobody has pressed for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdleSettings {
+    /// Dim a deck after this many seconds without a key press; `None` = never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim_after_secs: Option<u32>,
+    /// Brightness (percent) while dimmed.
+    #[serde(default = "default_dim_to")]
+    pub dim_to: u8,
+}
+
+fn default_dim_to() -> u8 {
+    10
+}
+
+impl Default for IdleSettings {
+    fn default() -> Self {
+        IdleSettings {
+            dim_after_secs: None,
+            dim_to: default_dim_to(),
+        }
+    }
+}
+
+pub const MIN_DIM_AFTER_SECS: u32 = 5;
+pub const MAX_DIM_AFTER_SECS: u32 = 86_400;
+
+impl IdleSettings {
+    /// These settings with `dim_after_secs` = `after`, if valid.
+    pub fn with_after(self, after: Option<u32>) -> Result<IdleSettings, String> {
+        let s = IdleSettings {
+            dim_after_secs: after,
+            ..self
+        };
+        s.validate().map(|_| s)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(s) = self.dim_after_secs {
+            if !(MIN_DIM_AFTER_SECS..=MAX_DIM_AFTER_SECS).contains(&s) {
+                return Err(format!(
+                    "dim after: {MIN_DIM_AFTER_SECS} s to {} h",
+                    MAX_DIM_AFTER_SECS / 3600
+                ));
+            }
+        }
+        if self.dim_to > 100 {
+            return Err("dim to: 0..=100 %".into());
+        }
+        Ok(())
+    }
 }
 
 /// What the daemon remembers about one deck.

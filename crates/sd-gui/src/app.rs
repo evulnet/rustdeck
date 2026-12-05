@@ -161,6 +161,7 @@ pub struct App {
     after_save: Option<Box<Message>>,
     /// `lan.allow` as typed: comma-separated.
     lan_allow: String,
+    idle_after: String,
     /// The icon library is open, choosing for this.
     icons_for: Option<IconTarget>,
     /// The library's previews, rendered on first open.
@@ -308,6 +309,8 @@ pub enum Message {
     LanEnabled(bool),
     LanListen(String),
     LanAllow(String),
+    IdleAfter(String),
+    IdleTo(u8),
     StaleAfter(String),
     SaveSettings,
     SwitchProfile(ProfileName),
@@ -573,6 +576,7 @@ impl App {
             leaving: None,
             after_save: None,
             lan_allow: String::new(),
+            idle_after: String::new(),
             icons_for: None,
             icon_previews: Vec::new(),
             profile_cooldown: String::new(),
@@ -1731,6 +1735,12 @@ impl App {
                 }
             }
             Message::LanAllow(a) => self.lan_allow = a,
+            Message::IdleAfter(a) => self.idle_after = a,
+            Message::IdleTo(p) => {
+                if let Some(s) = &mut self.settings {
+                    s.idle.dim_to = p;
+                }
+            }
             Message::StaleAfter(s) => self.form.stale_after = s,
             Message::SaveSettings => {
                 if let Some(mut s) = self.settings.clone() {
@@ -1745,6 +1755,15 @@ impl App {
                         self.error = Some(e);
                         return Task::none();
                     }
+                    s.idle.dim_after_secs = match crate::form::parse_duration(&self.idle_after)
+                        .and_then(|d| s.idle.with_after(d).map(|_| d))
+                    {
+                        Ok(d) => d,
+                        Err(e) => {
+                            self.error = Some(e);
+                            return Task::none();
+                        }
+                    };
                     self.settings = Some(s.clone());
                     return ask(
                         Q::PutSettings { settings: s },
@@ -1947,6 +1966,11 @@ impl App {
             (Reply::Tokens, R::Tokens { tokens }) => self.tokens = tokens,
             (Reply::Settings, R::Settings { settings }) => {
                 self.lan_allow = settings.lan.allow.join(", ");
+                self.idle_after = settings
+                    .idle
+                    .dim_after_secs
+                    .map(crate::form::format_duration)
+                    .unwrap_or_default();
                 self.settings = Some(settings);
             }
             (Reply::Profiles, R::Profiles { names, .. }) => self.profiles = names,
@@ -3214,6 +3238,27 @@ impl App {
                 );
             }
             c = c.push(button("Save LAN settings").on_press(Message::SaveSettings));
+        }
+        if let Some(s) = &self.settings {
+            c = c
+                .push(text("Idle").size(18))
+                .push(labeled(
+                    "Dim after",
+                    row![
+                        text_input("never", &self.idle_after)
+                            .on_input(Message::IdleAfter)
+                            .on_submit(Message::SaveSettings)
+                            .width(90),
+                        text("to").size(13),
+                        slider(0..=100, s.idle.dim_to, Message::IdleTo).width(140),
+                        text(format!("{}%", s.idle.dim_to)).size(13),
+                        button("Save").on_press(Message::SaveSettings),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ))
+                .push(text("e.g. 5m or 1h; empty = never. After this long without a key press every deck dims; the next press only wakes it. Live pushes don't wake it.").size(12));
         }
         c = c.push(text("Backup").size(18)).push(
             text("One zip with the settings, every profile, the images they use and (optionally) the token hashes.").size(12),

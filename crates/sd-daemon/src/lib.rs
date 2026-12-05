@@ -97,6 +97,13 @@ pub async fn start(opts: Options) -> std::io::Result<Running> {
         tokio::spawn(serve_ipc),
         tokio::spawn(lan_supervisor(d.clone())),
     ];
+    let idler = d.clone();
+    tasks.push(tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            idler.dim_idle();
+        }
+    }));
     let ticker = d.clone();
     tasks.push(tokio::spawn(async move {
         // Every few seconds: re-render keys that just went stale, and save

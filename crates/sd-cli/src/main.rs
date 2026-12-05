@@ -120,6 +120,18 @@ enum Cmd {
     /// Every live tile id the daemon has been sent or shows: when it was
     /// last pushed, by which token, and which keys show it (local).
     Live,
+    /// Show or change idle dimming (local). With no options, shows it.
+    Idle {
+        /// Dim decks after this many seconds without a key press.
+        #[arg(long, conflicts_with = "off")]
+        after: Option<u32>,
+        /// Brightness while dimmed, percent.
+        #[arg(long)]
+        to: Option<u8>,
+        /// Never dim.
+        #[arg(long)]
+        off: bool,
+    },
     /// Show or change the LAN API listener (local). With no options, shows it.
     Lan {
         /// `ip:port` to listen on, e.g. 0.0.0.0:20520 or this machine's LAN IP.
@@ -318,6 +330,31 @@ fn run(cli: Cli) -> Result<(), String> {
             IpcResponse::Live { tiles } => print_live(&tiles),
             r => return Err(format!("unexpected reply {r:?}")),
         },
+        Cmd::Idle { after, to, off } => {
+            let mut s = match daemon(IpcRequest::GetSettings)? {
+                IpcResponse::Settings { settings } => settings,
+                r => return Err(format!("unexpected reply {r:?}")),
+            };
+            if after.is_some() || to.is_some() || off {
+                if after.is_some() || off {
+                    s.idle.dim_after_secs = after;
+                }
+                if let Some(t) = to {
+                    s.idle.dim_to = t;
+                }
+                s.idle.validate()?;
+                daemon(IpcRequest::PutSettings {
+                    settings: s.clone(),
+                })?;
+            }
+            match s.idle.dim_after_secs {
+                Some(a) => println!(
+                    "idle: dim to {}% after {a} s without a key press",
+                    s.idle.dim_to
+                ),
+                None => println!("idle: never dims"),
+            }
+        }
         Cmd::Lan {
             listen,
             allow,

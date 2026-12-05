@@ -247,6 +247,12 @@ async fn decks_are_listed_named_and_addressed() {
         assert!(out.contains("192.0.2.45, 198.51.100.0/24"), "{out}");
         let (ok, _, err) = cli(&h, &["lan", "--allow", "nas.local"]);
         assert!(!ok && err.contains("bad allow entry"), "{err}");
+        let (ok, out, _) = cli(&h, &["idle", "--after", "300", "--to", "5"]);
+        assert!(ok && out.contains("dim to 5% after 300 s"), "{out}");
+        let (ok, _, err) = cli(&h, &["idle", "--after", "1"]);
+        assert!(!ok && err.contains("dim after"), "{err}");
+        let (ok, out, _) = cli(&h, &["idle", "--off"]);
+        assert!(ok && out.contains("never"), "{out}");
         let (ok, out, _) = cli(&h, &["lan", "--allow-any"]);
         assert!(ok && out.contains("anywhere"), "{out}");
     })

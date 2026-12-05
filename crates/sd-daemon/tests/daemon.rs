@@ -482,6 +482,58 @@ async fn a_toggle_key_flips_its_look_and_action() {
 }
 
 #[tokio::test]
+async fn an_idle_deck_dims_and_the_waking_press_does_nothing_else() {
+    let settings = DaemonSettings {
+        idle: sd_proto::ipc::IdleSettings {
+            dim_after_secs: Some(5),
+            dim_to: 10,
+        },
+        ..Default::default()
+    };
+    let h = harness_with(IpcMode::platform_default(), Some(settings)).await;
+    let mut p = Profile::new(ProfileName::default());
+    let mut t = labelled(0, "+");
+    t.action = Some(Action::Brightness { step: 10 });
+    t.cooldown_ms = Some(0);
+    p.set_tile(t);
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.ok(Q::SetBrightness { percent: 60 }).await;
+    h.wait_for(|| last_brightness(&h) == Some(60), "60%").await;
+    // A live push isn't activity.
+    h.ok(Q::SimulatePush {
+        id: TileId::new("x").unwrap(),
+        state: TileState::default(),
+    })
+    .await;
+    h.wait_for(|| last_brightness(&h) == Some(10), "dimmed")
+        .await;
+    // The waking press restores the brightness and runs nothing.
+    h.mock.push_keys(&[0]);
+    h.mock.push_keys(&[]);
+    h.wait_for(|| last_brightness(&h) == Some(60), "woken")
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        last_brightness(&h),
+        Some(60),
+        "the waking press ran its action"
+    );
+    h.mock.push_keys(&[0]);
+    h.mock.push_keys(&[]);
+    h.wait_for(|| last_brightness(&h) == Some(70), "next press runs")
+        .await;
+    // Bad settings are refused.
+    let R::Settings { mut settings } = h.ipc(Q::GetSettings).await else {
+        panic!()
+    };
+    settings.idle.dim_after_secs = Some(1);
+    assert!(matches!(
+        h.ipc(Q::PutSettings { settings }).await,
+        R::Error { .. }
+    ));
+}
+
+#[tokio::test]
 async fn invalid_profile_is_rejected_and_not_written() {
     let h = harness().await;
     let mut p = Profile::new(ProfileName::new("bad").unwrap());
