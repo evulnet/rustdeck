@@ -107,20 +107,25 @@ impl Core {
 
     /// Store a live state (shared by the LAN API and `SimulatePush`).
     /// The frames key `key` should show now, if they differ from what was
-    /// last sent (and a device is attached). Records them as sent.
-    pub fn frames_to_send(&mut self, key: usize) -> Option<KeyFrames> {
+    /// last sent (and a device is attached). Records them as sent. The flag
+    /// is true when only the pressed/normal variant changed, so an animation
+    /// should carry on rather than restart.
+    pub fn frames_to_send(&mut self, key: usize) -> Option<(KeyFrames, bool)> {
         self.device.as_ref()?;
         let r = self.rendered.get(key)?.clone()?;
         let pressed = self.held[key] && r.pressed.is_some();
         let want = (r.hash, pressed);
-        if self.sent[key] == Some(want) {
+        let before = self.sent[key];
+        if before == Some(want) {
             return None;
         }
         self.sent[key] = Some(want);
-        Some(match &r.pressed {
+        let resume = before.is_some_and(|(h, _)| h == r.hash);
+        let frames = match &r.pressed {
             Some(p) if pressed => p.clone(),
             _ => r.frames.clone(),
-        })
+        };
+        Some((frames, resume))
     }
 
     pub fn push_live(&mut self, id: TileId, state: TileState) -> Result<(), String> {
@@ -159,8 +164,12 @@ impl Daemon {
             return;
         }
         c.held[k] = held;
-        if let Some(frames) = c.frames_to_send(k) {
-            self.device.send(Command::SetKey { key, frames });
+        if let Some((frames, resume)) = c.frames_to_send(k) {
+            self.device.send(Command::SetKey {
+                key,
+                frames,
+                resume,
+            });
         }
     }
 
@@ -248,14 +257,18 @@ impl Daemon {
                 for (key, r) in rendered.into_iter().enumerate() {
                     c.previews[key] = Some(r.preview_png_b64.clone());
                     c.rendered[key] = Some(r);
-                    if let Some(frames) = c.frames_to_send(key) {
-                        to_send.push((key as u8, frames));
+                    if let Some((frames, resume)) = c.frames_to_send(key) {
+                        to_send.push((key as u8, frames, resume));
                     }
                 }
                 // Sent while still holding the lock, so a press handled
                 // meanwhile can't be overtaken by a stale frame.
-                for (key, frames) in to_send {
-                    self.device.send(Command::SetKey { key, frames });
+                for (key, frames, resume) in to_send {
+                    self.device.send(Command::SetKey {
+                        key,
+                        frames,
+                        resume,
+                    });
                 }
             }
             if let Some(dir) = &self.mock_dump {
@@ -415,9 +428,43 @@ impl Daemon {
                     outcome: crate::actions::run(&action, &state, &self.http).await,
                 }
             }
-            IpcRequest::Previews => IpcResponse::Previews {
-                keys: self.core().previews.clone(),
-            },
+            IpcRequest::Previews => {
+                let c = self.core();
+                IpcResponse::Previews {
+                    keys: c.previews.clone(),
+                    frame_counts: c
+                        .rendered
+                        .iter()
+                        .map(|r| r.as_ref().map_or(0, |r| r.frames.len() as u32))
+                        .collect(),
+                }
+            }
+            IpcRequest::KeyFrames { key } => {
+                let (kind, profile, live, assets) = {
+                    let c = self.core();
+                    (c.kind, c.profile.clone(), c.live.clone(), c.assets.clone())
+                };
+                if key >= kind.key_count() {
+                    return err(format!("no key {key}"));
+                }
+                let frames = tokio::task::spawn_blocking(move || {
+                    crate::render::preview_frames(kind, &profile, &live, &assets, key)
+                })
+                .await;
+                match frames {
+                    Ok(f) => IpcResponse::KeyFrames {
+                        key,
+                        frames: f
+                            .into_iter()
+                            .map(|(png, d)| sd_proto::ipc::PreviewFrame {
+                                png_b64: base64::engine::general_purpose::STANDARD.encode(png),
+                                delay_ms: d.as_millis() as u32,
+                            })
+                            .collect(),
+                    },
+                    Err(e) => err(e),
+                }
+            }
             IpcRequest::GetSettings => IpcResponse::Settings {
                 settings: self.core().settings.clone(),
             },

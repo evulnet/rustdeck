@@ -197,6 +197,38 @@ pub fn trim(bytes: &[u8], start: usize, end: usize) -> Result<Vec<u8>, RenderErr
     ))
 }
 
+/// Frames `start..end` shrunk to fit `side` px, for previewing a trim before
+/// it is made. Frames before `start` are skipped without being kept.
+pub fn preview_loop(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    side: u32,
+) -> Result<Vec<(RgbaImage, Duration)>, RenderError> {
+    if end <= start {
+        return Err(RenderError(format!("empty range {start}..{end}")));
+    }
+    let mut idx = 0usize;
+    let decoded = decode_with(bytes, end, |img| {
+        let keep = idx >= start;
+        idx += 1;
+        if keep {
+            shrink(&img, side)
+        } else {
+            RgbaImage::new(1, 1)
+        }
+    })?;
+    match decoded {
+        Decoded::Animated(f) if f.len() > start => Ok(f
+            .into_iter()
+            .skip(start)
+            .map(|f| (f.image, f.delay))
+            .collect()),
+        Decoded::Animated(f) => Err(RenderError(format!("GIF has only {} frames", f.len()))),
+        Decoded::Still(_) => Err(RenderError("not an animated GIF".into())),
+    }
+}
+
 fn shrink(img: &RgbaImage, side: u32) -> RgbaImage {
     let (w, h) = (img.width(), img.height());
     if w <= side && h <= side {
@@ -243,6 +275,18 @@ mod tests {
             )
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn preview_loop_returns_the_range_shrunk() {
+        let g = periodic_gif(20, 5, 200);
+        let f = preview_loop(&g, 5, 15, 96).unwrap();
+        assert_eq!(f.len(), 10);
+        assert_eq!(f[0].0.dimensions(), (96, 96));
+        assert_eq!(f[0].1, Duration::from_millis(40));
+        // Frame 5 has the same brightness as frame 0 (period 5).
+        assert_eq!(f[0].0.get_pixel(0, 0)[1], 255);
+        assert!(preview_loop(&g, 25, 30, 96).is_err());
     }
 
     #[test]

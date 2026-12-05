@@ -18,3 +18,6 @@
 - Press feedback: keys dim, brighten, zoom out or zoom in while held (profile default `dim`, per-key override); shown on key-down from a pre-rendered variant.
 - GUI: an image dropped on a key goes on that key (Windows: the key under the cursor lights up while dragging; elsewhere the GUI asks which key).
 - LAN API: authenticate and check Content-Length before reading a state body.
+- Animated keys keep playing through a press (the pressed variant resumes at the same frame).
+- GUI: animated previews in the grid and inspector, the trim prompt plays the suggested loop and shows its seam, and the crop dialog's key preview plays a GIF with the crop applied.
+- Daemon: after the machine sleeps (a >5 s wall-clock gap), reconnect to the deck and repaint everything.

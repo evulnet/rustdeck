@@ -85,6 +85,27 @@ impl RenderCache {
     }
 }
 
+/// Every frame of key `key` as PNGs, for the GUI's animated preview. Rendered
+/// on demand (not kept), since only an open GUI ever asks.
+pub fn preview_frames(
+    kind: Kind,
+    profile: &Profile,
+    live: &HashMap<TileId, TileState>,
+    assets: &AssetStore,
+    key: u8,
+) -> Vec<(Vec<u8>, std::time::Duration)> {
+    let tile = profile.tile(key);
+    let state = match tile.map(|t| &t.content) {
+        Some(Content::Live { id }) => live.get(id),
+        _ => None,
+    };
+    render_tile(kind, tile, state, assets)
+        .frames
+        .iter()
+        .map(|(img, d)| (encode_png(img), *d))
+        .collect()
+}
+
 fn render_key(
     kind: Kind,
     tile: Option<&Tile>,
@@ -93,8 +114,32 @@ fn render_key(
     assets: &AssetStore,
     hash: u64,
 ) -> RenderedKey {
+    let rendered = render_tile(kind, tile, state, assets);
+    let preview = base64::engine::general_purpose::STANDARD.encode(encode_png(rendered.first()));
+    let encode = |t: &RenderedTile| -> KeyFrames {
+        Arc::new(
+            t.frames
+                .iter()
+                .map(|(img, d)| (encode_for_device(kind, img), *d))
+                .collect(),
+        )
+    };
+    RenderedKey {
+        hash,
+        frames: encode(&rendered),
+        pressed: press_tile(&rendered, feedback).map(|p| encode(&p)),
+        preview_png_b64: preview,
+    }
+}
+
+fn render_tile(
+    kind: Kind,
+    tile: Option<&Tile>,
+    state: Option<&TileState>,
+    assets: &AssetStore,
+) -> RenderedTile {
     let px = kind.key_px();
-    let rendered: RenderedTile = match tile {
+    match tile {
         None => render_visual(px, &Content::default_visual(), None, None),
         Some(t) => match &t.content {
             Content::Visual { image, .. } => {
@@ -121,20 +166,5 @@ fn render_key(
                 render_live(px, s, decoded.as_ref(), t.label.as_ref())
             }
         },
-    };
-    let preview = base64::engine::general_purpose::STANDARD.encode(encode_png(rendered.first()));
-    let encode = |t: &RenderedTile| -> KeyFrames {
-        Arc::new(
-            t.frames
-                .iter()
-                .map(|(img, d)| (encode_for_device(kind, img), *d))
-                .collect(),
-        )
-    };
-    RenderedKey {
-        hash,
-        frames: encode(&rendered),
-        pressed: press_tile(&rendered, feedback).map(|p| encode(&p)),
-        preview_png_b64: preview,
     }
 }

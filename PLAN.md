@@ -285,6 +285,10 @@ what you see is what the daemon has.
   dropped image goes on the key it's dropped on. winit 0.30 gives no drop
   position, so on Windows the GUI reads the cursor (`GetCursorPos`); elsewhere it
   asks which key. Revisit when iced moves to a winit with drag positions.
+- **M5 — also (Nick, 2026-12-05):** animated previews in the GUI (grid,
+  inspector, crop dialog, trim prompt with its loop seam); a press no longer
+  restarts a key's animation. Daemon reconnects/repaints after system sleep
+  (wall-clock gap); **a real sleep/wake on the Windows box is still untested.**
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on
   those machines), tray icon / autostart, per-model geometry for Mini/XL.
 

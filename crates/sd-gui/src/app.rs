@@ -4,9 +4,9 @@
 //! what the daemon has (PLAN.md §6). The only local image work is the crop
 //! dialog's 72×72 preview, which uses `sd-render` (pure functions).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use iced::widget::{
@@ -23,12 +23,17 @@ use sd_proto::{
     ProfileName, TileId, TileState,
 };
 
+use crate::anim::Anim;
 use crate::crop::{CropBox, SquareCrop};
 use crate::drop;
 use crate::form::{ActionChoice, KindChoice, PressChoice, TileForm};
 use crate::ipc::call;
 
 const KEY_PX: f32 = 84.0;
+/// The inspector's bigger key preview.
+const BIG_PX: f32 = 144.0;
+/// Longest side of the trim prompt's loop preview.
+const TRIM_PREVIEW_PX: u32 = 144;
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,12 +93,17 @@ struct CropDialog {
     whole: bool,
     preview: img::Handle,
     animated: bool,
+    /// Animated GIFs: every frame, shrunk for the live crop preview, with
+    /// delays. The preview plays these with the current crop applied.
+    frames: Vec<(image::RgbaImage, Duration)>,
 }
 
 struct TrimPrompt {
     key: u8,
     data_b64: String,
     limit: GifLimit,
+    /// The suggested loop, playing (built in the background).
+    preview: Option<Anim>,
 }
 
 #[derive(Default)]
@@ -115,6 +125,12 @@ pub struct App {
     profile: Option<Profile>,
     profiles: Vec<ProfileName>,
     previews: Vec<(Option<String>, Option<img::Handle>)>,
+    /// Frames per key, from the daemon; >1 means animated.
+    frame_counts: Vec<u32>,
+    /// Animated key previews, fetched with `KeyFrames`.
+    anims: HashMap<u8, Anim>,
+    /// Shared start for every animation.
+    clock: Instant,
     selected: Option<u8>,
     form: TileForm,
     argv_editor: text_editor::Content,
@@ -155,6 +171,7 @@ pub enum Reply {
     AssetForCrop(u8, AssetId),
     TokenCreated,
     Action,
+    KeyFrames,
 }
 
 #[derive(Debug, Clone)]
@@ -226,6 +243,48 @@ pub enum Message {
     DeleteProfile(ProfileName),
     DismissError,
     Shot(iced::window::Screenshot),
+    /// Redraw animated previews.
+    AnimTick,
+    TrimPreview(Result<Vec<(img::Handle, Duration)>, String>),
+}
+
+/// Longest side of the frames an animated crop preview plays from.
+const CROP_ANIM_PX: u32 = 160;
+
+fn shrink_to(img: &image::RgbaImage, side: u32) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    if w.max(h) <= side {
+        return img.clone();
+    }
+    let s = side as f32 / w.max(h) as f32;
+    image::imageops::resize(
+        img,
+        ((w as f32 * s).round() as u32).max(1),
+        ((h as f32 * s).round() as u32).max(1),
+        image::imageops::FilterType::Triangle,
+    )
+}
+
+/// The trim prompt's suggested loop, decoded and shrunk off the UI thread.
+async fn loop_preview(
+    data_b64: String,
+    start: usize,
+    end: usize,
+) -> Result<Vec<(img::Handle, Duration)>, String> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = B64.decode(data_b64).map_err(|e| e.to_string())?;
+        let frames = sd_render::gif::preview_loop(&bytes, start, end, TRIM_PREVIEW_PX)
+            .map_err(|e| e.to_string())?;
+        Ok(frames
+            .into_iter()
+            .map(|(f, d)| {
+                let (w, h) = f.dimensions();
+                (img::Handle::from_rgba(w, h, f.into_raw()), d)
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn ask(req: Q, reply: Reply) -> Task<Message> {
@@ -244,6 +303,9 @@ impl App {
             profile: None,
             profiles: Vec::new(),
             previews: Vec::new(),
+            frame_counts: Vec::new(),
+            anims: HashMap::new(),
+            clock: Instant::now(),
             form: TileForm::default(),
             argv_editor: text_editor::Content::new(),
             headers_editor: text_editor::Content::new(),
@@ -294,6 +356,11 @@ impl App {
             _ => None,
         });
         let mut subs = vec![tick, drops];
+        let trim_playing = self.trim.as_ref().is_some_and(|t| t.preview.is_some());
+        let crop_playing = self.crop.as_ref().is_some_and(|d| d.animated);
+        if !self.anims.is_empty() || trim_playing || crop_playing {
+            subs.push(iced::time::every(Duration::from_millis(30)).map(|_| Message::AnimTick));
+        }
         if self.drag.is_some() && drop::cursor_supported() {
             // Track the key under the cursor while a file is dragged over us.
             subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::DragPoll));
@@ -310,6 +377,14 @@ impl App {
             ask(Q::GetSettings, Reply::Settings),
             ask(Q::ListProfiles, Reply::Profiles),
         ])
+    }
+
+    /// What key `k` shows right now: the current frame if it's animated.
+    fn preview_handle(&self, k: u8) -> Option<img::Handle> {
+        match self.anims.get(&k) {
+            Some(a) => Some(a.frame(self.clock.elapsed()).clone()),
+            None => self.previews.get(usize::from(k)).and_then(|p| p.1.clone()),
+        }
     }
 
     fn key_count(&self) -> u8 {
@@ -389,6 +464,13 @@ impl App {
             }
         };
         let animated = decoded.frame_count() > 1;
+        let frames = match &decoded {
+            sd_render::Decoded::Animated(f) => f
+                .iter()
+                .map(|f| (shrink_to(&f.image, CROP_ANIM_PX), f.delay))
+                .collect(),
+            sd_render::Decoded::Still(_) => Vec::new(),
+        };
         let first = decoded.first().clone();
         let (w, h) = first.dimensions();
         // Previews work on a ≤512px copy; crops are normalized so this is exact enough.
@@ -420,6 +502,7 @@ impl App {
             whole,
             preview: img::Handle::from_rgba(1, 1, vec![0; 4]),
             animated,
+            frames,
         };
         self.refresh_crop_preview(&mut d);
         self.crop = Some(d);
@@ -428,7 +511,15 @@ impl App {
     fn refresh_crop_preview(&self, d: &mut CropDialog) {
         let bg = sd_proto::Color::parse(self.form.bg.trim()).unwrap_or(sd_proto::Color::BLACK);
         let crop = (!d.whole).then_some(d.crop);
-        let mut out = sd_render::fit_image(&d.src, 72, self.form.fit, bg, crop);
+        // Animated: the frame that is up now, so the preview plays.
+        let src = if d.frames.len() > 1 {
+            let delays: Vec<Duration> = d.frames.iter().map(|f| f.1).collect();
+            let total = delays.iter().sum();
+            &d.frames[crate::anim::frame_index(&delays, total, self.clock.elapsed())].0
+        } else {
+            &d.src
+        };
+        let mut out = sd_render::fit_image(src, 72, self.form.fit, bg, crop);
         if !self.form.label_text.trim().is_empty() {
             let content = Content::Visual {
                 image: None,
@@ -531,6 +622,19 @@ impl App {
                 self.pending_drop = Some(p);
             }
             Message::CancelDrop => self.pending_drop = None,
+            Message::AnimTick => {
+                if let Some(mut d) = self.crop.take() {
+                    if d.animated {
+                        self.refresh_crop_preview(&mut d);
+                    }
+                    self.crop = Some(d);
+                }
+            }
+            Message::TrimPreview(r) => match (r, &mut self.trim) {
+                (Ok(frames), Some(t)) => t.preview = Anim::new(frames),
+                (Err(e), Some(_)) => self.notice = Some(format!("no loop preview: {e}")),
+                _ => {}
+            },
             Message::Press(c) => self.form.press = c,
             Message::ProfilePress(f) => {
                 if let Some(p) = &self.profile {
@@ -787,15 +891,58 @@ impl App {
                     self.load_form();
                 }
             }
-            (Reply::Previews, R::Previews { keys }) => {
+            (Reply::Previews, R::Previews { keys, frame_counts }) => {
                 self.previews.resize(keys.len(), (None, None));
-                for (slot, k) in self.previews.iter_mut().zip(keys) {
+                let mut fetch = Vec::new();
+                for (i, (slot, k)) in self.previews.iter_mut().zip(keys).enumerate() {
+                    let key = i as u8;
+                    let count = frame_counts.get(i).copied().unwrap_or(0);
+                    let was = self.frame_counts.get(i).copied().unwrap_or(0);
+                    let changed = slot.0 != k || count != was;
                     if slot.0 != k {
                         slot.1 = k
                             .as_ref()
                             .and_then(|b| B64.decode(b).ok())
                             .map(img::Handle::from_bytes);
                         slot.0 = k;
+                    }
+                    if count > 1 {
+                        if changed || !self.anims.contains_key(&key) {
+                            fetch.push(key);
+                        }
+                    } else {
+                        self.anims.remove(&key);
+                    }
+                }
+                self.frame_counts = frame_counts;
+                return Task::batch(
+                    fetch
+                        .into_iter()
+                        .map(|key| ask(Q::KeyFrames { key }, Reply::KeyFrames)),
+                );
+            }
+            (Reply::KeyFrames, R::KeyFrames { key, frames }) => {
+                let frames = frames
+                    .into_iter()
+                    .filter_map(|f| {
+                        // Raw RGBA, not PNG bytes: iced decodes encoded images
+                        // lazily and drops ones not drawn in the last frame, so
+                        // a PNG per animation frame would never get shown.
+                        let png = B64.decode(f.png_b64).ok()?;
+                        let rgba = image::load_from_memory(&png).ok()?.into_rgba8();
+                        let (w, h) = rgba.dimensions();
+                        Some((
+                            img::Handle::from_rgba(w, h, rgba.into_raw()),
+                            Duration::from_millis(u64::from(f.delay_ms)),
+                        ))
+                    })
+                    .collect();
+                match Anim::new(frames) {
+                    Some(a) => {
+                        self.anims.insert(key, a);
+                    }
+                    None => {
+                        self.anims.remove(&key);
                     }
                 }
             }
@@ -813,11 +960,15 @@ impl App {
             }
             (Reply::Uploaded(key, data_b64), R::GifOverLimit { limit }) => {
                 self.notice = None;
+                let (b64, start, end) =
+                    (data_b64.clone(), limit.suggested_start, limit.suggested_end);
                 self.trim = Some(TrimPrompt {
                     key,
                     data_b64,
                     limit,
+                    preview: None,
                 });
+                return Task::perform(loop_preview(b64, start, end), Message::TrimPreview);
             }
             (Reply::AssetForCrop(key, id), R::AssetData { data_b64 }) => match B64.decode(data_b64)
             {
@@ -907,19 +1058,18 @@ impl App {
             let mut line = row![].spacing(8);
             for c in 0..cols {
                 let k = r * cols + c;
-                let face: Element<_> =
-                    match self.previews.get(usize::from(k)).and_then(|p| p.1.clone()) {
-                        Some(h) => img(h)
-                            .width(KEY_PX)
-                            .height(KEY_PX)
-                            .filter_method(img::FilterMethod::Nearest)
-                            .into(),
-                        None => container(text(k.to_string()))
-                            .width(KEY_PX)
-                            .height(KEY_PX)
-                            .center(KEY_PX)
-                            .into(),
-                    };
+                let face: Element<_> = match self.preview_handle(k) {
+                    Some(h) => img(h)
+                        .width(KEY_PX)
+                        .height(KEY_PX)
+                        .filter_method(img::FilterMethod::Nearest)
+                        .into(),
+                    None => container(text(k.to_string()))
+                        .width(KEY_PX)
+                        .height(KEY_PX)
+                        .center(KEY_PX)
+                        .into(),
+                };
                 let selected = self.selected == Some(k);
                 let target = self.drag == Some(Some(k));
                 let b = button(face)
@@ -990,14 +1140,32 @@ impl App {
             return text("key out of range").into();
         }
         let f = &self.form;
-        let mut c = column![
-            text(format!("Key {key}")).size(18),
-            labeled(
-                "Shows",
-                pick_list(KindChoice::ALL, Some(f.kind), Message::Kind).into()
-            ),
-        ]
-        .spacing(8);
+        let mut c = column![text(format!("Key {key}")).size(18)].spacing(8);
+        if let Some(h) = self.preview_handle(key) {
+            let info = match self.anims.get(&key) {
+                Some(a) => format!(
+                    "{} frames, {:.1} s loop. This is what the key plays, looping.",
+                    a.len(),
+                    a.total().as_secs_f32()
+                ),
+                None => "As shown on the key (saved settings).".into(),
+            };
+            c = c.push(
+                row![
+                    img(h)
+                        .width(BIG_PX)
+                        .height(BIG_PX)
+                        .filter_method(img::FilterMethod::Nearest),
+                    text(info).size(12).width(Length::Fixed(220.0)),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            );
+        }
+        c = c.push(labeled(
+            "Shows",
+            pick_list(KindChoice::ALL, Some(f.kind), Message::Kind).into(),
+        ));
         match f.kind {
             KindChoice::Empty => {}
             KindChoice::Visual => {
@@ -1153,10 +1321,11 @@ impl App {
                 .on_toggle(Message::CropWhole),
             button("Reset crop").on_press(Message::CropReset),
             text(if d.animated {
-                "Animated GIF: the crop applies to every frame."
+                "Animated GIF: the preview plays it with this crop, which applies to every frame. The box shows the first frame."
             } else {
                 ""
             })
+            .width(Length::Fixed(200.0))
             .size(12),
         ]
         .spacing(10);
@@ -1195,10 +1364,42 @@ impl App {
                 n,
                 l.similarity * 100.0
             )),
+            self.view_trim_preview(t),
             row![button("Trim to this loop").on_press(Message::TrimAccept).style(button::primary), button("Cancel").on_press(Message::TrimCancel)].spacing(8),
         ]
         .spacing(12)
         .max_width(640)
+        .into()
+    }
+
+    fn view_trim_preview<'a>(&'a self, t: &'a TrimPrompt) -> Element<'a, Message> {
+        let Some(a) = &t.preview else {
+            return text("Preparing a preview of the loop…").size(12).into();
+        };
+        let px = TRIM_PREVIEW_PX as f32;
+        let still = |h: &img::Handle| img(h.clone()).width(px * 0.66).height(px * 0.66);
+        row![
+            column![
+                img(a.frame(self.clock.elapsed()).clone())
+                    .width(px)
+                    .height(px),
+                text(format!(
+                    "The loop, playing ({:.1} s)",
+                    a.total().as_secs_f32()
+                ))
+                .size(12),
+            ]
+            .spacing(4),
+            column![
+                row![still(a.last()), text("→").size(20), still(a.first())]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                text("The seam: last frame, then back to the first.").size(12),
+            ]
+            .spacing(4),
+        ]
+        .spacing(24)
+        .align_y(Alignment::Center)
         .into()
     }
 

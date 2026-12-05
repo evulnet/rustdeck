@@ -552,7 +552,7 @@ async fn simulate_push_and_previews() {
     .await;
     let mut red = false;
     for _ in 0..100 {
-        let R::Previews { keys } = h.ipc(Q::Previews).await else {
+        let R::Previews { keys, .. } = h.ipc(Q::Previews).await else {
             panic!()
         };
         assert_eq!(keys.len(), 15);
@@ -650,6 +650,27 @@ async fn assets_and_gif_limits() {
         "animation frames",
     )
     .await;
+
+    // The GUI sees it's animated and can fetch every frame for its preview.
+    let R::Previews { frame_counts, .. } = h.ipc(Q::Previews).await else {
+        panic!()
+    };
+    let n = frame_counts[7];
+    assert!(n > 1, "{frame_counts:?}");
+    assert_eq!(frame_counts[0], 1);
+    let R::KeyFrames { key, frames } = h.ipc(Q::KeyFrames { key: 7 }).await else {
+        panic!()
+    };
+    assert_eq!((key, frames.len()), (7, n as usize));
+    assert!(frames.iter().all(|f| f.delay_ms > 0));
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(&frames[0].png_b64)
+        .unwrap();
+    assert_eq!(image::load_from_memory(&png).unwrap().width(), 72);
+    assert!(matches!(
+        h.ipc(Q::KeyFrames { key: 99 }).await,
+        R::Error { .. }
+    ));
 }
 
 #[tokio::test]

@@ -63,6 +63,10 @@ pub enum IpcRequest {
     },
     /// PNG previews of what each key currently shows (first frame for GIFs).
     Previews,
+    /// Every frame of one key's preview (for keys whose preview is animated).
+    KeyFrames {
+        key: u8,
+    },
     GetSettings,
     PutSettings {
         settings: DaemonSettings,
@@ -110,10 +114,25 @@ pub enum IpcResponse {
     },
     Previews {
         keys: Vec<Option<String>>,
+        /// Frames per key (more than one: animated; fetch with `KeyFrames`).
+        #[serde(default)]
+        frame_counts: Vec<u32>,
+    },
+    KeyFrames {
+        key: u8,
+        frames: Vec<PreviewFrame>,
     },
     Settings {
         settings: DaemonSettings,
     },
+}
+
+/// One frame of an animated key preview: a PNG (as the GUI shows it, not
+/// rotated for the device) and how long it stays up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewFrame {
+    pub png_b64: String,
+    pub delay_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 //! `streamdeck-ui`: the rustdeck configuration GUI (iced, pinned 0.14.0).
 //! It talks only to the daemon's local IPC and never opens the device.
 
+pub mod anim;
 pub mod app;
 pub mod crop;
 pub mod drop;
