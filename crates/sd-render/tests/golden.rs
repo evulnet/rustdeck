@@ -165,3 +165,17 @@ fn device_encoding_round_trips() {
     let mean = err as f64 / img.as_raw().len() as f64;
     assert!(mean < 4.0, "mean abs error {mean}");
 }
+
+#[test]
+fn press_feedback_variants() {
+    use sd_proto::PressFeedback;
+    let t = render_visual(PX, &visual(Fit::Cover, None), None, Some(&source(240, 120)));
+    for (fb, name) in [
+        (PressFeedback::Dim, "press_dim"),
+        (PressFeedback::Brighten, "press_brighten"),
+        (PressFeedback::ZoomOut, "press_zoom_out"),
+        (PressFeedback::ZoomIn, "press_zoom_in"),
+    ] {
+        golden(name, &sd_render::press_frame(t.first(), fb).unwrap());
+    }
+}

@@ -16,8 +16,8 @@ use sd_proto::ipc::{
 use sd_proto::{Profile, TileId, TileState};
 use tokio::sync::Notify;
 
-use crate::device::{Command, DeviceHandle, Event};
-use crate::render::RenderCache;
+use crate::device::{Command, DeviceHandle, Event, KeyFrames};
+use crate::render::{RenderCache, RenderedKey};
 
 /// Live states kept in memory at most (bounds memory use by network clients).
 pub const MAX_LIVE_STATES: usize = 256;
@@ -33,8 +33,13 @@ pub struct Core {
     pub device: Option<DeviceStatus>,
     pub kind: Kind,
     pub previews: Vec<Option<String>>,
-    /// Content hash last sent to each key (None = must send).
-    pub sent: Vec<Option<u64>>,
+    /// Content hash last sent to each key, and whether that was the pressed
+    /// variant (None = must send).
+    pub sent: Vec<Option<(u64, bool)>>,
+    /// Latest render of each key, so a press can be answered without rendering.
+    pub rendered: Vec<Option<Arc<RenderedKey>>>,
+    /// Keys currently held down.
+    pub held: Vec<bool>,
     pub lan_bound: Option<SocketAddr>,
     pub rate: crate::lan::RateLimiter,
     started: Instant,
@@ -75,6 +80,8 @@ impl Core {
             kind,
             previews: vec![None; n],
             sent: vec![None; n],
+            rendered: vec![None; n],
+            held: vec![false; n],
             lan_bound: None,
             rate: Default::default(),
             started: Instant::now(),
@@ -99,6 +106,23 @@ impl Core {
     }
 
     /// Store a live state (shared by the LAN API and `SimulatePush`).
+    /// The frames key `key` should show now, if they differ from what was
+    /// last sent (and a device is attached). Records them as sent.
+    pub fn frames_to_send(&mut self, key: usize) -> Option<KeyFrames> {
+        self.device.as_ref()?;
+        let r = self.rendered.get(key)?.clone()?;
+        let pressed = self.held[key] && r.pressed.is_some();
+        let want = (r.hash, pressed);
+        if self.sent[key] == Some(want) {
+            return None;
+        }
+        self.sent[key] = Some(want);
+        Some(match &r.pressed {
+            Some(p) if pressed => p.clone(),
+            _ => r.frames.clone(),
+        })
+    }
+
     pub fn push_live(&mut self, id: TileId, state: TileState) -> Result<(), String> {
         state.validate().map_err(|e| e.to_string())?;
         if !self.live.contains_key(&id) && self.live.len() >= MAX_LIVE_STATES {
@@ -126,6 +150,20 @@ impl Daemon {
         self.core.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Show (or stop showing) a key's press feedback, straight away and
+    /// without rendering: both variants are already in `Core::rendered`.
+    fn set_held(&self, key: u8, held: bool) {
+        let mut c = self.core();
+        let k = usize::from(key);
+        if k >= c.held.len() {
+            return;
+        }
+        c.held[k] = held;
+        if let Some(frames) = c.frames_to_send(k) {
+            self.device.send(Command::SetKey { key, frames });
+        }
+    }
+
     /// Handle device events until the channel closes.
     pub async fn event_loop(self: Arc<Self>, mut rx: tokio::sync::mpsc::UnboundedReceiver<Event>) {
         while let Some(ev) = rx.recv().await {
@@ -141,6 +179,8 @@ impl Daemon {
                         c.kind = kind;
                         c.device = Some(status);
                         c.sent = vec![None; n];
+                        c.rendered = vec![None; n];
+                        c.held = vec![false; n];
                         c.previews.resize(n, None);
                         c.profile.brightness
                     };
@@ -152,6 +192,7 @@ impl Daemon {
                     self.core().device = None;
                 }
                 Event::Key(KeyEvent::Down(key)) => {
+                    self.set_held(key, true);
                     let (action, state) = {
                         let c = self.core();
                         let Some(t) = c.profile.tile(key) else {
@@ -177,7 +218,7 @@ impl Daemon {
                         );
                     });
                 }
-                Event::Key(KeyEvent::Up(_)) => {}
+                Event::Key(KeyEvent::Up(key)) => self.set_held(key, false),
             }
         }
     }
@@ -204,17 +245,18 @@ impl Daemon {
                     // The device changed mid-render; a new refresh is queued.
                     continue;
                 }
-                let connected = c.device.is_some();
-                for (key, r) in rendered.iter().enumerate() {
+                for (key, r) in rendered.into_iter().enumerate() {
                     c.previews[key] = Some(r.preview_png_b64.clone());
-                    if connected && c.sent[key] != Some(r.hash) {
-                        c.sent[key] = Some(r.hash);
-                        to_send.push((key as u8, r.frames.clone()));
+                    c.rendered[key] = Some(r);
+                    if let Some(frames) = c.frames_to_send(key) {
+                        to_send.push((key as u8, frames));
                     }
                 }
-            }
-            for (key, frames) in to_send {
-                self.device.send(Command::SetKey { key, frames });
+                // Sent while still holding the lock, so a press handled
+                // meanwhile can't be overtaken by a stale frame.
+                for (key, frames) in to_send {
+                    self.device.send(Command::SetKey { key, frames });
+                }
             }
             if let Some(dir) = &self.mock_dump {
                 dump_previews(dir, &self.core().previews);

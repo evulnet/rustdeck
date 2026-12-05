@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use sd_proto::{
-    Action, AssetId, Color, Content, Crop, Fit, HttpMethod, Label, LabelPosition, Tile, TileId,
+    Action, AssetId, Color, Content, Crop, Fit, HttpMethod, Label, LabelPosition, PressFeedback,
+    Tile, TileId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,27 @@ impl std::fmt::Display for ActionChoice {
     }
 }
 
+/// A key's press feedback in the inspector: the profile's, or an override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressChoice(pub Option<PressFeedback>);
+
+impl PressChoice {
+    pub fn all() -> Vec<PressChoice> {
+        std::iter::once(PressChoice(None))
+            .chain(PressFeedback::ALL.map(|f| PressChoice(Some(f))))
+            .collect()
+    }
+}
+
+impl std::fmt::Display for PressChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            None => f.write_str("profile default"),
+            Some(p) => p.fmt(f),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TileForm {
     pub kind: KindChoice,
@@ -76,6 +98,7 @@ pub struct TileForm {
     /// `Name: value`, one per line.
     pub headers: String,
     pub body: String,
+    pub press: PressChoice,
 }
 
 impl Default for TileForm {
@@ -100,6 +123,7 @@ impl Default for TileForm {
             url: String::new(),
             headers: String::new(),
             body: String::new(),
+            press: PressChoice(None),
         }
     }
 }
@@ -126,6 +150,7 @@ impl TileForm {
                 f.live_id = id.to_string();
             }
         }
+        f.press = PressChoice(t.press_feedback);
         if let Some(l) = &t.label {
             f.label_text = l.text.clone();
             f.label_size = l.size;
@@ -234,6 +259,7 @@ impl TileForm {
             content,
             label,
             action,
+            press_feedback: self.press.0,
         };
         let mut probe = sd_proto::Profile::new(Default::default());
         probe.set_tile(tile.clone());
@@ -300,6 +326,7 @@ mod tests {
                 env: [("A".to_string(), "b".to_string())].into(),
                 timeout_secs: 7,
             }),
+            press_feedback: Some(sd_proto::PressFeedback::ZoomOut),
         });
         round_trip(Tile {
             key: 2,
@@ -314,6 +341,7 @@ mod tests {
                 body: Some("{\"v\":\"{{tile.title}}\"}".into()),
                 timeout_secs: 10,
             }),
+            press_feedback: None,
         });
     }
 

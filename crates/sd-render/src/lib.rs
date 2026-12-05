@@ -1,6 +1,6 @@
 //! All image math for rustdeck, as pure functions: fit/crop geometry, decoding
 //! (including animated GIFs), labels and live-tile layout, GIF limit checks and
-//! loop trimming, and encoding to the device's native format.
+//! loop trimming, press feedback, and encoding to the device's native format.
 //!
 //! The daemon calls these and does no image math of its own (AGENTS.md).
 
@@ -8,12 +8,14 @@ pub mod decode;
 pub mod device;
 pub mod geometry;
 pub mod gif;
+pub mod press;
 pub mod text;
 pub mod tile;
 
 pub use decode::{decode, Decoded, Frame};
 pub use device::{encode_for_device, encode_png};
 pub use geometry::{crop_rect, fit_plan, FitPlan, Rect};
+pub use press::{press_frame, press_tile};
 pub use tile::{fit_image, render_live, render_visual, RenderedTile};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

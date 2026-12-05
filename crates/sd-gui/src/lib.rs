@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod crop;
+pub mod drop;
 pub mod form;
 pub mod ipc;
 

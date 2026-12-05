@@ -9,16 +9,20 @@ use std::sync::Arc;
 use base64::Engine;
 use sd_config::AssetStore;
 use sd_hw::Kind;
-use sd_proto::{Content, Profile, Tile, TileId, TileState};
+use sd_proto::{Content, PressFeedback, Profile, Tile, TileId, TileState};
 use sd_render::decode::{decode_with, Decoded};
 use sd_render::gif::MAX_FRAMES;
-use sd_render::{encode_for_device, encode_png, render_live, render_visual, RenderedTile};
+use sd_render::{
+    encode_for_device, encode_png, press_tile, render_live, render_visual, RenderedTile,
+};
 
 use crate::device::KeyFrames;
 
 pub struct RenderedKey {
     pub hash: u64,
     pub frames: KeyFrames,
+    /// What to show while the key is held (`None`: no press feedback).
+    pub pressed: Option<KeyFrames>,
     pub preview_png_b64: String,
 }
 
@@ -27,9 +31,15 @@ pub struct RenderCache {
     by_hash: HashMap<u64, Arc<RenderedKey>>,
 }
 
-fn key_hash(kind: Kind, tile: Option<&Tile>, state: Option<&TileState>) -> u64 {
+fn key_hash(
+    kind: Kind,
+    tile: Option<&Tile>,
+    state: Option<&TileState>,
+    feedback: PressFeedback,
+) -> u64 {
     let mut h = DefaultHasher::new();
     format!("{kind:?}").hash(&mut h);
+    feedback.hash(&mut h);
     serde_json::to_string(&tile)
         .unwrap_or_default()
         .hash(&mut h);
@@ -60,10 +70,11 @@ impl RenderCache {
                     Some(Content::Live { id }) => live.get(id),
                     _ => None,
                 };
-                let hash = key_hash(kind, tile, state);
+                let feedback = profile.press_feedback_for(key);
+                let hash = key_hash(kind, tile, state, feedback);
                 let r = match self.by_hash.get(&hash) {
                     Some(r) => r.clone(),
-                    None => Arc::new(render_key(kind, tile, state, assets, hash)),
+                    None => Arc::new(render_key(kind, tile, state, feedback, assets, hash)),
                 };
                 next.insert(hash, r.clone());
                 r
@@ -78,6 +89,7 @@ fn render_key(
     kind: Kind,
     tile: Option<&Tile>,
     state: Option<&TileState>,
+    feedback: PressFeedback,
     assets: &AssetStore,
     hash: u64,
 ) -> RenderedKey {
@@ -111,14 +123,18 @@ fn render_key(
         },
     };
     let preview = base64::engine::general_purpose::STANDARD.encode(encode_png(rendered.first()));
-    let frames = rendered
-        .frames
-        .iter()
-        .map(|(img, d)| (encode_for_device(kind, img), *d))
-        .collect();
+    let encode = |t: &RenderedTile| -> KeyFrames {
+        Arc::new(
+            t.frames
+                .iter()
+                .map(|(img, d)| (encode_for_device(kind, img), *d))
+                .collect(),
+        )
+    };
     RenderedKey {
         hash,
-        frames: Arc::new(frames),
+        frames: encode(&rendered),
+        pressed: press_tile(&rendered, feedback).map(|p| encode(&p)),
         preview_png_b64: preview,
     }
 }

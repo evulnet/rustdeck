@@ -21,3 +21,10 @@ rfd = "0.18"
 base64.workspace = true
 image.workspace = true
 tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# GetCursorPos/ScreenToClient: where a dragged file is dropped (src/drop.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile.workspace = true

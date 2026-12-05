@@ -19,12 +19,13 @@ use sd_proto::ipc::{
     ActionOutcome, DaemonSettings, DaemonStatus, GifLimit, IpcRequest as Q, IpcResponse as R,
 };
 use sd_proto::{
-    Action, AssetId, Content, Crop, Fit, HttpMethod, LabelPosition, Line, Profile, ProfileName,
-    TileId, TileState,
+    Action, AssetId, Content, Crop, Fit, HttpMethod, LabelPosition, Line, PressFeedback, Profile,
+    ProfileName, TileId, TileState,
 };
 
 use crate::crop::{CropBox, SquareCrop};
-use crate::form::{ActionChoice, KindChoice, TileForm};
+use crate::drop;
+use crate::form::{ActionChoice, KindChoice, PressChoice, TileForm};
 use crate::ipc::call;
 
 const KEY_PX: f32 = 84.0;
@@ -132,6 +133,12 @@ pub struct App {
     new_profile: String,
     ticks: u32,
     shot_taken: bool,
+    /// A file is being dragged over the window: `Some(key under the cursor)`.
+    drag: Option<Option<u8>>,
+    /// The first file of the current drop was taken (multi-file drops use one).
+    drop_taken: bool,
+    /// Dropped where we couldn't tell the key: waiting for a click on one.
+    pending_drop: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +186,14 @@ pub enum Message {
     PickImage,
     Picked(Option<PathBuf>),
     FileDropped(PathBuf),
+    DragHover,
+    DragLeft,
+    DragPoll,
+    DragTarget(Option<u8>),
+    DropOn(PathBuf, Option<u8>),
+    CancelDrop,
+    Press(PressChoice),
+    ProfilePress(PressFeedback),
     EditCrop,
     CropChanged(Crop),
     CropWhole(bool),
@@ -250,6 +265,9 @@ impl App {
             new_profile: String::new(),
             ticks: 0,
             shot_taken: false,
+            drag: None,
+            drop_taken: false,
+            pending_drop: None,
         };
         let mut tasks = vec![app.reload_all()];
         if let Some(p) = app.hooks.image.clone() {
@@ -271,9 +289,16 @@ impl App {
             iced::Event::Window(iced::window::Event::FileDropped(p)) => {
                 Some(Message::FileDropped(p))
             }
+            iced::Event::Window(iced::window::Event::FileHovered(_)) => Some(Message::DragHover),
+            iced::Event::Window(iced::window::Event::FilesHoveredLeft) => Some(Message::DragLeft),
             _ => None,
         });
-        Subscription::batch([tick, drops])
+        let mut subs = vec![tick, drops];
+        if self.drag.is_some() && drop::cursor_supported() {
+            // Track the key under the cursor while a file is dragged over us.
+            subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::DragPoll));
+        }
+        Subscription::batch(subs)
     }
 
     fn reload_all(&self) -> Task<Message> {
@@ -461,6 +486,59 @@ impl App {
             Message::SelectKey(k) => {
                 self.selected = Some(k);
                 self.load_form();
+                if let Some(p) = self.pending_drop.take() {
+                    return self.import(p);
+                }
+            }
+            Message::DragHover => {
+                if self.drag.is_none() {
+                    self.drag = Some(None);
+                    self.drop_taken = false;
+                    return drop::key_under_cursor(self.key_count()).map(Message::DragTarget);
+                }
+            }
+            Message::DragPoll => {
+                return drop::key_under_cursor(self.key_count()).map(Message::DragTarget);
+            }
+            Message::DragTarget(k) => {
+                if let Some(d) = &mut self.drag {
+                    *d = k;
+                }
+            }
+            Message::DragLeft => self.drag = None,
+            Message::FileDropped(p) => {
+                self.drag = None;
+                if std::mem::replace(&mut self.drop_taken, true) {
+                    return Task::none(); // a multi-file drop: the first file wins
+                }
+                if self.crop.is_some() || self.trim.is_some() {
+                    self.error =
+                        Some("finish or cancel the open dialog before dropping an image".into());
+                    return Task::none();
+                }
+                return drop::key_under_cursor(self.key_count())
+                    .map(move |k| Message::DropOn(p.clone(), k));
+            }
+            Message::DropOn(p, Some(k)) => {
+                self.tab = Tab::Keys;
+                self.pending_drop = None;
+                self.selected = Some(k);
+                self.load_form();
+                return self.import(p);
+            }
+            Message::DropOn(p, None) => {
+                self.tab = Tab::Keys;
+                self.pending_drop = Some(p);
+            }
+            Message::CancelDrop => self.pending_drop = None,
+            Message::Press(c) => self.form.press = c,
+            Message::ProfilePress(f) => {
+                if let Some(p) = &self.profile {
+                    let mut p = p.clone();
+                    p.press_feedback = f;
+                    self.profile = Some(p.clone());
+                    return ask(Q::PutProfile { profile: p }, Reply::Saved("saved"));
+                }
             }
             Message::Kind(k) => self.form.kind = k,
             Message::Fit(f) => {
@@ -508,7 +586,7 @@ impl App {
                     Message::Picked,
                 );
             }
-            Message::Picked(Some(p)) | Message::FileDropped(p) => return self.import(p),
+            Message::Picked(Some(p)) => return self.import(p),
             Message::Picked(None) => {}
             Message::EditCrop => {
                 if let (Some(key), Some(id)) = (self.selected, self.form.image.clone()) {
@@ -843,24 +921,59 @@ impl App {
                             .into(),
                     };
                 let selected = self.selected == Some(k);
+                let target = self.drag == Some(Some(k));
                 let b = button(face)
                     .padding(3)
                     .on_press(Message::SelectKey(k))
                     .style(move |t: &Theme, s| {
-                        if selected {
+                        if target {
+                            button::success(t, button::Status::Hovered)
+                        } else if selected {
                             button::primary(t, s)
                         } else {
                             button::secondary(t, s)
                         }
                     });
-                line = line.push(b);
+                line = line.push(container(b).id(drop::key_id(k)));
             }
             grid = grid.push(line);
         }
+        let hint: Element<_> = if let Some(p) = &self.pending_drop {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            container(
+                row![
+                    text(format!("Click the key to put {name} on")).size(14),
+                    space::horizontal(),
+                    button("Cancel").on_press(Message::CancelDrop),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(8)
+            .style(container::bordered_box)
+            .width(Length::Fixed(f32::from(cols) * (KEY_PX + 14.0)))
+            .into()
+        } else {
+            let t = match self.drag {
+                Some(Some(k)) => format!("Release to put the image on key {k}."),
+                Some(None) if drop::cursor_supported() => "Drag onto the key it goes on.".into(),
+                Some(None) => "Drop it, then click the key it goes on.".into(),
+                None => {
+                    "Click a key to edit it. Drop an image file onto a key to put it there.".into()
+                }
+            };
+            text(t).size(12).into()
+        };
+        let profile_press = self.profile.as_ref().map(|p| p.press_feedback);
         let left = column![
             text("Device").size(18),
             grid,
-            text("Click a key to edit it. Drop an image file on the window to put it on the selected key.").size(12),
+            hint,
+            labeled(
+                "While pressed",
+                pick_list(PressFeedback::ALL, profile_press, Message::ProfilePress).into(),
+            ),
+            text("How every key looks while held, unless a key overrides it.").size(12),
         ]
         .spacing(10)
         .width(Length::Shrink);
@@ -952,6 +1065,20 @@ impl App {
                     pick_list(LabelPosition::ALL, Some(f.label_pos), Message::LabelPos).into(),
                 ))
                 .push(text("On press").size(16))
+                .push(labeled(
+                    "Looks",
+                    row![
+                        pick_list(PressChoice::all(), Some(f.press), Message::Press),
+                        text(match (f.press.0, &self.profile) {
+                            (None, Some(p)) => format!("({})", p.press_feedback),
+                            _ => String::new(),
+                        })
+                        .size(13),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ))
                 .push(labeled(
                     "Action",
                     pick_list(ActionChoice::ALL, Some(f.action), Message::ActionKind).into(),
@@ -1289,5 +1416,76 @@ fn ago(unix: u64) -> String {
         60..=3599 => format!("{}m ago", s / 60),
         3600..=86399 => format!("{}h ago", s / 3600),
         _ => format!("{}d ago", s / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        App::new(DevHooks::default()).0
+    }
+
+    fn image_file(dir: &std::path::Path) -> PathBuf {
+        let p = dir.join("cat.png");
+        std::fs::write(&p, b"not really a png; the daemon checks").unwrap();
+        p
+    }
+
+    #[test]
+    fn dropping_on_a_key_targets_that_key_not_the_selected_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app();
+        a.selected = Some(0);
+        let _ = a.update(Message::DropOn(image_file(dir.path()), Some(5)));
+        assert_eq!(a.selected, Some(5));
+        assert!(a.pending_drop.is_none());
+        assert!(a.notice.as_deref().unwrap_or("").starts_with("uploading"));
+    }
+
+    #[test]
+    fn dropping_off_any_key_asks_which_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app();
+        a.selected = Some(0);
+        a.tab = Tab::Tokens;
+        let _ = a.update(Message::DropOn(image_file(dir.path()), None));
+        assert_eq!(a.tab, Tab::Keys);
+        assert!(a.pending_drop.is_some());
+        assert_eq!(a.selected, Some(0), "nothing uploaded yet");
+        assert!(a.notice.is_none());
+
+        let _ = a.update(Message::SelectKey(3));
+        assert_eq!(a.selected, Some(3));
+        assert!(a.pending_drop.is_none());
+        assert!(a.notice.as_deref().unwrap_or("").starts_with("uploading"));
+    }
+
+    #[test]
+    fn a_pending_drop_can_be_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app();
+        let _ = a.update(Message::DropOn(image_file(dir.path()), None));
+        let _ = a.update(Message::CancelDrop);
+        let _ = a.update(Message::SelectKey(2));
+        assert!(
+            a.notice.is_none(),
+            "clicking a key after cancel just selects it"
+        );
+    }
+
+    #[test]
+    fn only_the_first_file_of_a_drop_is_used() {
+        let mut a = app();
+        let _ = a.update(Message::DragHover);
+        assert_eq!(a.drag, Some(None));
+        let _ = a.update(Message::DragTarget(Some(4)));
+        assert_eq!(a.drag, Some(Some(4)));
+        let _ = a.update(Message::FileDropped("a.png".into()));
+        assert!(a.drag.is_none() && a.drop_taken);
+        // A new drag starts fresh.
+        let _ = a.update(Message::DragHover);
+        assert!(!a.drop_taken);
     }
 }

@@ -113,6 +113,7 @@ fn setup(url: String, tile: TileId, token: Option<String>, key: Option<u8>) -> R
             content: Content::Live { id: tile.clone() },
             label: None,
             action: None,
+            press_feedback: None,
         });
         ipc(IpcRequest::PutProfile { profile })?;
         println!("placed live tile {tile} on key {key}");

@@ -124,6 +124,7 @@ fn live(key: u8, id: &str) -> Tile {
         },
         label: None,
         action: None,
+        press_feedback: None,
     }
 }
 
@@ -225,6 +226,43 @@ async fn profiles_switch_and_protect_active() {
     .await;
     let s = sd_config::settings::load(&h.paths.settings_file()).unwrap();
     assert_eq!(s.active_profile.as_str(), "work");
+}
+
+#[tokio::test]
+async fn press_feedback_shows_while_held() {
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(labelled(3, "Go")); // profile default: dim
+    let mut quiet = labelled(4, "Quiet");
+    quiet.press_feedback = Some(sd_proto::PressFeedback::None);
+    p.set_tile(quiet);
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.wait_for(
+        || h.mock.image_writes_per_key().contains_key(&3),
+        "repaint key 3",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let normal = h.mock.images_for_key(3).pop().unwrap();
+    h.mock.clear();
+
+    h.mock.push_keys(&[3]);
+    h.wait_for(|| !h.mock.images_for_key(3).is_empty(), "pressed image")
+        .await;
+    let pressed = h.mock.images_for_key(3).pop().unwrap();
+    assert_ne!(pressed, normal, "held key should look different");
+
+    h.mock.push_keys(&[]);
+    h.wait_for(|| h.mock.images_for_key(3).len() >= 2, "released image")
+        .await;
+    assert_eq!(h.mock.images_for_key(3).pop().unwrap(), normal);
+
+    // A key whose tile turns feedback off is not repainted on press.
+    h.mock.clear();
+    h.mock.push_keys(&[4]);
+    h.mock.push_keys(&[]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(h.mock.images_for_key(4).is_empty());
 }
 
 #[cfg(unix)]
@@ -604,6 +642,7 @@ async fn assets_and_gif_limits() {
         },
         label: None,
         action: None,
+        press_feedback: None,
     });
     h.ok(Q::PutProfile { profile: p }).await;
     h.wait_for(

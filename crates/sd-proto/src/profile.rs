@@ -21,8 +21,47 @@ pub struct Profile {
     /// Device backlight, 0..=100.
     #[serde(default = "default_brightness")]
     pub brightness: u8,
+    /// What a key does visually while held, unless its tile overrides it.
+    #[serde(default)]
+    pub press_feedback: PressFeedback,
     #[serde(default)]
     pub tiles: Vec<Tile>,
+}
+
+/// Visual feedback while a key is held down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PressFeedback {
+    None,
+    #[default]
+    Dim,
+    Brighten,
+    /// The image shrinks, as if pushed in.
+    ZoomOut,
+    /// The image grows.
+    ZoomIn,
+}
+
+impl PressFeedback {
+    pub const ALL: [PressFeedback; 5] = [
+        PressFeedback::None,
+        PressFeedback::Dim,
+        PressFeedback::Brighten,
+        PressFeedback::ZoomOut,
+        PressFeedback::ZoomIn,
+    ];
+}
+
+impl std::fmt::Display for PressFeedback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PressFeedback::None => "none",
+            PressFeedback::Dim => "dim",
+            PressFeedback::Brighten => "brighten",
+            PressFeedback::ZoomOut => "zoom out",
+            PressFeedback::ZoomIn => "zoom in",
+        })
+    }
 }
 
 fn schema_v() -> u32 {
@@ -39,12 +78,20 @@ impl Profile {
             schema: SCHEMA_VERSION,
             name,
             brightness: default_brightness(),
+            press_feedback: PressFeedback::default(),
             tiles: Vec::new(),
         }
     }
 
     pub fn tile(&self, key: u8) -> Option<&Tile> {
         self.tiles.iter().find(|t| t.key == key)
+    }
+
+    /// The press feedback key `key` uses: its tile's override, else the profile's.
+    pub fn press_feedback_for(&self, key: u8) -> PressFeedback {
+        self.tile(key)
+            .and_then(|t| t.press_feedback)
+            .unwrap_or(self.press_feedback)
     }
 
     /// Insert or replace the tile on `tile.key`; keeps tiles sorted by key.
@@ -117,6 +164,9 @@ pub struct Tile {
     pub label: Option<Label>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
+    /// Overrides the profile's `press_feedback` for this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press_feedback: Option<PressFeedback>,
 }
 
 impl Tile {
@@ -126,6 +176,7 @@ impl Tile {
             content: Content::default_visual(),
             label: None,
             action: None,
+            press_feedback: None,
         }
     }
 
@@ -498,6 +549,7 @@ action = { type = "command", argv = ["notify-send", "hi"] }
             },
             label: None,
             action: None,
+            press_feedback: None,
         });
         assert!(p.validate(15).unwrap_err().0.contains("two keys"));
 

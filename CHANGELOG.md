@@ -15,3 +15,6 @@
 - M3+M4: streamdeckd (device thread, minimal repaint, IPC, LAN state API with tokens/scopes/rate limits), full CLI.
 - herdr example client (rustdeck-herdr + plugin manifest).
 - M5: streamdeck-ui (iced 0.14): key grid with live previews, inspector, custom crop/pan widget, GIF trim prompt, live-tile simulator, tokens, brightness, LAN settings, profiles.
+- Press feedback: keys dim, brighten, zoom out or zoom in while held (profile default `dim`, per-key override); shown on key-down from a pre-rendered variant.
+- GUI: an image dropped on a key goes on that key (Windows: the key under the cursor lights up while dragging; elsewhere the GUI asks which key).
+- LAN API: authenticate and check Content-Length before reading a state body.

@@ -3959,7 +3959,9 @@ dependencies = [
  "sd-config",
  "sd-proto",
  "sd-render",
+ "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

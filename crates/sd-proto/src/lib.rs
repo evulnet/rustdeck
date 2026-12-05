@@ -12,7 +12,8 @@ pub mod state;
 pub use color::Color;
 pub use ids::{AssetId, IdError, ProfileName, TileId};
 pub use profile::{
-    Action, Content, Crop, Fit, HttpMethod, Label, LabelPosition, Profile, Tile, SCHEMA_VERSION,
+    Action, Content, Crop, Fit, HttpMethod, Label, LabelPosition, PressFeedback, Profile, Tile,
+    SCHEMA_VERSION,
 };
 pub use state::{Line, TileState};
 

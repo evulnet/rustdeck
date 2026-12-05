@@ -274,10 +274,17 @@ what you see is what the daemon has.
   1. ~~M2 on the real deck~~ **DONE (2026-12-05)**: still image on key 0, a
      300-frame GIF on key 7, brightness 40 → 70, all verified by Nick at the
      deck; deck reset afterwards.
-  2. `streamdeckd` + `streamdeck-ui` end-to-end on Windows with the real deck
-     (needs Nick's OK on that machine).
-  3. GUI mouse interaction: crop drag/zoom and file drop.
+  2. ~~Daemon + GUI end-to-end on Windows~~ **DONE (2026-12-05)**: image import,
+     crop, brightness and an HTTP action fired by a physical press, verified by
+     Nick at the deck.
+  3. ~~GUI mouse interaction~~ **DONE (2026-12-05)**: crop drag/zoom, file drop
+     (now onto the key under the cursor), press feedback, verified by Nick.
   4. Then remove the scratch checkout on the Windows box (when Nick says).
+- **M5 — also (Nick, 2026-12-05):** press feedback (keys dim / brighten / zoom
+  out / zoom in while held; profile default `dim`, per-key override), and a
+  dropped image goes on the key it's dropped on. winit 0.30 gives no drop
+  position, so on Windows the GUI reads the cursor (`GetCursorPos`); elsewhere it
+  asks which key. Revisit when iced moves to a winit with drag positions.
 - **M6 — Polish.** udev rules + install docs, Windows/macOS pass (Nick-driven on
   those machines), tray icon / autostart, per-model geometry for Mini/XL.
 

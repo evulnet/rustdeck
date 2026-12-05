@@ -64,6 +64,23 @@ impl MockTransport {
         m
     }
 
+    /// The images written to `key`, reassembled from their pages, oldest first.
+    pub fn images_for_key(&self, key: u8) -> Vec<Vec<u8>> {
+        let mut done = Vec::new();
+        let mut cur = Vec::new();
+        for r in self.state().outputs.iter() {
+            if r.first() != Some(&0x02) || r.get(2) != Some(&key) || r.len() < 8 {
+                continue;
+            }
+            let len = usize::from(u16::from_le_bytes([r[4], r[5]]));
+            cur.extend_from_slice(&r[8..8 + len.min(r.len() - 8)]);
+            if r[3] == 1 {
+                done.push(std::mem::take(&mut cur));
+            }
+        }
+        done
+    }
+
     pub fn clear(&self) {
         let mut st = self.state();
         st.outputs.clear();

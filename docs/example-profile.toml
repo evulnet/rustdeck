@@ -5,6 +5,7 @@
 schema = 1
 name = "default"
 brightness = 70          # 0..=100
+press_feedback = "dim"   # how keys look while held: none | dim | brighten | zoom_out | zoom_in
 
 # A visual tile: image fitted to the key, a label, and an HTTP press action.
 [[tiles]]
@@ -28,4 +29,5 @@ key = 14
 kind = "visual"
 bg = "#202040"
 label = { text = "Lock", position = "middle", size = 18 }
+press_feedback = "zoom_out"   # overrides the profile's for this key
 action = { type = "command", argv = ["loginctl", "lock-session"], timeout_secs = 5 }
