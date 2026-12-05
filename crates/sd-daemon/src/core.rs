@@ -58,7 +58,15 @@ pub struct DeckState {
     pub held: Vec<bool>,
     /// When each key's action last ran (press cooldown).
     pub last_fired: Vec<Option<Instant>>,
+    /// Pages this deck came from, for `Back` (most recent last).
+    pub back: Vec<ProfileName>,
+    /// Brightness carried over from the previous page (a page switch keeps
+    /// the deck's brightness); `None` = the profile's own.
+    pub page_brightness: Option<u8>,
 }
+
+/// How many pages `Back` remembers per deck.
+const MAX_BACK: usize = 16;
 
 impl DeckState {
     fn new(id: String, kind: Kind, profile: Profile) -> DeckState {
@@ -73,7 +81,14 @@ impl DeckState {
             rendered: vec![None; n],
             held: vec![false; n],
             last_fired: vec![None; n],
+            back: Vec::new(),
+            page_brightness: None,
         }
+    }
+
+    /// The brightness the deck should show now.
+    pub fn brightness(&self) -> u8 {
+        self.page_brightness.unwrap_or(self.profile.brightness)
     }
 
     /// A (re)connect: the deck may be a different model, and its screen is
@@ -362,6 +377,29 @@ impl Core {
         }
     }
 
+    /// Show profile `name` on deck `i` as a page: keeps the deck's current
+    /// brightness, and remembers the page for the next start.
+    pub fn show_page(&mut self, i: usize, name: &ProfileName) -> Result<(), String> {
+        let profile = match self.decks.iter().find(|d| d.profile.name == *name) {
+            Some(d) => d.profile.clone(),
+            None => self
+                .profiles
+                .load(name)
+                .map_err(|e| format!("page {name}: {e}"))?,
+        };
+        let keep = self.decks[i].brightness();
+        let mut s = self.settings.clone();
+        let id = self.decks[i].id.clone();
+        if let Some(entry) = s.decks.get_mut(&id) {
+            entry.profile = name.clone();
+            self.save_settings(s).map_err(|e| e.to_string())?;
+        }
+        let d = &mut self.decks[i];
+        d.profile = profile;
+        d.page_brightness = (keep != d.profile.brightness).then_some(keep);
+        Ok(())
+    }
+
     /// Every live id pushed or on a key, sorted.
     pub fn live_infos(&self) -> Vec<sd_proto::ipc::LiveInfo> {
         use sd_proto::ipc::{LiveInfo, LiveKey, LivePush};
@@ -517,7 +555,7 @@ impl Daemon {
                 }
             }
             c.decks[i].attach(kind, status);
-            let b = c.decks[i].profile.brightness;
+            let b = c.decks[i].brightness();
             c.decks.sort_by(|a, b| a.id.cmp(&b.id));
             b
         };
@@ -576,6 +614,15 @@ impl Daemon {
                         }
                         (action, state)
                     };
+                    if action.is_builtin() {
+                        let o = self.builtin_action(&deck, &action);
+                        eprintln!(
+                            "key {key}: {}{}",
+                            o.summary,
+                            if o.ok { "" } else { " FAILED" }
+                        );
+                        continue;
+                    }
                     let d = self.clone();
                     tokio::spawn(async move {
                         let o = crate::actions::run(&action, &state, &d.http).await;
@@ -689,8 +736,73 @@ impl Daemon {
 
     /// Send the deck's profile brightness to it.
     fn send_brightness(&self, d: &DeckState) {
-        self.device
-            .send(&d.id, Command::Brightness(d.profile.brightness));
+        self.device.send(&d.id, Command::Brightness(d.brightness()));
+    }
+
+    /// Run a built-in action (page, back, brightness) on deck `deck`.
+    pub fn builtin_action(
+        &self,
+        deck: &str,
+        action: &sd_proto::Action,
+    ) -> sd_proto::ipc::ActionOutcome {
+        use sd_proto::Action;
+        let r: Result<String, String> = (|| {
+            let mut c = self.core();
+            let i = c
+                .decks
+                .iter()
+                .position(|d| d.id == deck)
+                .ok_or_else(|| format!("no deck {deck}"))?;
+            match action {
+                Action::Page { profile } => {
+                    let from = c.decks[i].profile.name.clone();
+                    if *profile == from {
+                        return Ok(format!("already on {profile}"));
+                    }
+                    c.show_page(i, profile)?;
+                    let back = &mut c.decks[i].back;
+                    back.push(from);
+                    if back.len() > MAX_BACK {
+                        back.remove(0);
+                    }
+                    Ok(format!("page {profile}"))
+                }
+                Action::Back => match c.decks[i].back.pop() {
+                    None => Ok("no page to go back to".into()),
+                    Some(prev) => {
+                        c.show_page(i, &prev)?;
+                        Ok(format!("back to {prev}"))
+                    }
+                },
+                Action::Brightness { step } => {
+                    let now = c.decks[i].brightness();
+                    let to = (i16::from(now) + i16::from(*step)).clamp(0, 100) as u8;
+                    let mut p = c.decks[i].profile.clone();
+                    p.brightness = to;
+                    c.profiles.save(&p).map_err(|e| e.to_string())?;
+                    for d in c.decks.iter_mut().filter(|d| d.profile.name == p.name) {
+                        d.profile.brightness = to;
+                        d.page_brightness = None;
+                    }
+                    Ok(format!("brightness {to}%"))
+                }
+                _ => Err("not a built-in action".into()),
+            }
+        })();
+        // Whatever changed, every deck gets its brightness and keys again.
+        for d in &self.core().decks {
+            self.send_brightness(d);
+        }
+        self.refresh.notify_one();
+        let ok = r.is_ok();
+        sd_proto::ipc::ActionOutcome {
+            ok,
+            summary: r.unwrap_or_else(|e| e),
+            exit_code: None,
+            http_status: None,
+            output: String::new(),
+            duration_ms: 0,
+        }
     }
 
     async fn handle_on(self: &Arc<Self>, deck: Option<String>, req: IpcRequest) -> IpcResponse {
@@ -878,6 +990,8 @@ impl Daemon {
                     return err(e);
                 }
                 c.decks[i].profile = profile;
+                c.decks[i].page_brightness = None;
+                c.decks[i].back.clear();
                 self.send_brightness(&c.decks[i]);
                 drop(c);
                 self.refresh.notify_one();
@@ -897,6 +1011,7 @@ impl Daemon {
                 // Brightness belongs to the profile: every deck showing it follows.
                 for d in c.decks.iter_mut().filter(|d| d.profile.name == p.name) {
                     d.profile.brightness = percent;
+                    d.page_brightness = None;
                     self.send_brightness(d);
                 }
                 IpcResponse::Ok
@@ -937,9 +1052,10 @@ impl Daemon {
                 }
             }
             IpcRequest::TestAction { key } => {
-                let (action, state) = {
+                let (action, state, deck_id) = {
                     let c = self.core();
                     let i = idx!(c);
+                    let deck_id = c.decks[i].id.clone();
                     let Some(t) = c.decks[i].profile.tile(key) else {
                         return err(format!("key {key} has no tile"));
                     };
@@ -949,11 +1065,16 @@ impl Daemon {
                         }
                         _ => TileState::default(),
                     };
-                    (t.action.clone(), state)
+                    (t.action.clone(), state, deck_id)
                 };
                 let Some(action) = action else {
                     return err(format!("key {key} has no action"));
                 };
+                if action.is_builtin() {
+                    return IpcResponse::ActionResult {
+                        outcome: self.builtin_action(&deck_id, &action),
+                    };
+                }
                 IpcResponse::ActionResult {
                     outcome: crate::actions::run(&action, &state, &self.http).await,
                 }

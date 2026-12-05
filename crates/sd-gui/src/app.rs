@@ -4,7 +4,7 @@
 //! what the daemon has (PLAN.md §6). The only local image work is the crop
 //! dialog's 72×72 preview, which uses `sd-render` (pure functions).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -19,8 +19,8 @@ use sd_proto::ipc::{
     ActionOutcome, DaemonSettings, DaemonStatus, GifLimit, IpcRequest as Q, IpcResponse as R,
 };
 use sd_proto::{
-    Action, AssetId, Color, Content, Crop, Fit, HttpMethod, LabelPosition, Line, PressFeedback,
-    Profile, ProfileName, TileId, TileState,
+    AssetId, Color, Content, Crop, Fit, HttpMethod, LabelPosition, Line, PressFeedback, Profile,
+    ProfileName, TileId, TileState,
 };
 
 use crate::anim::Anim;
@@ -142,9 +142,8 @@ pub struct App {
     clock: Instant,
     selected: Option<u8>,
     form: TileForm,
-    argv_editor: text_editor::Content,
-    headers_editor: text_editor::Content,
-    body_editor: text_editor::Content,
+    /// The multi-line action fields, per action slot.
+    editors: [ActEditors; Slot::COUNT],
     crop: Option<CropDialog>,
     /// The colour picker, when open.
     picker: Option<Picker>,
@@ -253,15 +252,8 @@ pub enum Message {
     LabelSize(f32),
     LabelColor(String),
     LabelPos(LabelPosition),
-    ActionKind(ActionChoice),
-    ArgvEdit(text_editor::Action),
-    Shell(bool),
-    Cwd(String),
-    Timeout(String),
-    Method(HttpMethod),
-    Url(String),
-    HeadersEdit(text_editor::Action),
-    BodyEdit(text_editor::Action),
+    /// An edit to one of the key's actions.
+    Act(Slot, ActEdit),
     Apply,
     ClearKey,
     TestAction,
@@ -421,6 +413,67 @@ fn parse_picker_target(s: &str) -> Option<ColorTarget> {
     })
 }
 
+/// Which of a key's actions an edit is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// The normal press.
+    Main,
+}
+
+fn slot_form(f: &mut TileForm, slot: Slot) -> &mut crate::form::ActionForm {
+    match slot {
+        Slot::Main => &mut f.action,
+    }
+}
+
+impl Slot {
+    pub const COUNT: usize = 1;
+    pub const ALL: [Slot; Slot::COUNT] = [Slot::Main];
+    fn i(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ActEdit {
+    Choice(ActionChoice),
+    Argv(text_editor::Action),
+    Shell(bool),
+    Cwd(String),
+    Timeout(String),
+    Method(HttpMethod),
+    Url(String),
+    Headers(text_editor::Action),
+    Body(text_editor::Action),
+    Page(ProfileName),
+    Step(String),
+    Target(String),
+}
+
+/// An action's multi-line fields (iced keeps their cursor and selection).
+#[derive(Default)]
+struct ActEditors {
+    argv: text_editor::Content,
+    headers: text_editor::Content,
+    body: text_editor::Content,
+}
+
+impl ActEditors {
+    fn load(a: &crate::form::ActionForm) -> ActEditors {
+        ActEditors {
+            argv: text_editor::Content::with_text(&a.argv),
+            headers: text_editor::Content::with_text(&a.headers),
+            body: text_editor::Content::with_text(&a.body),
+        }
+    }
+
+    fn store(&self, a: &mut crate::form::ActionForm) {
+        a.argv = self.argv.text();
+        a.headers = self.headers.text();
+        a.body = self.body.text();
+    }
+}
+
 /// Where an icon from the library goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconTarget {
@@ -490,9 +543,7 @@ impl App {
             anims: HashMap::new(),
             clock: Instant::now(),
             form: TileForm::default(),
-            argv_editor: text_editor::Content::new(),
-            headers_editor: text_editor::Content::new(),
-            body_editor: text_editor::Content::new(),
+            editors: Default::default(),
             crop: None,
             picker: None,
             picker_assets: HashMap::new(),
@@ -596,22 +647,29 @@ impl App {
     fn load_form(&mut self) {
         let tile = self.selected.and_then(|k| self.profile.as_ref()?.tile(k));
         self.form = TileForm::from_tile(tile);
-        self.argv_editor = text_editor::Content::with_text(&self.form.argv);
-        self.headers_editor = text_editor::Content::with_text(&self.form.headers);
-        self.body_editor = text_editor::Content::with_text(&self.form.body);
+        for slot in Slot::ALL {
+            self.editors[slot.i()] = ActEditors::load(self.act(slot));
+        }
         self.outcome = None;
     }
 
-    fn existing_env(&self, key: u8) -> BTreeMap<String, String> {
-        match self
-            .profile
-            .as_ref()
-            .and_then(|p| p.tile(key))
-            .and_then(|t| t.action.as_ref())
-        {
-            Some(Action::Command { env, .. }) => env.clone(),
-            _ => BTreeMap::new(),
+    fn act(&self, slot: Slot) -> &crate::form::ActionForm {
+        match slot {
+            Slot::Main => &self.form.action,
         }
+    }
+
+    fn act_mut(&mut self, slot: Slot) -> &mut crate::form::ActionForm {
+        slot_form(&mut self.form, slot)
+    }
+
+    /// The form with the multi-line editors' text copied in.
+    fn form_with_editors(&self) -> TileForm {
+        let mut f = self.form.clone();
+        for slot in Slot::ALL {
+            self.editors[slot.i()].store(slot_form(&mut f, slot));
+        }
+        f
     }
 
     /// The selected key's inspector differs from what's saved: Apply hasn't
@@ -621,12 +679,9 @@ impl App {
     pub fn unsaved_changes(&self) -> Option<u8> {
         let key = self.selected?;
         let profile = self.profile.as_ref()?;
-        let mut f = self.form.clone();
-        f.argv = self.argv_editor.text();
-        f.headers = self.headers_editor.text();
-        f.body = self.body_editor.text();
+        let f = self.form_with_editors();
         let saved = profile.tile(key).cloned();
-        match f.to_tile(key, self.existing_env(key)) {
+        match f.to_tile(key) {
             Ok(t) if t == saved => None,
             _ => Some(key),
         }
@@ -650,11 +705,9 @@ impl App {
         let (Some(key), Some(profile)) = (self.selected, self.profile.as_ref()) else {
             return Task::none();
         };
-        self.form.argv = self.argv_editor.text();
-        self.form.headers = self.headers_editor.text();
-        self.form.body = self.body_editor.text();
+        self.form = self.form_with_editors();
         let mut p = profile.clone();
-        match self.form.to_tile(key, self.existing_env(key)) {
+        match self.form.to_tile(key) {
             Ok(Some(t)) => p.set_tile(t),
             Ok(None) => p.clear_tile(key),
             Err(e) => {
@@ -1322,15 +1375,29 @@ impl App {
             Message::LabelSize(s) => self.form.label_size = s,
             Message::LabelColor(s) => self.form.label_color = s,
             Message::LabelPos(p) => self.form.label_pos = p,
-            Message::ActionKind(a) => self.form.action = a,
-            Message::ArgvEdit(a) => self.argv_editor.perform(a),
-            Message::Shell(b) => self.form.shell = b,
-            Message::Cwd(s) => self.form.cwd = s,
-            Message::Timeout(s) => self.form.timeout = s,
-            Message::Method(m) => self.form.method = m,
-            Message::Url(s) => self.form.url = s,
-            Message::HeadersEdit(a) => self.headers_editor.perform(a),
-            Message::BodyEdit(a) => self.body_editor.perform(a),
+            Message::Act(slot, e) => {
+                let ed = &mut self.editors[slot.i()];
+                match e {
+                    ActEdit::Argv(a) => ed.argv.perform(a),
+                    ActEdit::Headers(a) => ed.headers.perform(a),
+                    ActEdit::Body(a) => ed.body.perform(a),
+                    e => {
+                        let a = self.act_mut(slot);
+                        match e {
+                            ActEdit::Choice(c) => a.choice = c,
+                            ActEdit::Shell(b) => a.shell = b,
+                            ActEdit::Cwd(s) => a.cwd = s,
+                            ActEdit::Timeout(s) => a.timeout = s,
+                            ActEdit::Method(m) => a.method = m,
+                            ActEdit::Url(s) => a.url = s,
+                            ActEdit::Page(p) => a.page = Some(p),
+                            ActEdit::Step(s) => a.step = s,
+                            ActEdit::Target(s) => a.target = s,
+                            ActEdit::Argv(_) | ActEdit::Headers(_) | ActEdit::Body(_) => {}
+                        }
+                    }
+                }
+            }
             Message::Apply => return self.save_tile(),
             Message::ClearKey => {
                 self.form = TileForm::default();
@@ -2339,32 +2406,8 @@ impl App {
                     .spacing(8)
                     .align_y(Alignment::Center)
                     .into(),
-                ))
-                .push(labeled(
-                    "Action",
-                    pick_list(ActionChoice::ALL, Some(f.action), Message::ActionKind).into(),
                 ));
-            match f.action {
-                ActionChoice::None => {}
-                ActionChoice::Command => {
-                    c = c
-                        .push(text("Program and arguments, one per line (no shell unless enabled). Runs as the daemon's user with its environment.").size(12))
-                        .push(text_editor(&self.argv_editor).on_action(Message::ArgvEdit).height(90))
-                        .push(checkbox(f.shell).label("Run through the shell (sh -c / cmd /C)").on_toggle(Message::Shell))
-                        .push(labeled("Working dir", text_input("(daemon's)", &f.cwd).on_input(Message::Cwd).into()))
-                        .push(labeled("Timeout (s)", text_input("10", &f.timeout).on_input(Message::Timeout).width(80).into()));
-                }
-                ActionChoice::Http => {
-                    c = c
-                        .push(labeled("Method", pick_list(HttpMethod::ALL, Some(f.method), Message::Method).into()))
-                        .push(labeled("URL", text_input("http://host/path", &f.url).on_input(Message::Url).into()))
-                        .push(text("Headers, `Name: value` per line").size(12))
-                        .push(text_editor(&self.headers_editor).on_action(Message::HeadersEdit).height(60))
-                        .push(text("Body. {{tile.title}}, {{tile.progress}}, {{tile.lines.0}} insert live state.").size(12))
-                        .push(text_editor(&self.body_editor).on_action(Message::BodyEdit).height(80))
-                        .push(labeled("Timeout (s)", text_input("10", &f.timeout).on_input(Message::Timeout).width(80).into()));
-                }
-            }
+            c = c.push(self.view_action(Slot::Main, "Action"));
         }
         let mut actions = row![
             button("Apply")
@@ -2373,7 +2416,7 @@ impl App {
             button("Clear key").on_press(Message::ClearKey)
         ]
         .spacing(8);
-        if f.action != ActionChoice::None {
+        if f.action.choice != ActionChoice::None {
             actions = actions.push(button("Test action").on_press(Message::TestAction));
         }
         c = c.push(actions);
@@ -2394,6 +2437,105 @@ impl App {
             }
         }
         c.padding(4).into()
+    }
+
+    /// One of the key's actions: the kind, then its fields.
+    fn view_action(&self, slot: Slot, title: &'static str) -> Element<'_, Message> {
+        let a = self.act(slot);
+        let ed = &self.editors[slot.i()];
+        let m = move |e: fn(String) -> ActEdit| move |v: String| Message::Act(slot, e(v));
+        let mut c = column![labeled(
+            title,
+            pick_list(ActionChoice::ALL, Some(a.choice), move |x| {
+                Message::Act(slot, ActEdit::Choice(x))
+            })
+            .into(),
+        )]
+        .spacing(8);
+        let timeout = || {
+            labeled(
+                "Timeout (s)",
+                text_input("10", &a.timeout)
+                    .on_input(m(ActEdit::Timeout))
+                    .width(80)
+                    .into(),
+            )
+        };
+        match a.choice {
+            ActionChoice::None => {}
+            ActionChoice::Command => {
+                c = c
+                    .push(text("Program and arguments, one per line (no shell unless enabled). Runs as the daemon's user with its environment.").size(12))
+                    .push(text_editor(&ed.argv).on_action(move |x| Message::Act(slot, ActEdit::Argv(x))).height(90))
+                    .push(checkbox(a.shell).label("Run through the shell (sh -c / cmd /C)").on_toggle(move |b| Message::Act(slot, ActEdit::Shell(b))))
+                    .push(labeled("Working dir", text_input("(daemon's)", &a.cwd).on_input(m(ActEdit::Cwd)).into()))
+                    .push(timeout());
+            }
+            ActionChoice::Http => {
+                c = c
+                    .push(labeled("Method", pick_list(HttpMethod::ALL, Some(a.method), move |x| Message::Act(slot, ActEdit::Method(x))).into()))
+                    .push(labeled("URL", text_input("http://host/path", &a.url).on_input(m(ActEdit::Url)).into()))
+                    .push(text("Headers, `Name: value` per line").size(12))
+                    .push(text_editor(&ed.headers).on_action(move |x| Message::Act(slot, ActEdit::Headers(x))).height(60))
+                    .push(text("Body. {{tile.title}}, {{tile.progress}}, {{tile.lines.0}} insert live state.").size(12))
+                    .push(text_editor(&ed.body).on_action(move |x| Message::Act(slot, ActEdit::Body(x))).height(80))
+                    .push(timeout());
+            }
+            ActionChoice::Page => {
+                let here = self.profile.as_ref().map(|p| p.name.clone());
+                let pages: Vec<ProfileName> = self
+                    .profiles
+                    .iter()
+                    .filter(|p| Some(*p) != here.as_ref())
+                    .cloned()
+                    .collect();
+                c = c
+                    .push(labeled(
+                        "Page",
+                        pick_list(pages, a.page.clone(), move |p| Message::Act(slot, ActEdit::Page(p)))
+                            .placeholder("choose a profile…")
+                            .into(),
+                    ))
+                    .push(text("Pages are profiles: this deck switches to that profile and keeps its brightness. Put a Back key on the page to return. Create profiles under Settings.").size(12));
+            }
+            ActionChoice::Back => {
+                c = c.push(
+                    text("Returns this deck to the page it came from (it remembers up to 16).")
+                        .size(12),
+                );
+            }
+            ActionChoice::Brightness => {
+                c = c.push(labeled(
+                    "Step (%)",
+                    row![
+                        text_input("10", &a.step)
+                            .on_input(m(ActEdit::Step))
+                            .width(80),
+                        text("e.g. 10 for brighter, -10 for dimmer. Saved to the profile.")
+                            .size(12),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ));
+            }
+            ActionChoice::Open => {
+                c = c
+                    .push(labeled(
+                        "Open",
+                        text_input("https://… or a file path", &a.target)
+                            .on_input(m(ActEdit::Target))
+                            .into(),
+                    ))
+                    .push(
+                        text(
+                            "Opened with this computer's default app for it, as the daemon's user.",
+                        )
+                        .size(12),
+                    );
+            }
+        }
+        c.into()
     }
 
     fn view_crop<'a>(&'a self, d: &'a CropDialog) -> Element<'a, Message> {

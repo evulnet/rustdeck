@@ -321,6 +321,70 @@ async fn physical_press_runs_command_action() {
     ));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn page_back_and_brightness_keys() {
+    let h = harness().await;
+    let press = |k: u8| {
+        h.mock.push_keys(&[k]);
+        h.mock.push_keys(&[]);
+    };
+    let active = || async {
+        match h.ipc(Q::Status).await {
+            R::Status { status } => status.active_profile.to_string(),
+            r => panic!("{r:?}"),
+        }
+    };
+    let mut home = Profile::new(ProfileName::default());
+    home.brightness = 60;
+    let mut go = labelled(0, "Media");
+    go.action = Some(Action::Page {
+        profile: ProfileName::new("media").unwrap(),
+    });
+    let mut up = labelled(1, "+");
+    up.action = Some(Action::Brightness { step: 15 });
+    home.set_tile(go);
+    home.set_tile(up);
+    let mut media = Profile::new(ProfileName::new("media").unwrap());
+    media.brightness = 20;
+    let mut back = labelled(4, "Back");
+    back.action = Some(Action::Back);
+    media.set_tile(back);
+    h.ok(Q::PutProfile { profile: media }).await;
+    h.ok(Q::PutProfile { profile: home }).await;
+    h.ok(Q::SetBrightness { percent: 60 }).await;
+
+    h.mock.clear();
+    press(0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while active().await != "media" {
+        assert!(Instant::now() < deadline, "never paged");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // A page keeps the deck's brightness (60), not the page's own (20).
+    h.wait_for(
+        || h.mock.features().iter().any(|f| f[..3] == [0x03, 0x08, 60]),
+        "brightness kept",
+    )
+    .await;
+    assert!(!h.mock.features().iter().any(|f| f[..3] == [0x03, 0x08, 20]));
+    tokio::time::sleep(Duration::from_millis(300)).await; // cooldown
+    press(4);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while active().await != "default" {
+        assert!(Instant::now() < deadline, "never came back");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Back with nothing to go back to is harmless.
+    let R::ActionResult { outcome } = h.ipc(Q::TestAction { key: 1 }).await else {
+        panic!()
+    };
+    assert!(outcome.ok && outcome.summary.contains("75"), "{outcome:?}");
+    let R::Profile { profile } = h.ipc(Q::GetProfile { name: None }).await else {
+        panic!()
+    };
+    assert_eq!(profile.brightness, 75, "saved");
+}
+
 #[tokio::test]
 async fn invalid_profile_is_rejected_and_not_written() {
     let h = harness().await;

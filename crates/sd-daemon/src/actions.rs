@@ -88,9 +88,36 @@ pub async fn run(action: &Action, state: &TileState, http: &reqwest::Client) -> 
             )
             .await
         }
+        Action::Open { target } => {
+            run_command(
+                &opener(target.trim()),
+                false,
+                None,
+                &Default::default(),
+                Duration::from_secs(10),
+            )
+            .await
+        }
+        // The daemon handles these itself (see `Daemon::builtin_action`).
+        Action::Page { .. } | Action::Back | Action::Brightness { .. } => {
+            fail("built-in action reached the runner")
+        }
     };
     o.duration_ms = started.elapsed().as_millis() as u64;
     o
+}
+
+/// The OS's "open with the default app" for a URL or path, as argv.
+fn opener(target: &str) -> Vec<String> {
+    let t = target.to_string();
+    if cfg!(windows) {
+        // Unlike `explorer`, exits 0 on success; unlike `cmd /c start`, no shell.
+        vec!["rundll32".into(), "url.dll,FileProtocolHandler".into(), t]
+    } else if cfg!(target_os = "macos") {
+        vec!["open".into(), t]
+    } else {
+        vec!["xdg-open".into(), t]
+    }
 }
 
 fn fail(summary: impl Into<String>) -> ActionOutcome {

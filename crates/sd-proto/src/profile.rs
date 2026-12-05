@@ -481,7 +481,20 @@ pub enum Action {
         #[serde(default = "default_timeout")]
         timeout_secs: u64,
     },
+    /// Show another profile on this deck (a "page"), remembering this one
+    /// for [`Action::Back`]. Keeps the deck's current brightness.
+    Page { profile: ProfileName },
+    /// Go back to the page this deck came from.
+    Back,
+    /// Change this deck's brightness by `step` percent (saved to the profile).
+    Brightness { step: i8 },
+    /// Open a URL or file with the OS's default handler (passed as one
+    /// argument; no shell).
+    Open { target: String },
 }
+
+/// The longest `Open` target.
+pub const MAX_OPEN_TARGET: usize = 2048;
 
 fn default_timeout() -> u64 {
     10
@@ -493,7 +506,17 @@ impl Action {
             Action::Command { timeout_secs, .. } | Action::Http { timeout_secs, .. } => {
                 *timeout_secs
             }
+            _ => default_timeout(),
         }
+    }
+
+    /// Handled by the daemon itself (pages, brightness), not run as a process
+    /// or request.
+    pub fn is_builtin(&self) -> bool {
+        matches!(
+            self,
+            Action::Page { .. } | Action::Back | Action::Brightness { .. }
+        )
     }
 
     pub fn validate(&self) -> Result<(), Invalid> {
@@ -506,6 +529,25 @@ impl Action {
                     return invalid("command needs a program in argv[0]");
                 }
             }
+            Action::Brightness { step } => {
+                if *step == 0 || !(-100..=100).contains(step) {
+                    return invalid("brightness step must be -100..=100 and not 0");
+                }
+            }
+            Action::Open { target } => {
+                let t = target.trim();
+                if t.is_empty() || t.len() > MAX_OPEN_TARGET {
+                    return invalid(format!(
+                        "open: target must be 1..={MAX_OPEN_TARGET} characters"
+                    ));
+                }
+                if t.starts_with('-') || t.chars().any(char::is_control) {
+                    return invalid(
+                        "open: target can't start with '-' or contain control characters",
+                    );
+                }
+            }
+            Action::Page { .. } | Action::Back => {}
             Action::Http { url, headers, .. } => {
                 if !(url.starts_with("http://") || url.starts_with("https://")) {
                     return invalid("http url must start with http:// or https://");
@@ -558,6 +600,36 @@ impl std::fmt::Display for HttpMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_actions_validate_and_parse() {
+        let ok = |a: Action| a.validate().is_ok();
+        assert!(ok(Action::Back));
+        assert!(ok(Action::Brightness { step: -10 }));
+        assert!(!ok(Action::Brightness { step: 0 }));
+        assert!(!ok(Action::Brightness {
+            step: 101_i16 as i8
+        }));
+        assert!(ok(Action::Open {
+            target: "https://example.com".into()
+        }));
+        assert!(!ok(Action::Open { target: " ".into() }));
+        assert!(!ok(Action::Open {
+            target: "--version".into()
+        }));
+        assert!(!ok(Action::Open {
+            target: "a\nb".into()
+        }));
+        let t: Tile = toml::from_str(
+            "key = 1\nkind = \"visual\"\naction = { type = \"page\", profile = \"media\" }",
+        )
+        .unwrap();
+        assert!(matches!(t.action, Some(Action::Page { .. })));
+        let t: Tile =
+            toml::from_str("key = 1\nkind = \"visual\"\naction = { type = \"back\" }").unwrap();
+        assert_eq!(t.action, Some(Action::Back));
+        assert!(Action::Back.is_builtin() && !Action::Open { target: "x".into() }.is_builtin());
+    }
 
     const EXAMPLE: &str = r##"
 name = "default"

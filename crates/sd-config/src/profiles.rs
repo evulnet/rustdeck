@@ -193,6 +193,10 @@ mod example_tests {
         let text = include_str!("../../../docs/example-profile.toml");
         let p = super::parse(text).unwrap();
         p.validate(15).unwrap();
-        assert_eq!(p.tiles.len(), 3);
+        assert_eq!(p.tiles.len(), 6);
+        assert!(p
+            .tiles
+            .iter()
+            .any(|t| t.action == Some(sd_proto::Action::Brightness { step: 10 })));
     }
 }

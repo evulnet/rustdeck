@@ -35,13 +35,21 @@ pub enum ActionChoice {
     None,
     Command,
     Http,
+    Page,
+    Back,
+    Brightness,
+    Open,
 }
 
 impl ActionChoice {
-    pub const ALL: [ActionChoice; 3] = [
+    pub const ALL: [ActionChoice; 7] = [
         ActionChoice::None,
         ActionChoice::Command,
         ActionChoice::Http,
+        ActionChoice::Page,
+        ActionChoice::Back,
+        ActionChoice::Brightness,
+        ActionChoice::Open,
     ];
 }
 
@@ -51,6 +59,10 @@ impl std::fmt::Display for ActionChoice {
             ActionChoice::None => "No action",
             ActionChoice::Command => "Run a command",
             ActionChoice::Http => "HTTP request",
+            ActionChoice::Page => "Go to page (profile)",
+            ActionChoice::Back => "Back to the previous page",
+            ActionChoice::Brightness => "Brightness up / down",
+            ActionChoice::Open => "Open a URL or file",
         })
     }
 }
@@ -88,17 +100,7 @@ pub struct TileForm {
     pub label_size: f32,
     pub label_color: String,
     pub label_pos: LabelPosition,
-    pub action: ActionChoice,
-    /// One argument per line; the first is the program.
-    pub argv: String,
-    pub shell: bool,
-    pub cwd: String,
-    pub timeout: String,
-    pub method: HttpMethod,
-    pub url: String,
-    /// `Name: value`, one per line.
-    pub headers: String,
-    pub body: String,
+    pub action: ActionForm,
     pub press: PressChoice,
     /// Milliseconds before the action may run again; empty = the profile's.
     pub cooldown: String,
@@ -122,15 +124,7 @@ impl Default for TileForm {
             label_size: 14.0,
             label_color: "#ffffff".into(),
             label_pos: LabelPosition::Bottom,
-            action: ActionChoice::None,
-            argv: String::new(),
-            shell: false,
-            cwd: String::new(),
-            timeout: "10".into(),
-            method: HttpMethod::Get,
-            url: String::new(),
-            headers: String::new(),
-            body: String::new(),
+            action: ActionForm::default(),
             press: PressChoice(None),
             cooldown: String::new(),
             stale_after: String::new(),
@@ -328,53 +322,12 @@ impl TileForm {
             f.label_color = l.color.to_string();
             f.label_pos = l.position;
         }
-        match &t.action {
-            None => {}
-            Some(Action::Command {
-                argv,
-                shell,
-                cwd,
-                timeout_secs,
-                ..
-            }) => {
-                f.action = ActionChoice::Command;
-                f.argv = argv.join("\n");
-                f.shell = *shell;
-                f.cwd = cwd
-                    .as_ref()
-                    .map(|c| c.display().to_string())
-                    .unwrap_or_default();
-                f.timeout = timeout_secs.to_string();
-            }
-            Some(Action::Http {
-                method,
-                url,
-                headers,
-                body,
-                timeout_secs,
-            }) => {
-                f.action = ActionChoice::Http;
-                f.method = *method;
-                f.url = url.clone();
-                f.headers = headers
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {v}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                f.body = body.clone().unwrap_or_default();
-                f.timeout = timeout_secs.to_string();
-            }
-        }
+        f.action = ActionForm::from_action(t.action.as_ref());
         f
     }
 
     /// Build the tile, or `None` for an empty key. Errors are user-facing.
-    /// `keep_env` carries over environment variables the form doesn't edit.
-    pub fn to_tile(
-        &self,
-        key: u8,
-        keep_env: BTreeMap<String, String>,
-    ) -> Result<Option<Tile>, String> {
+    pub fn to_tile(&self, key: u8) -> Result<Option<Tile>, String> {
         let content = match self.kind {
             KindChoice::Empty => return Ok(None),
             KindChoice::Visual => Content::Visual {
@@ -400,35 +353,7 @@ impl TileForm {
             })
         });
         let label = label.transpose()?;
-        let timeout_secs = || {
-            self.timeout
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| "timeout must be a number of seconds".to_string())
-        };
-        let action = match self.action {
-            ActionChoice::None => None,
-            ActionChoice::Command => Some(Action::Command {
-                argv: self
-                    .argv
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(String::from)
-                    .collect(),
-                shell: self.shell,
-                cwd: (!self.cwd.trim().is_empty()).then(|| PathBuf::from(self.cwd.trim())),
-                env: keep_env,
-                timeout_secs: timeout_secs()?,
-            }),
-            ActionChoice::Http => Some(Action::Http {
-                method: self.method,
-                url: self.url.trim().to_string(),
-                headers: parse_headers(&self.headers)?,
-                body: (!self.body.is_empty()).then(|| self.body.clone()),
-                timeout_secs: timeout_secs()?,
-            }),
-        };
+        let action = self.action.to_action()?;
         let cooldown_ms = parse_cooldown(&self.cooldown)?;
         let tile = Tile {
             key,
@@ -444,6 +369,157 @@ impl TileForm {
             .validate(sd_proto::profile::MAX_KEYS)
             .map_err(|e| e.to_string())?;
         Ok(Some(tile))
+    }
+}
+
+/// One press action as edited (the key's, or later its long press).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionForm {
+    pub choice: ActionChoice,
+    /// One argument per line; the first is the program.
+    pub argv: String,
+    pub shell: bool,
+    pub cwd: String,
+    pub timeout: String,
+    /// Not edited in the GUI; kept so saving doesn't drop it.
+    pub env: BTreeMap<String, String>,
+    pub method: HttpMethod,
+    pub url: String,
+    /// `Name: value`, one per line.
+    pub headers: String,
+    pub body: String,
+    pub page: Option<sd_proto::ProfileName>,
+    /// Brightness step, e.g. "10" or "-10".
+    pub step: String,
+    pub target: String,
+}
+
+impl Default for ActionForm {
+    fn default() -> Self {
+        ActionForm {
+            choice: ActionChoice::None,
+            argv: String::new(),
+            shell: false,
+            cwd: String::new(),
+            timeout: "10".into(),
+            env: BTreeMap::new(),
+            method: HttpMethod::Get,
+            url: String::new(),
+            headers: String::new(),
+            body: String::new(),
+            page: None,
+            step: "10".into(),
+            target: String::new(),
+        }
+    }
+}
+
+impl ActionForm {
+    pub fn from_action(a: Option<&Action>) -> ActionForm {
+        let mut f = ActionForm::default();
+        match a {
+            None => {}
+            Some(Action::Command {
+                argv,
+                shell,
+                cwd,
+                env,
+                timeout_secs,
+            }) => {
+                f.choice = ActionChoice::Command;
+                f.argv = argv.join("\n");
+                f.shell = *shell;
+                f.cwd = cwd
+                    .as_ref()
+                    .map(|c| c.display().to_string())
+                    .unwrap_or_default();
+                f.env = env.clone();
+                f.timeout = timeout_secs.to_string();
+            }
+            Some(Action::Http {
+                method,
+                url,
+                headers,
+                body,
+                timeout_secs,
+            }) => {
+                f.choice = ActionChoice::Http;
+                f.method = *method;
+                f.url = url.clone();
+                f.headers = headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                f.body = body.clone().unwrap_or_default();
+                f.timeout = timeout_secs.to_string();
+            }
+            Some(Action::Page { profile }) => {
+                f.choice = ActionChoice::Page;
+                f.page = Some(profile.clone());
+            }
+            Some(Action::Back) => f.choice = ActionChoice::Back,
+            Some(Action::Brightness { step }) => {
+                f.choice = ActionChoice::Brightness;
+                f.step = step.to_string();
+            }
+            Some(Action::Open { target }) => {
+                f.choice = ActionChoice::Open;
+                f.target = target.clone();
+            }
+        }
+        f
+    }
+
+    pub fn to_action(&self) -> Result<Option<Action>, String> {
+        let timeout_secs = || {
+            self.timeout
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| "timeout must be a whole number of seconds".to_string())
+        };
+        let a = match self.choice {
+            ActionChoice::None => return Ok(None),
+            ActionChoice::Command => Action::Command {
+                argv: self
+                    .argv
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(String::from)
+                    .collect(),
+                shell: self.shell,
+                cwd: (!self.cwd.trim().is_empty()).then(|| PathBuf::from(self.cwd.trim())),
+                env: self.env.clone(),
+                timeout_secs: timeout_secs()?,
+            },
+            ActionChoice::Http => Action::Http {
+                method: self.method,
+                url: self.url.trim().to_string(),
+                headers: parse_headers(&self.headers)?,
+                body: (!self.body.is_empty()).then(|| self.body.clone()),
+                timeout_secs: timeout_secs()?,
+            },
+            ActionChoice::Page => Action::Page {
+                profile: self
+                    .page
+                    .clone()
+                    .ok_or("pick the page (profile) to go to")?,
+            },
+            ActionChoice::Back => Action::Back,
+            ActionChoice::Brightness => Action::Brightness {
+                step: self
+                    .step
+                    .trim()
+                    .trim_start_matches('+')
+                    .parse()
+                    .map_err(|_| "brightness step must be a number like 10 or -10".to_string())?,
+            },
+            ActionChoice::Open => Action::Open {
+                target: self.target.trim().to_string(),
+            },
+        };
+        Ok(Some(a))
     }
 }
 
@@ -524,11 +600,33 @@ mod tests {
 
     fn round_trip(t: Tile) {
         let f = TileForm::from_tile(Some(&t));
-        let env = match &t.action {
-            Some(Action::Command { env, .. }) => env.clone(),
-            _ => BTreeMap::new(),
-        };
-        assert_eq!(f.to_tile(t.key, env).unwrap(), Some(t));
+        assert_eq!(f.to_tile(t.key).unwrap(), Some(t));
+    }
+
+    #[test]
+    fn built_in_actions_round_trip() {
+        for action in [
+            Action::Page {
+                profile: sd_proto::ProfileName::new("media").unwrap(),
+            },
+            Action::Back,
+            Action::Brightness { step: -10 },
+            Action::Open {
+                target: "https://example.com/dash".into(),
+            },
+            Action::Command {
+                argv: vec!["x".into()],
+                shell: false,
+                cwd: None,
+                env: [("K".to_string(), "v".to_string())].into(),
+                timeout_secs: 5,
+            },
+        ] {
+            round_trip(Tile {
+                action: Some(action),
+                ..Tile::visual(2)
+            });
+        }
     }
 
     #[test]
@@ -634,35 +732,23 @@ mod tests {
             pattern: "(".into(),
             ..RuleForm::default()
         }];
-        assert!(f
-            .to_tile(0, BTreeMap::new())
-            .unwrap_err()
-            .contains("rule 1: bad regex"));
+        assert!(f.to_tile(0).unwrap_err().contains("rule 1: bad regex"));
         f.rules = vec![RuleForm {
             cond: CondChoice::Range,
             ..RuleForm::default()
         }];
-        assert!(f
-            .to_tile(0, BTreeMap::new())
-            .unwrap_err()
-            .contains("min, a max"));
+        assert!(f.to_tile(0).unwrap_err().contains("min, a max"));
         f.rules = vec![RuleForm {
             cond: CondChoice::Always,
             bg: "green".into(),
             ..RuleForm::default()
         }];
-        assert!(f
-            .to_tile(0, BTreeMap::new())
-            .unwrap_err()
-            .contains("background"));
+        assert!(f.to_tile(0).unwrap_err().contains("background"));
     }
 
     #[test]
     fn empty_kind_means_no_tile() {
-        assert_eq!(
-            TileForm::default().to_tile(0, BTreeMap::new()).unwrap(),
-            None
-        );
+        assert_eq!(TileForm::default().to_tile(0).unwrap(), None);
     }
 
     #[test]
@@ -697,29 +783,52 @@ mod tests {
             bg: "red".into(),
             ..TileForm::default()
         };
-        assert!(f
-            .to_tile(0, BTreeMap::new())
-            .unwrap_err()
-            .contains("#rrggbb"));
+        assert!(f.to_tile(0).unwrap_err().contains("#rrggbb"));
         let f = TileForm {
             kind: KindChoice::Live,
             live_id: "bad id".into(),
             ..TileForm::default()
         };
-        assert!(f.to_tile(0, BTreeMap::new()).is_err());
+        assert!(f.to_tile(0).is_err());
         let f = TileForm {
             kind: KindChoice::Visual,
-            action: ActionChoice::Command,
+            action: ActionForm {
+                choice: ActionChoice::Command,
+                ..ActionForm::default()
+            },
             ..TileForm::default()
         };
-        assert!(f.to_tile(0, BTreeMap::new()).unwrap_err().contains("argv"));
+        assert!(f.to_tile(0).unwrap_err().contains("argv"));
         let f = TileForm {
             kind: KindChoice::Visual,
-            action: ActionChoice::Http,
-            url: "ftp://x".into(),
+            action: ActionForm {
+                choice: ActionChoice::Http,
+                url: "ftp://x".into(),
+                ..ActionForm::default()
+            },
             ..TileForm::default()
         };
-        assert!(f.to_tile(0, BTreeMap::new()).unwrap_err().contains("http"));
+        assert!(f.to_tile(0).unwrap_err().contains("http"));
+        for (choice, bad, why) in [
+            (ActionChoice::Page, "", "pick the page"),
+            (ActionChoice::Brightness, "lots", "step"),
+            (ActionChoice::Brightness, "0", "not 0"),
+            (ActionChoice::Open, "", "open"),
+            (ActionChoice::Open, "-rf", "'-'"),
+        ] {
+            let f = TileForm {
+                kind: KindChoice::Visual,
+                action: ActionForm {
+                    choice,
+                    step: bad.into(),
+                    target: bad.into(),
+                    ..ActionForm::default()
+                },
+                ..TileForm::default()
+            };
+            let e = f.to_tile(0).unwrap_err();
+            assert!(e.contains(why), "{choice}: {e}");
+        }
         assert!(parse_headers("NoColon").is_err());
     }
 }

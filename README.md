@@ -105,6 +105,14 @@ are shared: a push shows on every deck whose profile has that tile.
 Brightness belongs to the profile, so two decks showing the same profile also
 share a brightness.
 
+## Pages and built-in actions
+
+Besides running a command or an HTTP request, a key can **go to a page** (show
+another profile on this deck, keeping its brightness), go **back** to the page
+it came from, step the **brightness** up or down, or **open** a URL or file with
+the default app. Pages are just profiles, so make one per page under Settings →
+Profiles and put a Back key on it.
+
 ## Press cooldown
 
 After a key's action runs, further presses of that key are ignored for
