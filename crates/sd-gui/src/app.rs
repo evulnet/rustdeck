@@ -171,6 +171,10 @@ pub struct App {
     profile_long_press: String,
     /// Decoded images the picker's previews need (tile image, rule icons).
     picker_assets: HashMap<AssetId, sd_render::Decoded>,
+    /// Images already asked for, so each is fetched once.
+    asset_requests: std::collections::HashSet<AssetId>,
+    /// The inspector's draft preview and what it was drawn from.
+    draft: std::cell::RefCell<Option<(String, img::Handle)>>,
     trim: Option<TrimPrompt>,
     outcome: Option<ActionOutcome>,
     tokens: Vec<TokenInfo>,
@@ -346,6 +350,8 @@ pub enum Message {
     /// From the unsaved-changes prompt: apply, then carry on with what was
     /// asked; throw the changes away, then carry on; or stay.
     ApplyAndGo,
+    /// Throw away the inspector's unapplied changes.
+    Discard,
     DiscardAndGo,
     KeepEditing,
     CancelPlace,
@@ -570,6 +576,8 @@ impl App {
             crop: None,
             picker: None,
             picker_assets: HashMap::new(),
+            asset_requests: Default::default(),
+            draft: Default::default(),
             deck_names: HashMap::new(),
             live_list: Vec::new(),
             placing: None,
@@ -875,19 +883,25 @@ impl App {
             .find(|t| matches!(&t.content, Content::Live { id: tid, .. } if tid == id))
     }
 
-    /// Fetch the selected key's icons (resting and rules) we haven't
-    /// decoded, so the editor can tell how a tint will look.
-    fn fetch_rule_icons(&self) -> Task<Message> {
-        let mut ids: Vec<AssetId> = self
-            .form
+    /// Fetch the images the form uses (key image, resting and rule icons,
+    /// second state) that we haven't decoded, so the draft preview and the
+    /// tint notes can draw them.
+    fn fetch_form_assets(&mut self) -> Task<Message> {
+        if self.status.is_none() {
+            return Task::none();
+        }
+        let f = &self.form;
+        let mut ids: Vec<AssetId> = f
             .rules
             .iter()
             .filter_map(|r| r.icon.clone())
-            .chain(self.form.image.clone())
-            .filter(|id| !self.picker_assets.contains_key(id))
+            .chain(f.image.clone())
+            .chain(f.toggle_image.clone())
+            .filter(|id| !self.picker_assets.contains_key(id) && !self.asset_requests.contains(id))
             .collect();
         ids.sort();
         ids.dedup();
+        self.asset_requests.extend(ids.iter().cloned());
         Task::batch(
             ids.into_iter()
                 .map(|id| ask(Q::GetAsset { id: id.clone() }, Reply::AssetForPicker(id))),
@@ -1061,68 +1075,82 @@ impl App {
                     }
                 }
             }
-            let label = (!f.label_text.trim().is_empty()).then(|| sd_proto::Label {
-                text: f.label_text.clone(),
-                size: f.label_size,
-                color: Color::parse(f.label_color.trim()).unwrap_or(Color::WHITE),
-                position: f.label_pos,
-            });
-            match f.kind {
-                KindChoice::Visual => {
-                    let content = Content::Visual {
-                        image: f.image.clone(),
-                        fit: f.fit,
-                        bg: Color::parse(f.bg.trim()).unwrap_or(Color::BLACK),
-                        crop: f.crop,
-                    };
-                    sd_render::render_visual(PX, &content, label.as_ref(), asset(f.image.as_ref()))
-                        .first()
-                        .clone()
-                }
-                KindChoice::Live => {
-                    let state = TileState {
-                        // Only what a rule shows, except a sample title to
-                        // show off a text colour.
-                        title: matches!(t, ColorTarget::RuleFg(_)).then(|| "Sample".to_string()),
-                        value: parse_value(&self.rule_test),
-                        ..TileState::default()
-                    };
-                    // A rule's own colour: show that rule, whatever the test value.
-                    let rule = match t {
-                        ColorTarget::RuleBg(i)
-                        | ColorTarget::RuleFg(i)
-                        | ColorTarget::RuleTint(i) => {
-                            f.rules.get(i).and_then(|r| r.to_rule(i + 1).ok())
-                        }
-                        _ => f.live_rules().ok().and_then(|rs| {
-                            sd_proto::rules::first_match(&rs, state.rule_value().as_ref()).cloned()
-                        }),
-                    };
-                    let icon = asset(rule.as_ref().and_then(|r| r.icon.as_ref()));
-                    // The resting look's own colour: show it with no rule.
-                    let rule = if t == ColorTarget::Bg { None } else { rule };
-                    sd_render::render_live_tile(
-                        PX,
-                        f.live_id.trim(),
-                        sd_render::LiveLook {
-                            icon: asset(f.image.as_ref()),
-                            bg: Color::parse(f.bg.trim()),
-                            label: label.as_ref(),
-                            stale: false,
-                        },
-                        Some(&state),
-                        None,
-                        rule.as_ref(),
-                        icon,
-                    )
-                    .first()
-                    .clone()
-                }
-                KindChoice::Empty => image::RgbImage::new(PX, PX),
-            }
+            self.render_form(&f, Some(t))
+                .unwrap_or_else(|| image::RgbImage::new(PX, PX))
         };
         let rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
         img::Handle::from_rgba(PX, PX, rgba.into_raw())
+    }
+
+    /// The form `f` drawn at device size the way the deck would draw it.
+    /// `t`: the colour being picked, which picks what a live tile shows;
+    /// `None` = the draft (the value in "Preview a value", else the resting look).
+    fn render_form(&self, f: &TileForm, t: Option<ColorTarget>) -> Option<image::RgbImage> {
+        const PX: u32 = 72;
+        let asset = |id: Option<&AssetId>| id.and_then(|id| self.picker_assets.get(id));
+        let label = (!f.label_text.trim().is_empty()).then(|| sd_proto::Label {
+            text: f.label_text.clone(),
+            size: f.label_size,
+            color: Color::parse(f.label_color.trim()).unwrap_or(Color::WHITE),
+            position: f.label_pos,
+        });
+        Some(match f.kind {
+            KindChoice::Visual => {
+                let content = Content::Visual {
+                    image: f.image.clone(),
+                    fit: f.fit,
+                    bg: Color::parse(f.bg.trim()).unwrap_or(Color::BLACK),
+                    crop: f.crop,
+                };
+                sd_render::render_visual(PX, &content, label.as_ref(), asset(f.image.as_ref()))
+                    .first()
+                    .clone()
+            }
+            KindChoice::Live => {
+                let state = TileState {
+                    // Only what a rule shows, except a sample title to
+                    // show off a text colour.
+                    title: matches!(t, Some(ColorTarget::RuleFg(_))).then(|| "Sample".to_string()),
+                    value: parse_value(&self.rule_test),
+                    ..TileState::default()
+                };
+                // The draft with no value to try: as before the first push.
+                let resting = t.is_none() && self.rule_test.trim().is_empty();
+                // A rule's own colour: show that rule, whatever the test value.
+                let rule = match t {
+                    Some(
+                        ColorTarget::RuleBg(i) | ColorTarget::RuleFg(i) | ColorTarget::RuleTint(i),
+                    ) => f.rules.get(i).and_then(|r| r.to_rule(i + 1).ok()),
+                    _ => f.live_rules().ok().and_then(|rs| {
+                        sd_proto::rules::first_match(&rs, state.rule_value().as_ref()).cloned()
+                    }),
+                };
+                let icon = asset(rule.as_ref().and_then(|r| r.icon.as_ref()));
+                // The resting look's own colour: show it with no rule.
+                let rule = if t == Some(ColorTarget::Bg) || resting {
+                    None
+                } else {
+                    rule
+                };
+                sd_render::render_live_tile(
+                    PX,
+                    f.live_id.trim(),
+                    sd_render::LiveLook {
+                        icon: asset(f.image.as_ref()),
+                        bg: Color::parse(f.bg.trim()),
+                        label: label.as_ref(),
+                        stale: false,
+                    },
+                    (!resting).then_some(&state),
+                    None,
+                    rule.as_ref(),
+                    icon,
+                )
+                .first()
+                .clone()
+            }
+            KindChoice::Empty => return None,
+        })
     }
 
     fn refresh_crop_preview(&self, d: &mut CropDialog) {
@@ -1167,7 +1195,7 @@ impl App {
         if self.notice != before {
             self.notice_at = Instant::now();
         }
-        task
+        Task::batch([task, self.fetch_form_assets()])
     }
 
     fn update_inner(&mut self, msg: Message) -> Task<Message> {
@@ -1222,6 +1250,7 @@ impl App {
             // Only reached with nothing unapplied (see `discards_edits`).
             Message::CloseRequested(id) => return iced::window::close(id),
             Message::KeepEditing => self.leaving = None,
+            Message::Discard => self.load_form(),
             Message::DiscardAndGo => {
                 if let Some(next) = self.leaving.take() {
                     self.load_form();
@@ -1321,7 +1350,6 @@ impl App {
                 if let Some(p) = self.pending_drop.take() {
                     return self.import(p);
                 }
-                return self.fetch_rule_icons();
             }
             Message::DragHover => {
                 if self.drag.is_none() {
@@ -1906,7 +1934,6 @@ impl App {
                 if let Some(t) = self.hooks.picker.take() {
                     return self.update(Message::OpenPicker(t));
                 }
-                return self.fetch_rule_icons();
             }
             (Reply::Previews, R::Previews { keys, frame_counts }) => {
                 self.previews.resize(keys.len(), (None, None));
@@ -2034,7 +2061,6 @@ impl App {
                 if let Some(r) = self.form.rules.get_mut(i) {
                     r.icon = Some(id);
                 }
-                return self.fetch_rule_icons();
             }
             (Reply::ToggleImage, R::Asset { id }) => self.form.toggle_image = Some(id),
             (Reply::ToggleImage, R::GifOverLimit { .. }) => {
@@ -2042,29 +2068,25 @@ impl App {
             }
             (Reply::LiveIcon, R::Asset { id }) => {
                 self.form.image = Some(id);
-                return self.fetch_rule_icons();
             }
             (Reply::LiveIcon, R::GifOverLimit { .. }) => {
                 self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
             }
             (Reply::Live, R::Live { tiles }) => self.live_list = tiles,
-            (Reply::IconFor(t), R::Asset { id }) => {
-                match t {
-                    IconTarget::Image => {
-                        self.form.image = Some(id);
-                        self.form.fit = Fit::Contain;
-                        self.form.crop = None;
-                    }
-                    IconTarget::Resting => self.form.image = Some(id),
-                    IconTarget::Toggle => self.form.toggle_image = Some(id),
-                    IconTarget::Rule(i) => {
-                        if let Some(r) = self.form.rules.get_mut(i) {
-                            r.icon = Some(id);
-                        }
+            (Reply::IconFor(t), R::Asset { id }) => match t {
+                IconTarget::Image => {
+                    self.form.image = Some(id);
+                    self.form.fit = Fit::Contain;
+                    self.form.crop = None;
+                }
+                IconTarget::Resting => self.form.image = Some(id),
+                IconTarget::Toggle => self.form.toggle_image = Some(id),
+                IconTarget::Rule(i) => {
+                    if let Some(r) = self.form.rules.get_mut(i) {
+                        r.icon = Some(id);
                     }
                 }
-                return self.fetch_rule_icons();
-            }
+            },
             (Reply::RuleIcon(_), R::GifOverLimit { .. }) => {
                 self.error = Some("that GIF is too big for an icon (300 frames / 4 MB)".into());
             }
@@ -2362,28 +2384,9 @@ impl App {
             return text("key out of range").into();
         }
         let f = &self.form;
-        let mut c = column![text(format!("Key {key}")).size(18)].spacing(8);
-        if let Some(h) = self.preview_handle(key) {
-            let info = match self.anims.get(&key) {
-                Some(a) => format!(
-                    "{} frames, {:.1} s loop. This is what the key plays, looping.",
-                    a.len(),
-                    a.total().as_secs_f32()
-                ),
-                None => "As shown on the key (saved settings).".into(),
-            };
-            c = c.push(
-                row![
-                    img(h)
-                        .width(BIG_PX)
-                        .height(BIG_PX)
-                        .filter_method(img::FilterMethod::Nearest),
-                    text(info).size(12).width(Length::Fixed(220.0)),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            );
-        }
+        let unsaved = self.unsaved_changes().is_some();
+        let mut c = column![text(format!("Key {key}")).size(18)].spacing(10);
+        c = c.push(self.view_preview(key, unsaved));
         c = c.push(labeled(
             "Shows",
             pick_list(KindChoice::ALL, Some(f.kind), Message::Kind).into(),
@@ -2397,7 +2400,7 @@ impl App {
                         &id.as_str()[..8],
                         if id.is_gif() { " (animated GIF)" } else { "" }
                     ),
-                    None => "no image (background color only)".into(),
+                    None => "no image (background colour only)".into(),
                 };
                 let mut btns = row![
                     button("Choose image…").on_press(Message::PickImage),
@@ -2407,46 +2410,82 @@ impl App {
                 if f.image.is_some() {
                     btns = btns.push(button("Crop…").on_press(Message::EditCrop));
                 }
-                c = c
-                    .push(text(img_line).size(13))
-                    .push(btns)
-                    .push(labeled(
-                        "Fit",
-                        pick_list(Fit::ALL, Some(f.fit), Message::Fit).into(),
-                    ))
-                    .push(labeled(
-                        "Background",
-                        picker::field(
-                            "#000000",
-                            &f.bg,
-                            100.0,
-                            Message::Bg,
-                            Message::OpenPicker(ColorTarget::Bg),
+                c = c.push(section(
+                    "Look",
+                    None,
+                    column![
+                        text(img_line).size(13),
+                        btns,
+                        labeled("Fit", pick_list(Fit::ALL, Some(f.fit), Message::Fit).into()),
+                        labeled(
+                            "Background",
+                            picker::field(
+                                "#000000",
+                                &f.bg,
+                                100.0,
+                                Message::Bg,
+                                Message::OpenPicker(ColorTarget::Bg),
+                            ),
                         ),
-                    ));
+                    ],
+                ));
             }
             KindChoice::Live => {
-                c = c.push(labeled("Tile id", text_input("nas.disk", &f.live_id).on_input(Message::LiveId).width(220).into())).push(
-                    text("Other machines push state to this id: POST /api/v1/tiles/<id>/state with a token whose scope covers it. The Live tiles tab lists what's arriving.").size(12),
-                );
                 let seen = self
                     .live_list
                     .iter()
                     .find(|t| t.id.as_str() == f.live_id.trim());
-                c = c.push(
-                    text(match seen.and_then(|t| t.last.as_ref()) {
-                        Some(p) => format!("Last push: {}", describe_push(p)),
-                        None => "Nothing pushed to this id since the daemon started.".into(),
-                    })
-                    .size(13),
-                );
+                let mut id_row = row![text_input("nas.disk", &f.live_id)
+                    .on_input(Message::LiveId)
+                    .width(200)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                let incoming: Vec<String> = self
+                    .live_list
+                    .iter()
+                    .filter(|t| t.last.is_some())
+                    .map(|t| t.id.to_string())
+                    .collect();
+                if !incoming.is_empty() {
+                    id_row = id_row.push(
+                        pick_list(incoming, None::<String>, Message::LiveId)
+                            .placeholder("incoming…")
+                            .width(150),
+                    );
+                }
+                c = c.push(section(
+                    "Data",
+                    Some(
+                        "Machines push state to this id with a token (see Live tiles → Incoming).",
+                    ),
+                    column![
+                        labeled("Tile id", id_row.into()),
+                        text(match seen.and_then(|t| t.last.as_ref()) {
+                            Some(p) => format!("Last push: {}", describe_push(p)),
+                            None => "Nothing pushed to this id yet.".into(),
+                        })
+                        .size(13),
+                        labeled(
+                            "Grey out after",
+                            row![
+                                text_input("never", &f.stale_after)
+                                    .on_input(Message::StaleAfter)
+                                    .width(90),
+                                text("without a push, e.g. 10m or 2h").size(12),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .into(),
+                        ),
+                    ],
+                ));
                 let icon_line = match &f.image {
                     Some(id) => format!("icon {}…", &id.as_str()[..8]),
                     None => "no icon".into(),
                 };
                 let mut icon_row = row![
                     text(icon_line).size(13),
-                    button("Choose icon…").on_press(Message::PickLiveIcon),
+                    button("Choose…").on_press(Message::PickLiveIcon),
                     button("Library…").on_press(Message::OpenIcons(IconTarget::Resting)),
                 ]
                 .spacing(6)
@@ -2454,63 +2493,65 @@ impl App {
                 if f.image.is_some() {
                     icon_row = icon_row.push(button("×").on_press(Message::ClearLiveIcon));
                 }
-                c = c
-                    .push(text("Resting look").size(16))
-                    .push(text("Shown before the first push and whenever no rule changes it. Rules below change it for particular values; a rule's tint recolours this icon.").size(12))
-                    .push(labeled("Icon", icon_row.into()))
-                    .push(labeled(
-                        "Background",
-                        self.bg_control(None, &f.bg, Message::Bg, Message::OpenPicker(ColorTarget::Bg), Message::Bg(String::new())),
-                    ))
-                    .push(labeled(
-                        "Grey out after",
-                        row![
-                            text_input("never", &f.stale_after)
-                                .on_input(Message::StaleAfter)
-                                .width(90),
-                            text("without a push (e.g. 10m, 2h), so a pusher that stopped doesn't leave an old status looking current").size(12),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .into(),
-                    ));
+                c = c.push(section(
+                    "Resting look",
+                    Some("Before the first push, and whenever no rule matches."),
+                    column![
+                        labeled("Icon", icon_row.into()),
+                        labeled(
+                            "Background",
+                            self.bg_control(
+                                None,
+                                &f.bg,
+                                Message::Bg,
+                                Message::OpenPicker(ColorTarget::Bg),
+                                Message::Bg(String::new()),
+                            ),
+                        ),
+                    ],
+                ));
                 c = c.push(self.view_rules());
             }
         }
         if f.kind != KindChoice::Empty {
-            c = c
-                .push(text("Label").size(16))
-                .push(labeled(
-                    "Text",
-                    text_input("(none)", &f.label_text)
-                        .on_input(Message::LabelText)
-                        .into(),
-                ))
-                .push(labeled(
-                    "Size",
-                    row![
-                        slider(6.0..=48.0, f.label_size, Message::LabelSize).width(160),
-                        text(format!("{:.0}px", f.label_size))
-                    ]
-                    .spacing(8)
-                    .into(),
-                ))
-                .push(labeled(
-                    "Color",
-                    picker::field(
-                        "#ffffff",
-                        &f.label_color,
-                        100.0,
-                        Message::LabelColor,
-                        Message::OpenPicker(ColorTarget::Label),
+            c = c.push(section(
+                "Label",
+                (f.kind == KindChoice::Live)
+                    .then_some("Drawn over the tile; a pushed title is drawn as well."),
+                column![
+                    labeled(
+                        "Text",
+                        text_input("(none)", &f.label_text)
+                            .on_input(Message::LabelText)
+                            .into(),
                     ),
-                ))
-                .push(labeled(
-                    "Position",
-                    pick_list(LabelPosition::ALL, Some(f.label_pos), Message::LabelPos).into(),
-                ))
-                .push(text("On press").size(16))
-                .push(labeled(
+                    labeled(
+                        "Size",
+                        row![
+                            slider(6.0..=48.0, f.label_size, Message::LabelSize).width(160),
+                            text(format!("{:.0}px", f.label_size))
+                        ]
+                        .spacing(8)
+                        .into(),
+                    ),
+                    labeled(
+                        "Colour",
+                        picker::field(
+                            "#ffffff",
+                            &f.label_color,
+                            100.0,
+                            Message::LabelColor,
+                            Message::OpenPicker(ColorTarget::Label),
+                        ),
+                    ),
+                    labeled(
+                        "Position",
+                        pick_list(LabelPosition::ALL, Some(f.label_pos), Message::LabelPos).into(),
+                    ),
+                ],
+            ));
+            let mut press = column![
+                labeled(
                     "Looks",
                     row![
                         pick_list(PressChoice::all(), Some(f.press), Message::Press),
@@ -2523,8 +2564,8 @@ impl App {
                     .spacing(8)
                     .align_y(Alignment::Center)
                     .into(),
-                ))
-                .push(labeled(
+                ),
+                labeled(
                     "Cooldown",
                     row![
                         text_input("profile's", &f.cooldown)
@@ -2541,12 +2582,14 @@ impl App {
                     .spacing(8)
                     .align_y(Alignment::Center)
                     .into(),
-                ));
-            c = c.push(self.view_action(Slot::Main, "Action"));
-            c = c.push(self.view_action(Slot::Long, "Long press"));
+                ),
+                self.view_action(Slot::Main, "Action"),
+                self.view_action(Slot::Long, "Long press"),
+            ];
             if f.kind == KindChoice::Visual {
-                c = c.push(self.view_toggle());
+                press = press.push(self.view_toggle());
             }
+            c = c.push(section("On press", None, press));
         }
         let mut actions = row![
             button("Apply")
@@ -2576,6 +2619,112 @@ impl App {
             }
         }
         c.padding(4).into()
+    }
+
+    /// The inspector's preview: the form as it would look (drawn here, so an
+    /// edit shows at once), or what the key shows when nothing is unapplied.
+    fn view_preview(&self, key: u8, unsaved: bool) -> Element<'_, Message> {
+        let live = self.form.kind == KindChoice::Live;
+        let trying = live && !self.rule_test.trim().is_empty();
+        let draft = (unsaved || trying).then(|| self.draft_handle()).flatten();
+        let shown = draft.clone().or_else(|| self.preview_handle(key));
+        let mut side = column![].spacing(8).width(Length::Fixed(300.0));
+        if unsaved {
+            side = side
+                .push(
+                    text("Not applied yet: the deck still shows the saved key.")
+                        .size(13)
+                        .style(text::warning),
+                )
+                .push(
+                    row![
+                        button("Apply")
+                            .on_press(Message::Apply)
+                            .style(button::primary),
+                        button("Discard").on_press(Message::Discard),
+                    ]
+                    .spacing(8),
+                );
+        } else {
+            side = side.push(
+                text(match self.anims.get(&key) {
+                    Some(a) => format!(
+                        "As on the key: {} frames, {:.1} s loop.",
+                        a.len(),
+                        a.total().as_secs_f32()
+                    ),
+                    None if trying => "Preview with the value below.".into(),
+                    None => "As shown on the key.".into(),
+                })
+                .size(13),
+            );
+        }
+        if live {
+            side = side.push(
+                row![
+                    text("Preview a value").size(13),
+                    text_input("e.g. 87 or ok", &self.rule_test)
+                        .on_input(Message::RuleTest)
+                        .width(120),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+            side = side.push(text(self.rule_verdict()).size(12));
+        }
+        let mut r = row![].spacing(12).align_y(Alignment::Center);
+        if let Some(h) = shown {
+            r = r.push(
+                img(h)
+                    .width(BIG_PX)
+                    .height(BIG_PX)
+                    .filter_method(img::FilterMethod::Nearest),
+            );
+        }
+        r.push(side).into()
+    }
+
+    /// Which rule the "Preview a value" box matches.
+    fn rule_verdict(&self) -> String {
+        if self.rule_test.trim().is_empty() {
+            return "Empty: the resting look, as before the first push.".into();
+        }
+        match self.form.live_rules() {
+            Err(e) => e,
+            Ok(built) => {
+                let v = parse_value(&self.rule_test);
+                match sd_proto::rules::first_match(&built, v.as_ref()) {
+                    Some(r) => {
+                        let i = built.iter().position(|x| x == r).unwrap_or(0);
+                        format!("→ rule {} matches", i + 1)
+                    }
+                    None if built.is_empty() => "No rules: shown as pushed.".into(),
+                    None => "→ no rule matches: shown as pushed".into(),
+                }
+            }
+        }
+    }
+
+    /// The form drawn the way the deck would draw it, cached until the form
+    /// (or a decoded image) changes.
+    fn draft_handle(&self) -> Option<img::Handle> {
+        let stamp = format!(
+            "{:?}|{}|{}",
+            self.form,
+            self.rule_test,
+            self.picker_assets.len()
+        );
+        if let Some((s, h)) = &*self.draft.borrow() {
+            if *s == stamp {
+                return Some(h.clone());
+            }
+        }
+        let rgb = self.render_form(&self.form, None)?;
+        let (w, hgt) = rgb.dimensions();
+        let rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
+        let h = img::Handle::from_rgba(w, hgt, rgba.into_raw());
+        *self.draft.borrow_mut() = Some((stamp, h.clone()));
+        Some(h)
     }
 
     /// A visual key's second state: on, its look and its action.
@@ -2769,11 +2918,7 @@ impl App {
 
     fn view_rules(&self) -> Element<'_, Message> {
         let rules = &self.form.rules;
-        let mut c = column![
-            text("Rules").size(16),
-            text("Tried in order against the pushed `value` (or the title if there's none); the first match changes the look. Empty fields keep the resting look and what was pushed.").size(12),
-        ]
-        .spacing(6);
+        let mut c = column![].spacing(6);
         for (i, r) in rules.iter().enumerate() {
             let e = move |f: fn(String) -> RuleEdit| move |v: String| Message::Rule(i, f(v));
             let cond: Element<_> = match r.cond {
@@ -2889,32 +3034,11 @@ impl App {
             );
         }
         c = c.push(button("+ Add rule").on_press(Message::RuleAdd));
-        let verdict = match self.form.live_rules() {
-            Err(e) => e,
-            Ok(built) => {
-                let v = parse_value(&self.rule_test);
-                match sd_proto::rules::first_match(&built, v.as_ref()) {
-                    Some(r) => {
-                        let i = built.iter().position(|x| x == r).unwrap_or(0);
-                        format!("→ rule {}", i + 1)
-                    }
-                    None if built.is_empty() => "no rules: shown as pushed".into(),
-                    None => "→ no rule matches: shown as pushed".into(),
-                }
-            }
-        };
-        c.push(
-            row![
-                text("Try a value"),
-                text_input("e.g. 87 or degraded", &self.rule_test)
-                    .on_input(Message::RuleTest)
-                    .width(180),
-                text(verdict).size(13),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        section(
+            "Rules",
+            Some("Tried in order against the pushed value (or the title if there's none); the first match changes the look. Empty fields keep the resting look and what was pushed. Try one with \"Preview a value\" above."),
+            c,
         )
-        .into()
     }
 
     fn view_trim<'a>(&'a self, t: &'a TrimPrompt) -> Element<'a, Message> {
@@ -3365,6 +3489,23 @@ fn tab_button(label: &str, tab: Tab, current: Tab) -> Element<'_, Message> {
     }
 }
 
+/// A titled, boxed group of inspector fields.
+fn section<'a>(
+    title: &'a str,
+    hint: Option<&'a str>,
+    body: iced::widget::Column<'a, Message>,
+) -> Element<'a, Message> {
+    let mut c = column![text(title).size(16)].spacing(8);
+    if let Some(h) = hint {
+        c = c.push(text(h).size(12).style(text::secondary));
+    }
+    container(c.push(body.spacing(8)))
+        .padding(10)
+        .style(container::bordered_box)
+        .width(Length::Fill)
+        .into()
+}
+
 fn labeled<'a>(label: &'a str, w: Element<'a, Message>) -> Element<'a, Message> {
     row![text(label).width(110), w]
         .spacing(8)
@@ -3617,6 +3758,50 @@ mod tests {
             (a.form.image.as_ref(), a.form.fit),
             (Some(&id), Fit::Contain)
         );
+    }
+
+    #[test]
+    fn an_unapplied_live_icon_shows_in_the_draft_preview_at_once() {
+        let mut a = app();
+        let mut p = Profile::new(sd_proto::ProfileName::default());
+        p.set_tile(sd_proto::Tile {
+            key: 3,
+            content: Content::Live {
+                id: TileId::new("nas.disk").unwrap(),
+                icon: None,
+                bg: None,
+                stale_after_secs: None,
+                rules: vec![],
+            },
+            label: None,
+            action: None,
+            press_feedback: None,
+            cooldown_ms: None,
+            long_press: None,
+            toggle: None,
+        });
+        a.profile = Some(p);
+        a.selected = Some(3);
+        a.load_form();
+        assert!(a.unsaved_changes().is_none());
+        let before = a.render_form(&a.form, None).unwrap();
+        // Pick a red square as the resting icon; nothing applied yet.
+        let id = AssetId::new(format!("{}.png", "e".repeat(64))).unwrap();
+        let red = image::RgbaImage::from_pixel(8, 8, image::Rgba([220, 0, 0, 255]));
+        a.picker_assets
+            .insert(id.clone(), sd_render::Decoded::Still(red));
+        let _ = a.update(Message::Reply(
+            Reply::LiveIcon,
+            Ok(R::Asset { id: id.clone() }),
+        ));
+        assert_eq!(a.unsaved_changes(), Some(3));
+        let after = a.render_form(&a.form, None).unwrap();
+        assert_ne!(before, after, "the draft shows the new icon");
+        assert_eq!(after.get_pixel(36, 36).0, [220, 0, 0]);
+        assert!(a.draft_handle().is_some());
+        // Discard goes back to what's saved.
+        let _ = a.update(Message::Discard);
+        assert!(a.unsaved_changes().is_none());
     }
 
     #[test]

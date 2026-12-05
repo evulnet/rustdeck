@@ -13,6 +13,18 @@ pub mod single;
 
 pub use app::{App, DevHooks};
 
+/// The window's starting size; `RUSTDECK_UI_SIZE=WxH` (dev hook) overrides it,
+/// so a headless screenshot can show a whole page.
+fn window_size() -> (f32, f32) {
+    std::env::var("RUSTDECK_UI_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1180.0, 760.0))
+}
+
 pub fn run() -> iced::Result {
     let hooks = DevHooks::from_env();
     // Screenshot runs are headless one-shots; they may run beside a real window.
@@ -43,7 +55,7 @@ pub fn run() -> iced::Result {
         .title(App::title)
         .subscription(App::subscription)
         .theme(|_: &App| iced::Theme::Dark)
-        .window_size((1180.0, 760.0))
+        .window_size(window_size())
         // The app decides: it asks first when a key has unapplied changes.
         .exit_on_close_request(false)
         .run()

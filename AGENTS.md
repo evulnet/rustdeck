@@ -61,7 +61,7 @@ still there: `cargo run -p sd-hw --release --example m0_spike -- 120`.
 ### Headless GUI screenshots (dev hooks)
 
 `streamdeck-ui` reads `RUSTDECK_UI_SCREENSHOT=<png>` (save a screenshot after
-loading, then exit), `RUSTDECK_UI_TAB=keys|live|tokens|settings`, `RUSTDECK_UI_KEY=<n>`
+loading, then exit), `RUSTDECK_UI_TAB=keys|live|tokens|settings`, `RUSTDECK_UI_KEY=<n>`, `RUSTDECK_UI_SIZE=WxH` (window size, to fit a long page)
 and `RUSTDECK_UI_IMAGE=<file>` (import it for that key, which opens the crop
 dialog). With a `--mock` daemon on the same `RUSTDECK_HOME`:
 
