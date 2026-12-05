@@ -1747,7 +1747,7 @@ impl App {
             labeled("Background", text_input("#102040", &s.bg).on_input(Message::SimBg).width(120).into()),
             labeled("Value", text_input("(none) e.g. 87 or degraded", &s.value).on_input(Message::SimValue).width(220).into()),
             button("Push").on_press(Message::SimPush).style(button::primary),
-            text("From another machine: streamdeck-cli push-tile <id> --url http://<this-host>:60520 --token sd1_… --title …").size(12).font(iced::Font::MONOSPACE),
+            text("From another machine: streamdeck-cli push-tile <id> --url http://<this-host>:20520 --token sd1_… --title …").size(12).font(iced::Font::MONOSPACE),
         ]
         .spacing(10)
         .max_width(760)
@@ -1850,7 +1850,7 @@ impl App {
                 )
                 .push(labeled(
                     "Listen on",
-                    text_input("127.0.0.1:60520", &s.lan.listen)
+                    text_input("127.0.0.1:20520", &s.lan.listen)
                         .on_input(Message::LanListen)
                         .width(220)
                         .into(),

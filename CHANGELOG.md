@@ -27,3 +27,4 @@
 - Stream Deck XL (32 keys, 96 px JPEG) and Mini (6 keys, 80 px BMP, gen-1 reports) support, not yet run on hardware: the daemon warns when one connects. `streamdeckd --mock --mock-model xl|mini`. Notes in docs/protocol-models.md.
 - Linux: udev/70-streamdeck.rules (hidraw, uaccess).
 - LAN listener retries every 2 s if its port is taken (60520 is inside the OS ephemeral ranges).
+- Default LAN port is now 20520 (was 60520, which sits inside the OS ephemeral port ranges). Saved settings keep whatever they say.

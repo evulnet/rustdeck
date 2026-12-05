@@ -20,7 +20,7 @@ Linux and macOS are written for but haven't run on real hardware yet (M6).
 **Security model:** the LAN API can only push tile *state*. Press actions run
 only on a physical key press (or the local GUI's "Test action"). Tokens are
 stored as SHA-256 hashes and scoped to tile-id patterns, and pushes are
-rate-limited per tile. The LAN listener binds `127.0.0.1:60520` unless you widen it.
+rate-limited per tile. The LAN listener binds `127.0.0.1:20520` unless you widen it.
 
 ## What's different
 

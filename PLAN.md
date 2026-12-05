@@ -175,7 +175,7 @@ Two listeners:
    - `GET /api/v1/tiles` — tile ids/kinds (read-only, token-gated).
    - `GET /api/v1/status` — device connected?, key count, uptime (no secrets).
    - **Bind `127.0.0.1` by default.** LAN bind requires explicit config
-     (`listen = "0.0.0.0:60520"`) — house rule: widening a bind address is asked-first.
+     (`listen = "0.0.0.0:20520"`) — house rule: widening a bind address is asked-first.
 2. **Local IPC** (Unix socket on Linux/macOS; named pipe / localhost-TCP-with-
    ephemeral-key-file on Windows): full config CRUD, token management, profile
    switch, brightness, "flash a tile" preview. GUI uses only this. Never bound to TCP.
@@ -184,10 +184,10 @@ Token lifecycle: `streamdeck-cli token create --label nas-backup` → prints
 `sd1_<64 hex>` once; stored hashed; revocable by label in GUI. Constant-time
 compare. Tokens carry allowed tile-id patterns (scope), e.g. `nas.*`.
 
-Default port **60520**. Checked 2026-12-05: IANA-unassigned, but inside every
-OS's ephemeral range and the range Windows reserves for Hyper-V/WSL, so a bind
-can fail sometimes. The listener retries every 2 s. Open: move the default below
-32768 (e.g. 20520, IANA-unassigned)?
+Default port **20520** (was 60520 until 2026-12-05). 60520 is IANA-unassigned
+but inside every OS's ephemeral range and the range Windows reserves for
+Hyper-V/WSL, so a bind could fail now and then. 20520 is IANA-unassigned and
+below all of those (Nick, 2026-12-05). The listener also retries a failed bind every 2 s.
 
 ---
 
@@ -316,7 +316,7 @@ what you see is what the daemon has.
 3. ~~Which deck~~: **resolved: Stream Deck MK.2 (`0fd9:00a5`)** on Nick's Windows
    workstation (2026-12-04). M0 runs there, so Windows is the first platform
    proven rather than Linux.
-4. **Port 60520** for the LAN API — OK?
+4. **Port** for the LAN API: 20520 (moved from 60520, 2026-12-05).
 5. **LAN TLS**: **resolved — plain HTTP + bearer token on the house LAN for v1**
    (Nick, 2025-12); rustls/self-signed post-MVP. Token scopes + rate limits are
    the mitigation; the invariant in §1 keeps blast radius to tile spam.

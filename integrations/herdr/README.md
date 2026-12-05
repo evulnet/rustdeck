@@ -32,7 +32,7 @@ herdr plugin link "$PWD/integrations/herdr"     # herdr starts the bridge on lau
 
 If the daemon runs on another machine, make the token there
 (`streamdeck-cli token create --label herdr --scope 'herdr.*'`) and run
-`rustdeck-herdr setup --url http://deck-host:60520 --token sd1_…` here. That needs
+`rustdeck-herdr setup --url http://deck-host:20520 --token sd1_…` here. That needs
 the daemon's LAN listener widened in its settings.
 
 Tested with herdr 0.9.5: the manifest links and herdr runs the actions from the

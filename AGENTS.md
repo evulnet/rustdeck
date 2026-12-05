@@ -118,11 +118,10 @@ and look at them before committing).
   `HidUsb` driver (input.inf). `nusb` needs WinUSB, i.e. rebinding the driver
   (Zadig), which would break Elgato's own app and is a system change on Nick's
   workstation. Prefer a transport that talks to the HID class driver on Windows.
-- Port 60520 collision check (2026-12-05): no IANA assignment and no `/etc/services`
-  entry, but it is inside the ephemeral ranges (Linux 32768–60999, Windows/macOS
-  49152–65535), and Windows reserves moving blocks of that range for Hyper-V/WSL.
-  A bind can fail now and then, so the LAN listener retries every 2 s. Moving the
-  default below 32768 is Nick's call (open question).
+- LAN port is **20520** (moved from 60520 on 2026-12-05, Nick). 60520 is inside the OS
+  ephemeral ranges (Linux 32768–60999, Windows/macOS 49152–65535) and Windows'
+  Hyper-V/WSL reservations. 20520 is IANA-unassigned and below all of them. The
+  listener also retries a failed bind every 2 s.
 - Model: **Stream Deck MK.2, USB `0fd9:00a5`** (product string "Stream Deck
   MK.2"), found on Nick's Windows workstation 2026-12-04. PID 0x00a5 is not the
   0x0080 usually listed for MK.2 (probably a later hardware revision). Detect

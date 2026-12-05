@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn default_settings_bind_loopback() {
         let s: DaemonSettings = toml::from_str("").unwrap();
-        assert_eq!(s.lan.listen, "127.0.0.1:60520");
+        assert_eq!(s.lan.listen, "127.0.0.1:20520");
         assert!(s.lan.enabled);
         assert_eq!(s.active_profile.as_str(), "default");
     }

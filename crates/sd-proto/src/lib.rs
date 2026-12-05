@@ -20,7 +20,7 @@ pub use rules::{Rule, StateValue};
 pub use state::{Line, TileState};
 
 /// Default LAN API port (PLAN.md §4).
-pub const DEFAULT_LAN_PORT: u16 = 60520;
+pub const DEFAULT_LAN_PORT: u16 = 20520;
 
 /// A validation failure, with a human-readable reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
