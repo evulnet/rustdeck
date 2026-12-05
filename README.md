@@ -4,16 +4,20 @@ A Rust daemon and GUI for driving an Elgato Stream Deck on Windows, Linux and
 macOS, with a token-authenticated LAN API so other machines can put live status
 on keys.
 
-**Status: 0.1, M0–M5 done.** It is proven on a Stream Deck MK.2 under Windows 11.
-The XL and Mini are supported from protocol notes but untested on hardware.
-Linux and macOS are written for but haven't run on real hardware yet (M6).
+**Status: 0.1, M0–M5 done, M6 (polish) mostly done.** It is proven on a Stream
+Deck MK.2 under Windows 11. The XL and Mini are supported from protocol notes
+but untested on hardware. Linux and macOS are written for but haven't run on
+real hardware yet.
 
-- `streamdeckd`: owns the device, renders keys (images, labels, animated
+- `streamdeckd`: owns the decks, renders keys (images, labels, animated
   GIFs, live tiles), runs press actions, and serves local IPC and the LAN API.
 - `streamdeck-ui`: an iced GUI with a key grid, inspector, crop/pan dialog, GIF
-  trimming, live-tile simulator, tokens, brightness and profiles.
-- `streamdeck-cli`: `push-tile` from any machine, plus `status`, `token`, `asset`,
-  `profile`, `backup`, `restore`, `brightness`, `paint` and `gif check|trim`.
+  trimming, rules editor, live-tile simulator and incoming list, tokens,
+  brightness, profiles, decks, idle dimming, LAN settings and backup.
+- `streamdeck-cli`: `push-tile` and `remote-status` from any machine, plus
+  `status`, `live`, `token`, `asset`, `profile`, `decks`, `brightness`, `idle`,
+  `lan`, `backup`, `restore`, `autostart`, and `paint`, `reset` and
+  `gif check|trim` for testing without the daemon.
 - `rustdeck-tray` (Windows): runs the daemon from the notification area, with
   Start at login, and opens the GUI.
 - `rustdeck-herdr`: an example client. A key goes green, yellow or red when a
@@ -26,7 +30,8 @@ Linux and macOS are written for but haven't run on real hardware yet (M6).
 **Security model:** the LAN API can only push tile *state*. Press actions run
 only on a physical key press (or the local GUI's "Test action"). Tokens are
 stored as SHA-256 hashes and scoped to tile-id patterns, and pushes are
-rate-limited per tile. The LAN listener binds `127.0.0.1:20520` unless you widen it.
+rate-limited per tile. The LAN listener binds `127.0.0.1:20520` unless you widen
+it, and an allow list can limit which addresses may call it.
 
 ## What's different
 
@@ -87,7 +92,8 @@ last states survive a daemon restart, greyed out until something pushes again.
 
 To take pushes from other machines, widen the listener and, ideally, limit who
 may call it: `streamdeck-cli lan --listen 192.0.2.5:20520 --allow 192.0.2.7`
-(addresses or CIDR ranges, checked before the token; loopback always may).
+(addresses or CIDR ranges, checked before the token; loopback always may;
+`--allow-any` removes the list). The GUI has the same under Settings → LAN API.
 
 No deck handy? `streamdeckd --mock --mock-dump /tmp/keys` simulates one and
 writes a PNG per key.
@@ -95,6 +101,23 @@ writes a PNG per key.
 On Linux the deck needs udev access. Install
 [udev/70-streamdeck.rules](udev/70-streamdeck.rules) (instructions inside), then
 replug the deck. Linux hasn't been run on a real deck yet.
+
+## LAN API
+
+Three routes, plain HTTP, on port 20520 by default:
+
+- `POST /api/v1/tiles/<tile-id>/state`: push a tile's state (JSON: `title`,
+  `lines`, `value`, `progress`, `bg`, `fg`, `image`). Token in
+  `Authorization: Bearer sd1_…` or `X-StreamDeck-Token`. Answers `204`.
+- `GET /api/v1/tiles`: the live tiles on a key that the token may push to.
+- `GET /api/v1/status`: version, whether a deck is connected, key count,
+  uptime. No token needed.
+
+Bodies are capped at 2 MiB, and each tile takes 4 pushes a second (bursts of
+8). Without `--url`, `push-tile` and `remote-status` use `STREAMDECK_URL`
+(else `http://127.0.0.1:20520`); without `--token`, `push-tile` uses
+`STREAMDECK_TOKEN`. The full contract (limits, status codes, what a pusher
+should do) is in [integrations/template/AGENTS.md](integrations/template/AGENTS.md).
 
 ## Several decks
 
@@ -123,19 +146,21 @@ steps (up to a minute each, five minutes in all) between them. It stops at the
 first step that fails.
 
 A key can also have a **long press** action, run when it's held for the
-profile's long-press time (default 500 ms); such a key runs its normal action
-on release instead of on press. And a visual key can be a **toggle**: a second
-state with its own image, background, label and action. Each press runs the
-current state's action and flips to the other; the daemon remembers the state
-across restarts. Toggles track presses only: rustdeck can't know whether the
-thing it toggled changed some other way.
+profile's long-press time (default 500 ms, Keys → Long press); such a key runs
+its normal action on release instead of on press. And a visual key can be a
+**toggle** (inspector → Toggle key): a second state with its own image,
+background, label and action. Each press runs the current state's action and
+flips to the other; the daemon remembers the state across restarts. Toggles
+track presses only: rustdeck can't know whether the thing it toggled changed
+some other way.
 
 ## Idle dimming
 
 Settings → Idle (or `streamdeck-cli idle --after 600 --to 10`) dims every deck
-after that long without a key press. The press that wakes a dimmed deck only
-restores its brightness; it doesn't run the key's action. Pushed live states
-don't wake it. Off by default (`streamdeck-cli idle --off`).
+to that brightness after that many seconds (5 s to 24 h) without a key press.
+The press that wakes a dimmed deck only restores its brightness; it doesn't run
+the key's action. A brightness change also wakes it; pushed live states don't.
+Off by default (`streamdeck-cli idle --off`).
 
 ## Press cooldown
 
@@ -151,9 +176,9 @@ The key still shows its press feedback during a cooldown.
 the settings, every profile, the images they use and the LAN token hashes
 (`--no-tokens` leaves those out). `streamdeck-cli restore <file>` replaces the
 current config with it, after saving the current state to
-`<data>/backups/pre-restore-*.zip`. Backups are checked strictly before
-anything is written: unknown files, corrupted images and profiles that don't
-load are refused.
+`<data>/backups/pre-restore-*.zip` (the newest 10 are kept). Backups are
+checked strictly before anything is written: unknown files, corrupted images
+and profiles that don't load are refused.
 
 ### Sharing one profile
 
@@ -172,8 +197,10 @@ scripts/gate.sh            # fmt + clippy -D warnings + tests + secret scan
 ```
 
 See [PLAN.md](PLAN.md) for the architecture and milestones,
-[docs/protocol-mk2.md](docs/protocol-mk2.md) for our own MK.2 protocol notes, and
-[docs/example-profile.toml](docs/example-profile.toml) for a sample profile.
+[docs/protocol-mk2.md](docs/protocol-mk2.md) and
+[docs/protocol-models.md](docs/protocol-models.md) for our own protocol notes,
+[docs/example-profile.toml](docs/example-profile.toml) for a sample profile, and
+[AGENTS.md](AGENTS.md) for working on the code.
 
 Protocol references, consulted for protocol facts only (no code was copied):
 

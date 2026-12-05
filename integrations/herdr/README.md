@@ -1,15 +1,13 @@
 # herdr → rustdeck
 
 An example LAN-API client: one Stream Deck key that shows whether any
-[herdr](https://herdr.dev) agent needs your attention. One deck can show
-several herdrs: give each its own tile id.
-
-The key's title is the herdr machine's name, so several herdrs on one deck
-can be told apart.
+[herdr](https://herdr.dev) agent needs your attention. The key's title is the
+herdr machine's name, so one deck can show several herdrs, each on its own key
+with its own tile id.
 
 | key | meaning |
 |---|---|
-| **green** "3 working" / "2 idle" | nothing needs you |
+| **green** "3 working" / "2 idle" / "no agents" | nothing needs you |
 | **yellow** "1 done", agent name | an agent finished and you haven't looked yet (turns back to green after 10 minutes; see below) |
 | **red** "1 blocked", agent name | an agent is waiting on an approval or question |
 | grey "offline" | `herdr` isn't reachable |
@@ -46,11 +44,13 @@ cargo in `~/.cargo/bin` even though herdr's own `PATH` usually doesn't include i
    It builds the bridge first, which takes a minute or two on a fresh machine,
    and herdr prints nothing while it does. It hasn't hung.
 
-3. In herdr, run the **rustdeck: connect** action. It asks for the URL and the
-   token, test-pushes (and says what to check if that fails), saves, and starts
-   the bridge.
+3. In herdr, run the **rustdeck: connect** action. It asks for the URL, the
+   token, the key's title (default: this machine's host name) and the tile id
+   (default: `herdr.<host>`), test-pushes (and says what to check if that
+   fails), saves, and starts the bridge.
 
-4. **On the deck**: GUI → Live tiles → Incoming → `herdr.agents` → *Put on key…*
+4. **On the deck**: GUI → Live tiles → Incoming → your tile id (e.g.
+   `herdr.laptop`) → *Put on key…*
 
 That's it. herdr starts the bridge whenever it starts, and an agent status
 change restarts it if it ever stopped, so it survives reboots without a
@@ -58,12 +58,8 @@ service. The config (URL and token) lives in `<rustdeck config>/herdr-bridge.tom
 (0600), outside herdr's managed plugin checkout, so `herdr plugin update` keeps it.
 
 Without herdr's action: `rustdeck-herdr connect` (interactive) or
-`rustdeck-herdr setup --url http://deck-host:20520 --token sd1_…`.
-
-**Several herdrs, one deck**: each key is titled with its machine's host name
-(e.g. "laptop"), and `connect` suggests a tile id per machine
-(`herdr.laptop`), so each herdr gets its own key. `connect` asks for both;
-change the title with `rustdeck-herdr setup … --name <title>`.
+`rustdeck-herdr setup --url http://deck-host:20520 --token sd1_… --tile herdr.laptop`
+(`setup`'s default tile id is `herdr.agents`; `--name <title>` sets the title).
 
 ## On the deck's own machine
 
@@ -76,9 +72,11 @@ target/release/rustdeck-herdr setup --key 4     # token scoped to herdr.*, tile 
 herdr plugin link "$PWD/integrations/herdr"     # herdr starts the bridge on launch
 ```
 
-The colours are pushed by the bridge; `setup --key` also writes matching rules
-on the tile (`value = "blocked" | "done" | "ok" | "offline"`), so you can
-recolour it or give it an icon in the GUI's Rules editor.
+Here `setup` uses the tile id `herdr.agents` unless you pass `--tile`. The
+colours are pushed by the bridge; `setup --key` also writes matching rules on
+the tile (`value` equals `"blocked"`, `"done"` or `"offline"`, then a catch-all
+green for `"ok"`), so you can recolour it or give it an icon in the GUI's Rules
+editor.
 
 ## Yellow that nobody looked at
 

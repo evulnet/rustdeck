@@ -9,7 +9,8 @@ GitHub-hosted, **public** (Nick confirmed 2026-12-04), org `evulnet`, repo
 full workspace tests + secret scan) must be green before any push or handoff.
 Browser tier: N/A, there's no web UI. The iced GUI is covered by unit tests (form,
 crop math), daemon IPC tests, and headless screenshots under Xvfb (below);
-mouse interaction (crop drag/zoom, file drop) still needs a manual check.
+mouse interaction (crop drag/zoom, file drop) needs a manual check after any change
+to it (last verified by Nick on Windows, 2026-12-05).
 Hardware tier needs a physical deck: `STREAMDECK_HW_TEST=1 cargo test -p sd-hw`
 — a skip is not a pass; run it on the box that has the deck before calling
 `sd-hw` done.
@@ -27,20 +28,35 @@ architecture and milestones; durable decisions get mirrored here.**
 
 ## Layout
 
-Planned (see PLAN.md §3 for rationale):
+See PLAN.md §3 for the rationale.
 
 ```
-crates/sd-proto/    shared serde types: Profile, Tile, Action, TileState, API
-crates/sd-config/   TOML profiles, atomic writes, content-addressed asset store
-crates/sd-render/   fit/crop, text overlay, RGB565 encode — golden tests live here
-crates/sd-hw/       HID transport (nusb or hid crate) + report codec + MockDevice
-crates/sd-daemon/   streamdeckd: tokio+axum, LAN state API + localhost IPC
-crates/sd-gui/      streamdeck-ui: iced
-crates/sd-cli/      streamdeck-cli
+crates/sd-proto/      shared serde types: Profile, Tile, Action, Rule, TileState,
+                      settings, IPC requests/responses, LAN API payloads
+crates/sd-config/     paths, TOML profiles (with schema migration), settings,
+                      atomic writes, content-addressed asset store, hashed tokens,
+                      IPC endpoint + client, backup zip, autostart entries
+crates/sd-render/     fit/crop, text, live-tile layout, rules/tint, GIFs, SVG,
+                      built-in icons, press variants, device encode (JPEG/BMP).
+                      Golden tests live here
+crates/sd-hw/         HID transport (async-hid) + report codec + model detection
+                      (Kind) + MockTransport; m0_spike example; hw test tier
+crates/sd-daemon/     streamdeckd: device threads, tokio + axum LAN state API,
+                      localhost IPC, press actions, live-state persistence
+crates/sd-client/     small LAN API client (push-tile, herdr bridge); no device
+                      or image code, so pushers build fast
+crates/sd-gui/        streamdeck-ui: iced
+crates/sd-cli/        streamdeck-cli
 crates/rustdeck-tray/ Windows tray app hosting the daemon (win.rs; type-check here with
-                    --target x86_64-pc-windows-msvc --no-default-features, since ring won't build)
-udev/               70-streamdeck.rules (uaccess; must sort before 73-seat-late)
-docs/               per-model protocol quirks captured during the M0 spike
+                      --target x86_64-pc-windows-msvc --no-default-features, since ring won't build)
+crates/rustdeck-herdr/ herdr bridge: example LAN client (binary rustdeck-herdr)
+integrations/herdr/   herdr plugin manifest, build.sh / build.ps1, README
+integrations/template/ AGENTS.md brief + examples for other projects' integrations
+                      (an API contract: keep it in step with sd-proto and lan.rs)
+udev/                 70-streamdeck.rules (uaccess; must sort before 73-seat-late)
+docs/                 protocol notes (MK.2, XL/Mini), install guide, example profile
+packaging/winget/     winget manifest templates used by the release workflow
+scripts/              gate.sh, secret-scan.sh
 ```
 
 ## How to run
@@ -55,15 +71,28 @@ cargo run -p sd-gui                                       # streamdeck-ui (needs
 ```
 
 `--home DIR` (daemon) / `RUSTDECK_HOME=DIR` (everything) keeps all state in one
-directory, so a test instance never touches your real config. The M0 spike is
-still there: `cargo run -p sd-hw --release --example m0_spike -- 120`.
+directory, so a test instance never touches your real config. Other daemon
+flags: `--mock-decks mk2,xl,mini` (several simulated decks, ids `mock-1`, …),
+`--list-decks`, `--ipc-tcp`. `cargo run -p rustdeck-herdr -- --help` for the
+herdr bridge. The M0 spike is still there:
+`cargo run -p sd-hw --release --example m0_spike -- 120`.
 
 ### Headless GUI screenshots (dev hooks)
 
-`streamdeck-ui` reads `RUSTDECK_UI_SCREENSHOT=<png>` (save a screenshot after
-loading, then exit), `RUSTDECK_UI_TAB=keys|live|tokens|settings`, `RUSTDECK_UI_KEY=<n>`, `RUSTDECK_UI_SIZE=WxH` (window size, to fit a long page)
-and `RUSTDECK_UI_IMAGE=<file>` (import it for that key, which opens the crop
-dialog). With a `--mock` daemon on the same `RUSTDECK_HOME`:
+`streamdeck-ui` reads:
+
+- `RUSTDECK_UI_SCREENSHOT=<png>`: save a screenshot after loading, then exit
+- `RUSTDECK_UI_TAB=keys|live|tokens|settings`
+- `RUSTDECK_UI_KEY=<n>`: select that key
+- `RUSTDECK_UI_IMAGE=<file>`: import it for that key (opens the crop dialog)
+- `RUSTDECK_UI_PICKER=bg|label|sim|rule-bg:N|rule-fg:N|rule-tint:N`: open the
+  colour picker on that field
+- `RUSTDECK_UI_ICONS` (any value): open the icon library
+- `RUSTDECK_UI_SIZE=WxH`: starting window size (default 1180x760), to fit a
+  long page
+
+`RUSTDECK_DECK=<id or name>` opens it on that deck, like the CLI's `--deck`.
+With a `--mock` daemon on the same `RUSTDECK_HOME`:
 
 ```bash
 RUSTDECK_HOME=$T RUSTDECK_UI_SCREENSHOT=/tmp/ui.png RUSTDECK_UI_KEY=0 \
@@ -77,15 +106,26 @@ system-wide: `apt-get download` both, `dpkg -x` them into a scratch dir, symlink
 ## How to run the tests
 
 ```bash
-cargo test --workspace          # hermetic; MockDevice, no hardware needed
+cargo test --workspace          # hermetic; MockTransport, no hardware needed
 STREAMDECK_HW_TEST=1 cargo test -p sd-hw --test hw -- --nocapture   # needs a deck
 scripts/gate.sh                 # fmt + clippy -D warnings + tests + secret scan
 ```
 
 Current state: every crate has hermetic tests. Daemon and CLI tests run the
-real daemon on a MockTransport with real IPC and real loopback HTTP. Golden
-images are in `crates/sd-render/tests/golden` (regenerate with `UPDATE_GOLDENS=1`
-and look at them before committing).
+real daemon on a MockTransport (one deck, or two for multi-deck) with real IPC
+and real loopback HTTP. `cargo test -p sd-config example` parses
+`docs/example-profile.toml`, so keep it valid. Golden images are in
+`crates/sd-render/tests/golden` (regenerate with `UPDATE_GOLDENS=1` and look at
+them before committing).
+
+## Docs stay in sync
+
+Any change to behaviour, config, CLI, GUI, the LAN API or integrations updates
+README / CHANGELOG / AGENTS.md (and the relevant integrations/*/README.md or
+docs/*.md) in the same commit. A LAN API change also updates
+`integrations/template/AGENTS.md` and `examples/fake_rustdeck.py`, which other
+projects' agents build against. Never put real hostnames, private-range IPs,
+usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
 
 ## Design decisions (and why — don't undo casually)
 
@@ -102,38 +142,50 @@ and look at them before committing).
 - **Tokens stored as SHA-256 hashes only**, plaintext shown once at creation;
   constant-time compare; per-tile-pattern scopes; per-tile rate limits.
 - **Own HID protocol module, pure Rust**, on `async-hid` (pinned `=0.5.3`, chosen
-  at M0; `nusb` needs WinUSB rebinding on Windows, and the `hid` crate is a
-  hidapi wrapper). Image bytes arrive pre-encoded; `sd-hw` only frames them. No `hidapi`
-  C fallback unless M0 forces it and Nick signs off (PLAN.md §2).
+  at M0). On Windows the deck is bound to the inbox `HidUsb` driver; async-hid
+  talks to it, so there's no driver swap and Elgato's app keeps working. `nusb`
+  would need the deck rebound to WinUSB (Zadig), and the `hid` crate is a hidapi
+  wrapper. Image bytes arrive pre-encoded; `sd-hw` only frames them. No `hidapi`
+  C fallback without Nick's sign-off (PLAN.md §2).
+- **The one non-pure-Rust dependency** is `ring` (C/asm), under rustls, for
+  HTTPS press actions in the daemon only. The HID path and the CLI stay pure Rust.
 - **opendeck is GPL** — read it for protocol facts, never copy code. Protocol
   findings must be re-derived into `docs/` as our own notes.
 - **GUI is iced** (Nick's pick). Pin the version; expect breaking changes between
   minors and upgrade deliberately. The crop/pan widget is a custom `Widget`
   impl — budget for it, don't fake it with buttons.
-- All fit/crop/RGB565 math in `sd-render` as pure functions with golden tests —
-  the daemon should contain no image math.
-
-## Unverified / not yet done
-
-- Multi-deck: tested with two mock decks only. Decks are keyed by USB serial (else
-  OS path) — never by port or PID. Two daemons on different homes would fight over
-  the same real deck; the single-instance check is per home only.
-
-- `sd-hw` is proven on Windows 11 only (M0 done 2026-12-04: the hw tier passes, and
-  Nick visually verified images, orientation, numbering, brightness and key presses).
-  Linux (hidraw + udev rules) and macOS are written for but never run.
-- Windows driver binding: observed 2026-12-04 the deck is bound to the inbox
-  `HidUsb` driver (input.inf). `nusb` needs WinUSB, i.e. rebinding the driver
-  (Zadig), which would break Elgato's own app and is a system change on Nick's
-  workstation. Prefer a transport that talks to the HID class driver on Windows.
-- LAN port is **20520** (moved from 60520 on 2026-12-05, Nick). 60520 is inside the OS
+- All fit/crop/tint/encode math in `sd-render` as pure functions with golden
+  tests — the daemon should contain no image math.
+- **LAN port is 20520** (moved from 60520 on 2026-12-05, Nick). 60520 is inside the OS
   ephemeral ranges (Linux 32768–60999, Windows/macOS 49152–65535) and Windows'
   Hyper-V/WSL reservations. 20520 is IANA-unassigned and below all of them. The
   listener also retries a failed bind every 2 s.
+- **Decks are keyed by USB serial** (else the OS path), never by port or PID.
+  Detect the model from the PID table *and* the product string, never from the
+  PID alone.
+
+## Unverified / not yet done
+
+- `sd-hw` is proven on Windows 11 with an MK.2 only (M0 done 2026-12-04: the hw
+  tier passes, and Nick visually verified images, orientation, numbering,
+  brightness and key presses). Linux (hidraw + udev rules) and macOS are written
+  for but never run. The XL and Mini are written from protocol notes and never
+  run on hardware (`Kind::verified_on_hardware`).
+- Multi-deck: tested with two mock decks and one real deck; two real decks
+  untested. Two daemons on different homes would fight over the same real deck;
+  the single-instance check is per home only.
+- Autostart: the Windows Run key is verified (via the tray); the systemd user
+  unit and the macOS LaunchAgent have never run on a real machine.
+- winget: CI, the draft-release workflow and the manifests exist; no release
+  has been cut yet.
+- Dropping an image onto the key under the cursor works on Windows only; other
+  OSes ask which key (winit 0.30 gives no drop position).
+
+## The test deck
+
 - Model: **Stream Deck MK.2, USB `0fd9:00a5`** (product string "Stream Deck
   MK.2"), found on Nick's Windows workstation 2026-12-04. PID 0x00a5 is not the
-  0x0080 usually listed for MK.2 (probably a later hardware revision). Detect
-  the model from the PID table *and* the product string, never from the PID alone.
+  0x0080 usually listed for MK.2 (probably a later hardware revision).
 - The deck is NOT on this dev box. It is plugged into Nick's Windows 11
   workstation (reachable over SSH; access details live
   outside the repo). It is Nick's daily machine: read-only probes are fine, but

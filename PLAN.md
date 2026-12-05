@@ -1,8 +1,10 @@
 # rustdeck — Rust daemon + GUI for Elgato Stream Deck
 
-**Status: M0–M5 done (REAL mode; commit straight to `main` until 1.0, then branch + PR).**
-Next: M6 (Linux/macOS hardware pass, udev rules, install docs, tray/autostart). This document is the build plan; keep it
-current as decisions change, and mirror durable decisions into AGENTS.md.
+**Status: M0–M5 done, M6 mostly done, multi-deck done (REAL mode; commit straight
+to `main` until 1.0, then branch + PR).** Still open from M6: a Linux/macOS
+hardware pass, XL/Mini on real hardware, and the first winget release. This
+document is the build plan; keep it current as decisions change, and mirror
+durable decisions into AGENTS.md.
 
 Reference implementation studied: <https://github.com/nekename/opendeck> (GPLv3,
 Tauri/TypeScript frontend + Rust `src-tauri`). We use it **as a protocol reference
@@ -14,13 +16,16 @@ report layouts but do not link against (see "Pure Rust" below).
 
 ## 1. What we are building
 
-A cross-platform (Windows / Linux / macOS) **pure-Rust** system with three binaries:
+A cross-platform (Windows / Linux / macOS) **pure-Rust** system with three core
+binaries, plus a Windows tray host and an example client:
 
 | Binary          | Role |
 |-----------------|------|
-| `streamdeckd`   | Daemon. Sole owner of the USB device. Renders tiles, receives authenticated network updates, executes press actions. |
-| `streamdeck-ui` | Desktop GUI. Edit profiles: assign images (crop/scale), configure live tiles, configure press actions, manage network tokens. |
-| `streamdeck-cli`| Small client: `push-tile`, `status`, `token create` — for scripts on other machines (NAS cron posts disk space, backup scripts post status, etc.). |
+| `streamdeckd`   | Daemon. Sole owner of the USB devices. Renders tiles, receives authenticated network updates, executes press actions. |
+| `streamdeck-ui` | Desktop GUI. Edit profiles: assign images (crop/scale), configure live tiles and their rules, configure press actions, manage tokens, decks and settings. |
+| `streamdeck-cli`| Client: `push-tile` and `remote-status` for scripts on other machines (NAS cron posts disk space, backup scripts post status, etc.), plus local config commands (tokens, profiles, decks, assets, backup, LAN, idle, autostart). |
+| `rustdeck-tray` | Windows only: hosts the daemon in the notification area. |
+| `rustdeck-herdr`| Example LAN client: herdr agent status on a key. |
 
 ### Tile model (v1)
 
@@ -31,10 +36,15 @@ Every key on the grid is one of two kinds:
    Plus optional text label overlay (text, size, color, position).
 2. **Live tile** — rendered from state pushed to the daemon over the network.
    State payload (JSON) may contain any of:
-   - `image`: base64 PNG/JPEG (rendered with the same fit modes)
+   - `image`: base64 PNG/JPEG/GIF (first frame), fitted with cover
    - `title` / `lines[]`: text with colors
+   - `value`: a number or short string that the tile's **rules** match on
+     (equals / regex / number range, first match wins) to pick background,
+     text colour, title and a tinted icon
    - `progress`: 0.0–1.0 → progress bar
    - `bg`, `fg`: colors
+   A live tile also has a resting look (icon, background) and can grey out
+   when pushes stop (`stale_after_secs`).
    Examples: disk free on a NAS, backup status, herdr agent status.
 
 Both kinds also carry a **press action** (orthogonal to kind):
@@ -43,7 +53,11 @@ Both kinds also carry a **press action** (orthogonal to kind):
   (opt-in `shell: true` per action), cwd + env passthrough, timeout, kill-on-exit.
 - `http`: GET/POST (and PUT/DELETE) to a URL with configurable headers and body;
   body may interpolate `{{tile.*}}` values from the tile's current state.
-- `profile`: switch profile (post-MVP).
+- Built-ins: `page` (show another profile on this deck), `back`, `brightness`
+  (step), `open` (URL or file with the OS default app, no shell).
+
+A key may also have a `long_press` action, and a visual key may be a toggle
+(a second state with its own look and action). Presses have a per-key cooldown.
 
 ### Hard invariant (security)
 
@@ -58,11 +72,10 @@ the LAN. Tokens gate state pushes; a leaked token can at worst spam your tiles.
 
 ### Facts (verified against opendeck + the `elgato-streamdeck` 0.14 crate source)
 
-- Elgato USB VID `0x0fd9`. **The PID list below is unverified and conflicts with real
-  hardware: Nick's MK.2 reports `0x00a5`.** Re-derive the table into `docs/` during M0.
-  PIDs: Original `0x0060`, Mini `0x0063`, MK.2 `0x006c`,
-  XL `0x006c` (distinguished by key count / endpoint layout), Pedal `0x0067`,
-  `+` and `Pedal` have LCD strips (out of scope for v1 — see Non-goals).
+- Elgato USB VID `0x0fd9`. The PID table we use (MK.2, XL, Mini) is in
+  [docs/protocol-models.md](docs/protocol-models.md); our MK.2 reports `0x00a5`.
+  The model is detected from the PID table and the product string. The `+` and
+  Pedal (LCD strips, encoders) are out of scope for v1 — see Non-goals.
 - Transport is **HID report traffic**. **Corrected for the MK.2 by M0 (2026-12-04);
   the authoritative notes are [docs/protocol-mk2.md](docs/protocol-mk2.md):**
   - **Key state in**: input report `0x01`, `[01 00 count_lo count_hi state×15]`.
@@ -114,13 +127,13 @@ Linux and macOS are written for but unproven.
 - **Linux**: `udev/70-streamdeck.rules` (done 2026-12-05): `SUBSYSTEM=="hidraw"`,
   `TAG+="uaccess"`, plus a commented group/MODE line for headless service users.
   hidraw, not usb, because async-hid opens `/dev/hidraw*`. Named 70-, not 99-:
-  uaccess only works before `73-seat-late.rules`. Unproven on a real deck. Still to do:
-  install docs + maybe `streamdeck-cli install-udev`.
+  uaccess only works before `73-seat-late.rules`. Unproven on a real deck. Install
+  steps are in docs/install.md.
 - **Windows**: the deck enumerates under the inbox `HidUsb` driver (observed
   2026-12-04 on an MK.2 `0fd9:00a5`). `nusb` would need the driver rebound to
   WinUSB (Zadig/`wdi-simple`), which locks out Elgato's app and is invasive for
-  users. This weighs strongly toward an HID-class transport (`hid`/`async-hid`
-  style, Win32 HID API via the `windows` crate) over `nusb` on Windows. M0 confirms.
+  users. M0 confirmed it: `async-hid` talks to the HID class driver, so no
+  rebinding is needed.
 - **macOS**: IOKit HID, no special permissions for unsigned local apps.
 
 ---
@@ -131,28 +144,43 @@ Linux and macOS are written for but unproven.
 Cargo.toml              # workspace
 crates/
   sd-proto/             # serde types shared by all binaries: Profile, Tile, Action,
-                        # TileState, daemon API request/response, token types
-  sd-config/            # profile load/save (TOML), schema versioning, atomic writes,
-                        # asset store (content-addressed images under data dir)
-  sd-render/            # image fit/crop (cover/contain/stretch), text overlay
-                        # (ab_glyph), progress bar, device-format encode (JPEG), golden
-                        # image tests
+                        # Rule, TileState, settings, IPC + LAN API payloads, token types
+  sd-config/            # profile load/save (TOML), schema migration, settings, atomic
+                        # writes, asset store (content-addressed), tokens, IPC endpoint,
+                        # backup zip, autostart entries
+  sd-render/            # image fit/crop (cover/contain/stretch), text (ab_glyph),
+                        # progress bar, rules/tint, GIF, SVG (resvg), built-in icons,
+                        # device-format encode (JPEG / BMP), golden image tests
   sd-hw/                # transport trait + async-hid impl + report encoder/decoder,
-                        # device Kind detection, MockDevice for tests
-  sd-daemon/            # streamdeckd: tokio runtime, device task, config watcher,
-                        # axum HTTP API (LAN) + localhost IPC (GUI), scheduler
+                        # device Kind detection, MockTransport for tests
+  sd-daemon/            # streamdeckd: one device thread per deck, tokio runtime,
+                        # axum HTTP API (LAN) + localhost IPC (GUI/CLI), press actions
+  sd-client/            # small LAN API client (no device or image code)
   sd-gui/               # streamdeck-ui: iced app
   sd-cli/               # streamdeck-cli
+  rustdeck-tray/        # Windows tray app hosting the daemon
+  rustdeck-herdr/       # herdr bridge (example LAN client)
+integrations/           # herdr plugin; template brief for other projects
 udev/70-streamdeck.rules
-docs/                   # protocol notes, per-model quirks learned in M0
+docs/                   # protocol notes, install guide, example profile
+packaging/winget/       # winget manifest templates
 ```
 
 ### Storage (house-style: boring, inspectable)
 
+Linux paths shown; Windows uses `%APPDATA%\rustdeck` (config) and
+`%LOCALAPPDATA%\rustdeck` (data), macOS `~/Library/Application Support/rustdeck/`.
+`RUSTDECK_HOME` / `--home` puts everything under one directory.
+
 - `~/.config/rustdeck/profiles/*.toml` — human-editable profiles (one file each).
+- `~/.config/rustdeck/settings.toml` — daemon settings: LAN listener and allow
+  list, idle dimming, known decks (name, profile, model).
 - `~/.config/rustdeck/tokens.json` — token **hashes** only (SHA-256 of the
   32-byte random token), with label + scopes; plaintext token shown once at creation.
 - `~/.local/share/rustdeck/assets/<sha256>.<ext>` — content-addressed image assets.
+- `~/.local/share/rustdeck/live-state.json` — last live states and toggle states,
+  restored after a restart.
+- `~/.local/share/rustdeck/backups/` — automatic pre-restore backups.
 - No SQLite needed in v1; if we ever need history (e.g. live-tile event log), add
   SQLite(WAL) then, in `state/`.
 
@@ -172,13 +200,19 @@ Two listeners:
    - `POST /api/v1/tiles/{tile_id}/state` — body: JSON `TileState` (image base64,
      text, progress…). Auth: `Authorization: Bearer <token>` or `X-StreamDeck-Token`.
      Per-tile rate limit (e.g. 4/s burst 8) → 429. Max body 2 MiB.
-   - `GET /api/v1/tiles` — tile ids/kinds (read-only, token-gated).
-   - `GET /api/v1/status` — device connected?, key count, uptime (no secrets).
+   - `GET /api/v1/tiles` — the live tile ids on a key, with their key index,
+     that the token may push to (read-only, token-gated).
+   - `GET /api/v1/status` — version, device connected?, key count, uptime (no
+     secrets, no token).
    - **Bind `127.0.0.1` by default.** LAN bind requires explicit config
-     (`listen = "0.0.0.0:20520"`) — house rule: widening a bind address is asked-first.
-2. **Local IPC** (Unix socket on Linux/macOS; named pipe / localhost-TCP-with-
-   ephemeral-key-file on Windows): full config CRUD, token management, profile
-   switch, brightness, "flash a tile" preview. GUI uses only this. Never bound to TCP.
+     (`[lan] listen = "0.0.0.0:20520"`) — house rule: widening a bind address is asked-first.
+   - `lan.allow` (IPs / CIDR ranges) is checked before the token; loopback is
+     always allowed.
+2. **Local IPC** (Unix socket in a 0700 runtime dir on Linux/macOS; on Windows
+   loopback TCP on an ephemeral port, with a key file `<runtime>/ipc.json` the
+   client must present): full config CRUD, token management, profile switch,
+   brightness, decks, backup/restore, simulated pushes, "Test action". GUI and
+   CLI use this. Never on a LAN-reachable address.
 
 Token lifecycle: `streamdeck-cli token create --label nas-backup` → prints
 `sd1_<64 hex>` once; stored hashed; revocable by label in GUI. Constant-time
@@ -195,13 +229,15 @@ below all of those (Nick, 2026-12-05). The listener also retries a failed bind e
 
 - Source of truth: `Profile` + per-tile `TileState` (live tiles) in daemon memory.
 - On change (config edit, state push, device (re)connect): re-render **only dirty
-  tiles** → 72×72 image → device format (JPEG, rotated, for MK.2) → HID write. Full-grid refresh ~50 ms budget.
+  tiles** → key-sized image (72 px MK.2, 96 px XL, 80 px Mini) → device format
+  (JPEG rotated 180° for MK.2/XL, transposed BMP for Mini) → HID write. A
+  content-hash cache skips keys whose frame didn't change. Full-grid refresh ~50 ms budget.
 - Fit: `image` crate — `resize` with `Lanczos3` + center crop for cover; contain
   composites onto bg. All crop math lives in `sd-render` with unit tests.
-- Text: `ab_glyph` with a bundled TTF (e.g. Inter subset); label overlay on visual
+- Text: `ab_glyph` with a bundled TTF (Liberation Sans Bold); label overlay on visual
   tiles, full text layout for live tiles. No system font dependency (pure-Rust +
   reproducible rendering).
-- Device-format encoding (MK.2: rotate 180° + JPEG) is a pure function in
+- Device-format encoding (MK.2/XL: rotate 180° + JPEG; Mini: transpose + BMP) is a pure function in
   `sd-render`. `sd-hw` takes the encoded bytes and only frames them into reports
   (golden byte tests live in `sd-hw::codec`).
 
@@ -214,31 +250,37 @@ iced's minor-version API churn (pin the version; upgrade deliberately) and
 writing the crop/pan widget against the `Widget` trait. If iced becomes a
 blocker, escalate before rewriting the GUI in anything.
 
-Screens:
-1. **Grid editor** — visual mock of the device (per-model geometry). Click a key →
-   right-hand inspector. Drag image file onto a key → crop/scale dialog (pan+zoom
-   rectangle over the source image, live preview at 72×72).
-2. **Inspector** — kind (visual/live), fit mode, label, press action editor
-   (command argv list editor; HTTP method/url/headers/body with `{{var}}` hints),
-   "Test action" button (runs it once, shows stdout/exit or HTTP response).
-3. **Live tiles** — list of tile ids + scopes + a "simulate push" box (posts a
-   sample state so you can see the render without another machine).
-4. **Tokens** — create/revoke, label, scope editor, last-used timestamp.
-5. **Settings** — brightness slider, LAN bind toggle, profile management
-   (new/duplicate/rename/switch).
+Screens (a deck picker sits at the top of the window):
+1. **Keys** — visual mock of the device (per-model geometry) with live previews,
+   plus the profile's press feedback, cooldown and long-press time. Click a key →
+   right-hand inspector. Drop an image file onto a key → crop/scale dialog
+   (pan+zoom rectangle over the source image, live key preview).
+2. **Inspector** — kind (visual/live), image (file or icon library), fit mode,
+   label, press feedback; for live tiles the tile id, resting look, stale time
+   and rules editor; press, long-press and toggle actions (command argv editor;
+   HTTP method/url/headers/body with `{{var}}` hints; built-ins), and a "Test
+   action" button (runs it once, shows stdout/exit or HTTP response). The
+   preview draws unapplied edits.
+3. **Live tiles** — a "simulate push" box (posts a sample state so you can see
+   the render without another machine) and Incoming: every id pushed, by which
+   token, and "Put on key…".
+4. **Tokens** — create/revoke, label, scopes, last-used time.
+5. **Settings** — brightness, profiles (create/switch/delete), decks (name,
+   forget), idle dimming, LAN API (enable, listen address, allow list), backup
+   and restore.
 
 The GUI never talks to the device; everything round-trips through local IPC so
 what you see is what the daemon has.
 
-## 7. Testing strategy (SIMPLE-mode bar, but honest)
+## 7. Testing strategy
 
-- `sd-hw`: golden-byte tests for every report encoder (per model); MockDevice
+- `sd-hw`: golden-byte tests for every report encoder (per model); MockTransport
   implements the transport trait for daemon tests. **Hardware tests behind
   `STREAMDECK_HW_TEST=1`** — skipped by default, run manually with a deck attached.
 - `sd-render`: golden PNG tests (committed expected 72×72 outputs) for fit modes,
   text, progress, rotate+JPEG encode (decode back, compare within tolerance).
 - `sd-daemon`: axum request tests (auth 401/403, rate limit 429, body cap),
-  profile-diff → minimal-refresh logic via MockDevice.
+  profile-diff → minimal-refresh logic via MockTransport.
 - `sd-config`: TOML round-trip, atomic write, schema-version migration test.
 - `cargo fmt --check`, `clippy -D warnings` in `scripts/gate.sh` (already wired to
   the pre-push hook).
@@ -252,7 +294,7 @@ what you see is what the daemon has.
   hw tier passes. Linux and macOS remain unproven (M6).
   Capture golden bytes for protocol tests. *The deck is not on the primary dev
   box — M0 runs on the machine that has it (repo is fully portable; everything
-  before/after M0 is hermetic via MockDevice).*
+  before/after M0 is hermetic via MockTransport).*
 - **M1 — Core types + config.** `sd-proto`, `sd-config` with tests; example profile TOML.
 - **M2 — Rendering.** `sd-render` complete with golden tests; CLI `paint` subcommand
   (paints an image file on key N) as the first end-to-end proof.
@@ -264,7 +306,7 @@ what you see is what the daemon has.
   and the GUI/CLI offer to trim it: `sd-render::gif::suggest_loop` finds the
   ≤300-frame window with the least visible wrap, and `trim` re-encodes it, shrunk
   to fit 144 px.
-- **M3 — Daemon. DONE (2026-12-04).** Device task + MockDevice, local IPC, profile hot-reload, press →
+- **M3 — Daemon. DONE (2026-12-04).** Device task + MockTransport, local IPC, profile hot-apply (edits arrive over IPC), press →
   command/http actions. Brightness is persisted in config, restored on (re)connect,
   and settable over local IPC (not over the LAN API: that stays state-only).
 - **M4 — Network API + CLI. DONE (2026-12-04).** Tokens, state push, rate limits, `streamdeck-cli`
@@ -310,6 +352,13 @@ what you see is what the daemon has.
   shared across decks; brightness stays per profile. Press cooldown (`cooldown_ms`,
   profile default 250 ms, per-key override) enforced in the daemon's event loop.
   Hermetic tests with two mock decks; one real deck verified, two untested.
+- **Also done (2026-12-05):** backup/restore
+  (one zip), live-tile rules with SVG icons and tint, resting look, stale tiles
+  and live states kept across restarts, the incoming-ids list, `lan.allow`,
+  built-in actions (page, back, brightness, open), long press, toggle keys,
+  idle dimming, a built-in icon set, the GUI colour picker and draft preview,
+  `sd-client`, the herdr plugin install/connect flow, and
+  `integrations/template`. See CHANGELOG.md.
 - **Roadmap (asked for, not started).**
   - Built-in pollers: the daemon fetches a URL every N s, takes a value from the JSON
     by path, and drives a live tile (outbound only; the network still can't trigger
@@ -324,18 +373,18 @@ what you see is what the daemon has.
 ## 9. Non-goals (v1)
 
 - Stream Deck `+` / Pedal LCD strips, encoders, touchpoints (opendeck does these;
-  our `Kind` enum reserves the variants).
+  a new model means a new `Kind` variant).
 - Plugins / property-inspector compatibility with Elgato's ecosystem.
 - Profiles that auto-switch on app focus (post-MVP; the `application_watcher` in
   opendeck is the reference).
 - In-app account/auth beyond bearer tokens; mTLS.
-- Multi-device (code keeps `Vec<Device>` so it's additive).
 
 ## 10. Decisions & open questions for Nick
 
 1. ~~GUI toolkit~~ — **resolved: iced** (Nick).
-2. **Pure Rust strictness**: confirmed — own protocol on `nusb`/`hid`, with the
-   documented hidapi fallback only if M0 forces it.
+2. **Pure Rust strictness**: confirmed — own protocol on `async-hid` (chosen at
+   M0), with the documented hidapi fallback only if Nick signs off. `ring`
+   (rustls, outbound HTTPS actions only) is the one accepted exception.
 3. ~~Which deck~~: **resolved: Stream Deck MK.2 (`0fd9:00a5`)** on Nick's Windows
    workstation (2026-12-04). M0 runs there, so Windows is the first platform
    proven rather than Linux.

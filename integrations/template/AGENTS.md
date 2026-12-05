@@ -21,7 +21,8 @@ with a bearer token. No TLS in v1, so it's for a trusted LAN.
 
 ### Push: `POST /api/v1/tiles/<tile-id>/state`
 
-Headers: `Authorization: Bearer <token>`, `Content-Type: application/json`.
+Headers: `Authorization: Bearer <token>` (or `X-StreamDeck-Token: <token>`),
+`Content-Type: application/json`.
 Body (every field optional; **unknown fields are rejected**):
 
 ```json
@@ -40,7 +41,7 @@ Body (every field optional; **unknown fields are rejected**):
 |---|---|---|
 | `title` | string | ≤ 64 chars; big text at the top |
 | `lines` | array of `{text, color?}` | ≤ 4 lines, each ≤ 64 chars; keys are small: 2 short lines read best |
-| `value` | number or string | ≤ 64 chars if a string. **The machine-readable state.** The deck owner's colour rules match on it (e.g. `> 50` → red). Always send it. |
+| `value` | number or string | ≤ 64 chars if a string. **The machine-readable state.** The deck owner's colour rules match on it (exact value, regex, or a number range such as 50 or more → red). Always send it. |
 | `progress` | number | 0.0–1.0, a bar along the bottom |
 | `bg`, `fg` | `"#rrggbb"` | background and text colour (exactly 6 hex digits) |
 | `image` | base64 string | ≤ 2,000,000 chars; drawn to fill the key (first frame of a GIF). Usually leave it out: the owner can pick an icon on the deck |
@@ -57,13 +58,13 @@ Responses: `204` ok (no body). Errors have a JSON body `{"error": "…"}`:
 | 403 | token's scope doesn't cover this id, or this machine isn't on the deck's allow list | log clearly; retry later |
 | 413 | body over 2 MiB | bug |
 | 422 | body invalid (unknown field, too long, bad colour…) | bug: the error says which |
-| 429 | over the rate limit (4/s per tile, bursts of 8) | slow down; you're pushing too often |
+| 429 | over the rate limit (4/s per tile, bursts of 8), or the daemon already holds 256 other tile ids | slow down; you're pushing too often (or too many distinct ids) |
 | connection refused / timeout | deck machine off, daemon stopped, firewall | normal; retry later, quietly |
 
-### Also available (same token)
+### Also available
 
 - `GET /api/v1/status` (no token needed): `{"version", "device_connected", "key_count", "uptime_secs"}`. Good for a "test connection" button.
-- `GET /api/v1/tiles`: the live tiles your token may push to that are on a key: `[{"id", "key"}]`.
+- `GET /api/v1/tiles` (token needed): the live tiles your token may push to that are on a key: `[{"id", "key"}]`.
 
 ### Tile ids and tokens
 
@@ -108,8 +109,9 @@ Responses: `204` ok (no body). Errors have a JSON body `{"error": "…"}`:
 9. **Keep it small.** Use the project's existing HTTP client. Don't add a
    dependency just for this. In Rust, the `sd-client` crate in this repo is a
    ready client.
-10. **Text fits a 72-pixel key.** Title ≤ ~8 chars, lines ≤ ~10 chars read
-    well. Truncate yourself rather than sending 64-char lines.
+10. **Text fits a 72-pixel key** (the MK.2; the XL's are 96, the Mini's 80).
+    Title ≤ ~8 chars, lines ≤ ~10 chars read well. Truncate yourself rather
+    than sending 64-char lines.
 
 ## Steps
 

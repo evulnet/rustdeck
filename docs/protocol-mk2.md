@@ -12,7 +12,7 @@ on that device; anything else is still unverified.
 |---|---|---|
 | VID:PID | `0fd9:00a5`, product string "Stream Deck MK.2" | **verified** |
 | HID top-level collection | usage page `0x000c`, usage `0x0001` (Consumer Control) | **verified** |
-| Other MK.2 PID | `0x0080` (commonly documented) | unverified |
+| Other MK.2 PIDs | `0x0080` (commonly documented), `0x00b9` | unverified |
 | Keys | 15, 5 cols × 3 rows, index 0 top-left, row-major | **verified** |
 | Key image | 72×72 JPEG, rotated 180° before encoding | **verified** |
 
