@@ -10,7 +10,7 @@ full workspace tests + secret scan) must be green before any push or handoff.
 Browser tier: N/A, there's no web UI. The iced GUI is covered by unit tests (form,
 crop math), daemon IPC tests, and headless screenshots under Xvfb (below);
 mouse interaction (crop drag/zoom, file drop) needs a manual check after any change
-to it (last verified by Nick on Windows, 2026-12-05).
+to it.
 Hardware tier needs a physical deck: `STREAMDECK_HW_TEST=1 cargo test -p sd-hw`
 — a skip is not a pass; run it on the box that has the deck before calling
 `sd-hw` done.
