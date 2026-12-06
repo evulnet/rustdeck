@@ -261,6 +261,8 @@ async fn decks_are_listed_named_and_addressed() {
         assert!(ok, "{err}");
         let (ok, _, err) = cli(&h, &["decks", "forget", "Right"]);
         assert!(!ok && err.contains("plugged in"), "{err}");
+        let (ok, out, err) = cli(&h, &["decks", "forget", "--unplugged"]);
+        assert!(ok && out.contains("nothing to forget"), "{out}{err}");
 
         let (ok, out, err) = cli(
             &h,

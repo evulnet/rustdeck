@@ -220,7 +220,15 @@ enum DecksCmd {
     /// Name a deck (or, with no name, clear it). Names work wherever a deck id does.
     Rename { deck: String, name: Option<String> },
     /// Forget an unplugged deck: which profile it showed, and its name.
-    Forget { deck: String },
+    /// `--unplugged` forgets every deck that isn't attached (handy for one
+    /// with an id you can't type).
+    #[command(group(clap::ArgGroup::new("which").required(true)))]
+    Forget {
+        #[arg(group = "which")]
+        deck: Option<String>,
+        #[arg(long, group = "which")]
+        unplugged: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -939,8 +947,24 @@ fn decks(c: DecksCmd) -> Result<(), String> {
         DecksCmd::Rename { deck, name } => {
             plain(IpcRequest::RenameDeck { deck, name })?;
         }
-        DecksCmd::Forget { deck } => {
+        DecksCmd::Forget {
+            deck: Some(deck), ..
+        } => {
             plain(IpcRequest::ForgetDeck { deck })?;
+        }
+        DecksCmd::Forget { deck: None, .. } => {
+            let decks = match plain(IpcRequest::ListDecks)? {
+                IpcResponse::Decks { decks } => decks,
+                r => return Err(format!("unexpected reply {r:?}")),
+            };
+            let gone: Vec<_> = decks.into_iter().filter(|d| !d.connected).collect();
+            if gone.is_empty() {
+                println!("every known deck is attached; nothing to forget");
+            }
+            for d in gone {
+                plain(IpcRequest::ForgetDeck { deck: d.id.clone() })?;
+                println!("forgot {} ({})", d.label(), d.model);
+            }
         }
     }
     Ok(())

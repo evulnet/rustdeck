@@ -85,7 +85,10 @@ already noticed some other way doesn't keep the key yellow all day, the bridge
 treats a "done" older than `done_fades_after_secs` (default 600, i.e. 10
 minutes) as idle. A new finish in the same pane is yellow again. Set it in
 `herdr-bridge.toml`, or `setup --done-fades-after <secs>`; `0` keeps it yellow
-until herdr clears it.
+until herdr clears it. The bridge saves when it first saw each "done"
+(`<rustdeck data>/herdr-done-ages.json`), so a reboot or a restarted herdr
+doesn't make an old finish yellow again. Plugins installed before 2026-12-05
+lack the fade: `herdr plugin update` (then restart herdr) to get it.
 
 ## Day to day
 

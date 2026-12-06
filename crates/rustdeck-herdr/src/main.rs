@@ -96,7 +96,11 @@ impl Config {
         let s = match herdr_agents() {
             Ok(mut a) => {
                 let after = Duration::from_secs(self.done_fades_after_secs);
-                ages.fade(&mut a, Instant::now(), after);
+                if ages.fade(&mut a, std::time::SystemTime::now(), after) {
+                    if let Err(e) = ages.save(&ages_file()) {
+                        eprintln!("saving done ages: {e}");
+                    }
+                }
                 summarize(&a)
             }
             Err(e) => offline(&e),
@@ -115,6 +119,14 @@ fn paths() -> Paths {
 
 fn config_file() -> PathBuf {
     paths().config.join("herdr-bridge.toml")
+}
+
+/// When each "done" was first seen, kept across restarts (and reboots, so
+/// not in the runtime dir).
+fn ages_file() -> PathBuf {
+    let dir = paths().data;
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("herdr-done-ages.json")
 }
 
 fn runtime_file(name: &str) -> PathBuf {
@@ -365,7 +377,7 @@ fn run() -> Result<(), String> {
     let client = LanClient::new(&cfg.url, Some(cfg.token.clone()))?;
     eprintln!("rustdeck-herdr: {} -> {}", cfg.tile, cfg.url);
     let mut last: Option<(TileState, Instant)> = None;
-    let mut ages = DoneAges::default();
+    let mut ages = DoneAges::load(&ages_file());
     loop {
         let state = cfg.state(&mut ages);
         let due = match &last {

@@ -158,7 +158,9 @@ Plug in as many decks as you like. Each one is remembered by its hardware id
 (the USB serial), shows its own profile and gets it back whenever it's plugged
 in again, on any port. In the GUI, pick the deck at the top of the window and
 name it under Settings → Decks. In the CLI, `streamdeck-cli decks list`,
-`decks rename <deck> <name>` and `decks forget <deck>` manage them, and
+`decks rename <deck> <name>` and `decks forget <deck>` (or `--unplugged`
+for every deck that isn't attached; the GUI has a Forget button per unplugged
+deck) manage them, and
 `--deck <id or name>` (or `RUSTDECK_DECK`) points any other command at one
 deck, e.g. `streamdeck-cli --deck left profile switch work`. Live tiles
 are shared: a push shows on every deck whose profile has that tile.

@@ -31,7 +31,23 @@ pub struct FoundDeck {
     pub usage_page: u16,
     pub usage_id: u16,
     pub serial_number: Option<String>,
+    /// The OS device path, stable while it stays on the same port.
+    pub path: String,
+    /// The id came from a serial that looks garbled (see [`plausible_serial`]):
+    /// worth reading again before trusting it.
+    pub doubtful: bool,
     device: Device,
+}
+
+/// Whether `s` looks like a real Stream Deck serial: ASCII letters, digits,
+/// `-` or `_`. Seen on Windows: a read while the deck was waking up gave
+/// every other character as garbage (`A7FϸA4͈1…`), which would otherwise
+/// register the deck again as a new one.
+pub fn plausible_serial(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn io(e: impl std::fmt::Display) -> TransportError {
@@ -52,9 +68,11 @@ pub fn enumerate() -> Result<Vec<FoundDeck>, TransportError> {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                let path = format!("{:?}", d.id);
+                let doubtful = serial.is_some_and(|s| !plausible_serial(s));
                 let id = match serial {
                     Some(s) => s.to_string(),
-                    None => format!("path:{:?}", d.id),
+                    None => format!("path:{path}"),
                 };
                 Some(FoundDeck {
                     id,
@@ -65,6 +83,8 @@ pub fn enumerate() -> Result<Vec<FoundDeck>, TransportError> {
                     usage_page: d.usage_page,
                     usage_id: d.usage_id,
                     serial_number: d.serial_number.clone(),
+                    path,
+                    doubtful,
                     device: d,
                 })
             })
@@ -146,5 +166,19 @@ impl Transport for HidTransport {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(TransportError::Disconnected),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plausible_serial;
+
+    #[test]
+    fn garbled_serials_are_spotted() {
+        assert!(plausible_serial("A7FZA6421J34P8"));
+        assert!(plausible_serial("CL12-K_3"));
+        assert!(!plausible_serial("A7F\u{3f8}A4\u{348}1\u{203}3"));
+        assert!(!plausible_serial(""));
+        assert!(!plausible_serial("has space"));
     }
 }

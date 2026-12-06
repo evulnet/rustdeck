@@ -58,11 +58,26 @@ pub trait Connector: Send + 'static {
 #[derive(Default)]
 pub struct HidConnector {
     found: Vec<sd_hw::hid::FoundDeck>,
+    /// Scans in a row that saw a garbled serial, by OS path.
+    doubts: std::collections::HashMap<String, u32>,
 }
+
+/// Scans (2 s apart) a garbled-looking serial is re-read before it's
+/// accepted anyway (a deck may really have an odd serial).
+const DOUBT_SCANS: u32 = 5;
 
 impl Connector for HidConnector {
     fn scan(&mut self) -> Vec<(String, Kind)> {
         self.found = sd_hw::hid::enumerate().unwrap_or_default();
+        let found = std::mem::take(&mut self.found);
+        let (keep, doubts) = admit(found, &self.doubts, |f| (f.path.clone(), f.doubtful));
+        for (path, n) in &doubts {
+            if *n == 1 {
+                eprintln!("deck at {path}: serial looks garbled; reading it again");
+            }
+        }
+        self.doubts = doubts;
+        self.found = keep;
         self.found.iter().map(|f| (f.id.clone(), f.kind)).collect()
     }
 
@@ -76,6 +91,30 @@ impl Connector for HidConnector {
             }
         }
     }
+}
+
+/// Which of `found` to use this scan: a deck whose serial looks garbled
+/// waits up to [`DOUBT_SCANS`] scans for a clean read. Returns them and the
+/// new per-path doubt counts.
+fn admit<T>(
+    found: Vec<T>,
+    doubts: &std::collections::HashMap<String, u32>,
+    info: impl Fn(&T) -> (String, bool),
+) -> (Vec<T>, std::collections::HashMap<String, u32>) {
+    let mut next = std::collections::HashMap::new();
+    let keep = found
+        .into_iter()
+        .filter(|f| {
+            let (path, doubtful) = info(f);
+            if !doubtful {
+                return true;
+            }
+            let n = doubts.get(&path).copied().unwrap_or(0) + 1;
+            next.insert(path, n);
+            n > DOUBT_SCANS
+        })
+        .collect();
+    (keep, next)
 }
 
 /// Simulated decks (tests, `--mock`), attached while not
@@ -310,6 +349,26 @@ fn run_connected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_garbled_serial_waits_for_a_clean_read_then_is_accepted_anyway() {
+        let mut doubts = std::collections::HashMap::new();
+        let scan = |doubts: &std::collections::HashMap<String, u32>, garbled: bool| {
+            admit(vec![("good", false), ("odd", garbled)], doubts, |(p, d)| {
+                (p.to_string(), *d)
+            })
+        };
+        for _ in 0..DOUBT_SCANS {
+            let (keep, next) = scan(&doubts, true);
+            assert_eq!(keep.len(), 1, "only the clean deck");
+            doubts = next;
+        }
+        let (keep, _) = scan(&doubts, true);
+        assert_eq!(keep.len(), 2, "a deck that always reads odd still connects");
+        let (keep, next) = scan(&doubts, false);
+        assert_eq!(keep.len(), 2);
+        assert!(next.is_empty(), "a clean read resets the count");
+    }
     use sd_hw::mock::MockTransport;
 
     /// Ten distinct fake frames (the device thread only frames the bytes).

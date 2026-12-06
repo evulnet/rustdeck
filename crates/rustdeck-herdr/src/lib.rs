@@ -219,17 +219,37 @@ pub fn offline(reason: &str) -> TileState {
 /// When each "done" first showed up, so a finish nobody looked at can fade.
 /// Keyed by pane and completion number: a new finish starts a new timer.
 #[derive(Debug, Default)]
-pub struct DoneAges(std::collections::HashMap<String, std::time::Instant>);
+pub struct DoneAges(std::collections::BTreeMap<String, u64>);
 
 impl DoneAges {
+    /// Saved ages (pane#completion → unix seconds first seen done), so a
+    /// restarted bridge doesn't show an old finish as new. Missing or bad
+    /// file: start empty.
+    pub fn load(path: &std::path::Path) -> DoneAges {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .map(DoneAges)
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        std::fs::write(path, serde_json::to_string(&self.0)?)
+    }
+
     /// Treat agents that have been `done` for `after` or longer as `idle`, so
     /// the key goes back to green. `after` of zero: never fade.
     pub fn fade(
         &mut self,
         agents: &mut [Agent],
-        now: std::time::Instant,
+        now: std::time::SystemTime,
         after: std::time::Duration,
-    ) {
+    ) -> bool {
+        let now = now
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let before = self.0.clone();
         let mut live = std::collections::HashSet::new();
         for a in agents.iter_mut().filter(|a| a.agent_status == "done") {
             let key = format!(
@@ -239,11 +259,12 @@ impl DoneAges {
             );
             let since = *self.0.entry(key.clone()).or_insert(now);
             live.insert(key);
-            if !after.is_zero() && now.duration_since(since) >= after {
+            if !after.is_zero() && now.saturating_sub(since) >= after.as_secs() {
                 a.agent_status = "idle".into();
             }
         }
         self.0.retain(|k, _| live.contains(k));
+        self.0 != before
     }
 }
 
@@ -300,7 +321,7 @@ mod tests {
 
     #[test]
     fn a_done_nobody_looked_at_fades_to_idle_and_a_new_one_starts_over() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let agent = |seq: u64| Agent {
             agent: "claude".into(),
             agent_status: "done".into(),
@@ -310,7 +331,7 @@ mod tests {
             completion_seq: Some(seq),
         };
         let mut ages = DoneAges::default();
-        let t0 = Instant::now();
+        let t0 = std::time::SystemTime::now();
         let ten = Duration::from_secs(600);
         let mut a = vec![agent(1)];
         ages.fade(&mut a, t0, ten);
@@ -418,5 +439,41 @@ mod tests {
         let s = offline("No such file or directory (os error 2)");
         assert_eq!(s.bg, Some(GREY));
         s.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ages_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn a_restarted_bridge_remembers_when_it_first_saw_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ages.json");
+        let agent = || Agent {
+            agent: "claude".into(),
+            agent_status: "done".into(),
+            pane_id: Some("w1:p1".into()),
+            completion_seq: Some(7),
+            ..serde_json::from_str(r#"{"agent":"x","agent_status":"idle"}"#).unwrap()
+        };
+        let t0 = SystemTime::now();
+        let ten = Duration::from_secs(600);
+        let mut ages = DoneAges::load(&file);
+        let mut a = vec![agent()];
+        assert!(
+            ages.fade(&mut a, t0, ten),
+            "a new done is a change worth saving"
+        );
+        ages.save(&file).unwrap();
+        // Restart 11 minutes later: already faded.
+        let mut ages = DoneAges::load(&file);
+        let mut a = vec![agent()];
+        assert!(!ages.fade(&mut a, t0 + Duration::from_secs(660), ten));
+        assert_eq!(a[0].agent_status, "idle");
+        // A broken file just starts over.
+        std::fs::write(&file, "nope").unwrap();
+        assert_eq!(DoneAges::load(&file).0.len(), 0);
     }
 }

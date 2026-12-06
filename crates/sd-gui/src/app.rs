@@ -2468,8 +2468,9 @@ impl App {
                     .into(),
                 },
                 Tab::Live => self.view_live(),
-                Tab::Tokens => self.view_tokens(),
-                Tab::Settings => self.view_settings(),
+                // Long pages: scroll rather than cut off what's below the window.
+                Tab::Tokens => scrollable(self.view_tokens()).height(Length::Fill).into(),
+                Tab::Settings => scrollable(self.view_settings()).height(Length::Fill).into(),
             }
         };
         // Messages sit in a bar at the bottom so they never push the page down.

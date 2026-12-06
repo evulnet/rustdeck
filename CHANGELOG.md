@@ -23,6 +23,9 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
 - Stream Deck XL (32 keys, 96 px JPEG) and Mini (6 keys, 80 px BMP, gen-1
   reports), not yet run on hardware; the daemon warns when one connects. Notes
   in docs/protocol-models.md.
+- A serial number that reads back garbled (seen once on Windows: every other
+  character junk) is read again on the next scans instead of registering the
+  deck as a new one; after 5 scans (10 s) it's accepted as is.
 
 ### Config and rendering (`sd-proto`, `sd-config`, `sd-render`)
 
@@ -150,6 +153,8 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   colour, rendered the way the deck draws it.
 - Status messages sit in a bar at the bottom and clear after 10 s (progress
   messages stay until done).
+- The Settings and Tokens pages scroll; before, anything below the window
+  (Sources, Backup, Profiles) was cut off.
 - Dev hooks for headless screenshots: `RUSTDECK_UI_SCREENSHOT`, `_TAB`, `_KEY`,
   `_IMAGE`, `_PICKER`, `_ICONS`, `_SIZE`.
 
@@ -164,6 +169,7 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
 - `autostart enable|disable|status`: per-user login entry (Windows Run key,
   systemd user unit, macOS LaunchAgent).
 - `decks list|rename|forget`, and a global `--deck` / `RUSTDECK_DECK`.
+  `decks forget --unplugged` forgets every deck that isn't attached.
 - `asset icons` and `asset add --icon <name>`.
 - `live`: every live id pushed or shown, with when, which token, which keys,
   and stale marks.
@@ -194,7 +200,9 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   (`herdr.<host>`).
 - herdr: an unattended "done" (yellow) turns back to green after
   `done_fades_after_secs` (default 600; 0 = never; `setup --done-fades-after`).
-  A new finish in the same pane is yellow again.
+  A new finish in the same pane is yellow again. When each "done" was first
+  seen is saved (`<data>/herdr-done-ages.json`), so a restarted bridge doesn't
+  show an old finish as new for another 10 minutes.
 - herdr plugin build finds cargo in `~/.cargo/bin` (herdr's server runs with a
   bare PATH). When Rust or a C linker is missing it prints the install commands
   for that OS (apt, dnf, pacman, zypper, apk, macOS, winget).
