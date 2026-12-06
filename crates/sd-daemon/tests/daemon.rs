@@ -9,7 +9,6 @@ use sd_config::Paths;
 use sd_daemon::{start, IpcMode, Options, Running};
 use sd_hw::mock::MockTransport;
 use sd_proto::ipc::{DaemonSettings, IpcRequest as Q, IpcResponse as R};
-#[cfg(unix)]
 use sd_proto::Action;
 use sd_proto::{Color, Content, Label, Profile, ProfileName, Tile, TileId, TileState};
 
@@ -1626,4 +1625,114 @@ async fn a_library_look_draws_the_tile_and_edits_repaint_it() {
     .await;
     // Classic layout with no title or value: the middle is background.
     wait_px([0, 0, 0]).await;
+}
+
+/// integrations/sysmon/sysmon.sh pushes over the real LAN API, with the same
+/// field names (and lines) the built-in CPU, memory and disk sources send.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sysmon_script_pushes_what_the_builtin_sources_do() {
+    use sd_daemon::sources::{system_state, Reading};
+    let h = harness().await;
+    let token = h.token("sysmon", &["sys.test.*"]).await;
+    let tok_file = h._dir.path().join("sysmon.token");
+    std::fs::write(&tok_file, format!("{token}\n")).unwrap();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../integrations/sysmon/sysmon.sh");
+    let url = h.lan().trim_end_matches("/api/v1").to_string();
+    let out = tokio::process::Command::new("sh")
+        .arg(&script)
+        .env("RUSTDECK_URL", &url)
+        .env("RUSTDECK_TOKEN_FILE", &tok_file)
+        .env("SYSMON_PREFIX", "sys.test")
+        .env("SYSMON_DISKS", "/ /tmp")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "sysmon.sh failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let core = h.running.as_ref().unwrap().daemon.clone();
+    let got = |id: &str| {
+        core.core()
+            .live
+            .get(&TileId::new(id).unwrap())
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} wasn't pushed"))
+    };
+    let builtin = |kind: sd_proto::SourceKind, r: Reading| {
+        system_state(
+            &sd_proto::Source {
+                tile: TileId::new("x").unwrap(),
+                kind,
+                title: None,
+                every_secs: None,
+            },
+            r,
+        )
+    };
+    let names = |s: &TileState| s.fields.keys().cloned().collect::<Vec<_>>();
+    for (id, want) in [
+        (
+            "sys.test.cpu",
+            builtin(sd_proto::SourceKind::Cpu, Reading::Cpu { percent: 50.0 }),
+        ),
+        (
+            "sys.test.mem",
+            builtin(
+                sd_proto::SourceKind::Memory,
+                Reading::Memory {
+                    used: 1 << 30,
+                    total: 1 << 32,
+                },
+            ),
+        ),
+        (
+            "sys.test.disk",
+            builtin(
+                sd_proto::SourceKind::Disk { path: None },
+                Reading::Disk {
+                    free: 1 << 30,
+                    total: 1 << 32,
+                },
+            ),
+        ),
+        (
+            "sys.test.disk-tmp",
+            builtin(
+                sd_proto::SourceKind::Disk { path: None },
+                Reading::Disk {
+                    free: 1 << 30,
+                    total: 1 << 32,
+                },
+            ),
+        ),
+    ] {
+        let s = got(id);
+        assert_eq!(names(&s), names(&want), "{id}: field names");
+        assert_eq!(s.lines.len(), want.lines.len(), "{id}: lines");
+        assert!(
+            s.value.as_ref().and_then(|v| v.as_number()).is_some(),
+            "{id}: value"
+        );
+        assert!(s.progress.is_some(), "{id}: progress");
+        if id != "sys.test.disk-tmp" {
+            assert_eq!(s.title, want.title, "{id}: title");
+        }
+    }
+    // A token scoped elsewhere is refused, and the script says why.
+    let other = h.token("other", &["nas.*"]).await;
+    let out = tokio::process::Command::new("sh")
+        .arg(&script)
+        .env("RUSTDECK_URL", &url)
+        .env("RUSTDECK_TOKEN", &other)
+        .env("SYSMON_PREFIX", "sys.test")
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("scope"), "{err}");
 }

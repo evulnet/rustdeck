@@ -399,7 +399,7 @@ what you see is what the daemon has.
      `.toml`).
   3. **Command source** (done 2026-12-06): argv every N s, no shell unless asked, timeout,
      output cap, JSON or text extraction like HTTP. Local config only.
-  4. **Remote system monitors** (`integrations/sysmon`): small scripts for
+  4. **Remote system monitors** (`integrations/sysmon`, done 2026-12-06): small scripts for
      other machines (Linux shell over `/proc` and `df`, Windows PowerShell)
      that push the same field names the built-in CPU/memory/disk sources use,
      so the same looks and rules style them; run from cron, a systemd timer

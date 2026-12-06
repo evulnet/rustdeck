@@ -125,6 +125,13 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   on Windows. A non-zero exit shows `"error"` and the first stderr line.
   Local config only, like every source. The first line of a non-JSON HTTP
   reply is now a number when it reads as one.
+- `integrations/sysmon` (M7 step 4): `sysmon.sh` (Linux) and `sysmon.ps1`
+  (Windows) push another machine's CPU, memory and disk use as
+  `sys.<host>.cpu|mem|disk`, with the same fields, lines and titles as the
+  built-in sources, so the `meter` and `disk` looks and the same rules fit.
+  Cron, systemd timer and Task Scheduler recipes in its README. The shell
+  script is tested against a real daemon; the PowerShell one hasn't run on
+  Windows yet.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).

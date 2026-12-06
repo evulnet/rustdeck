@@ -52,6 +52,8 @@ crates/rustdeck-tray/ Windows tray app hosting the daemon (win.rs; type-check he
                       --target x86_64-pc-windows-msvc --no-default-features, since ring won't build)
 crates/rustdeck-herdr/ herdr bridge: example LAN client (binary rustdeck-herdr)
 integrations/herdr/   herdr plugin manifest, build.sh / build.ps1, README
+integrations/sysmon/  sysmon.sh / sysmon.ps1: push another machine's CPU/memory/disk with the
+                      built-in sources' field names (keep them in step with sources.rs)
 integrations/template/ AGENTS.md brief + examples for other projects' integrations
                       (an API contract: keep it in step with sd-proto and lan.rs)
 udev/                 70-streamdeck.rules (uaccess; must sort before 73-seat-late)
@@ -184,6 +186,10 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   unit and the macOS LaunchAgent have never run on a real machine.
 - winget: CI, the draft-release workflow and the manifests exist; no release
   has been cut yet.
+- `integrations/sysmon/sysmon.ps1` has never run on Windows (no PowerShell
+  on the Linux dev box); `sysmon.sh` is covered by a daemon test.
+- Command sources on Windows (`cmd /C`, the hidden console window) are
+  untested; the Linux path is covered by tests.
 - Dropping an image onto the key under the cursor works on Windows only; other
   OSes ask which key (winit 0.30 gives no drop position).
 

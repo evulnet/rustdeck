@@ -24,6 +24,10 @@ real hardware yet.
   Start at login, and opens the GUI.
 - `rustdeck-herdr`: an example client. A key goes green, yellow or red when a
   [herdr](https://herdr.dev) agent needs you (`integrations/herdr`).
+- `integrations/sysmon`: scripts (Linux shell, Windows PowerShell) that push
+  another machine's CPU, memory and disk use with the same values as the
+  built-in sources, so they look and colour the same; run from cron, a
+  systemd timer or Task Scheduler.
 - A template for your own project's key (`integrations/template`): point a
   coding agent in that project at its `AGENTS.md` and it builds the
   integration, testing against a stand-in daemon that checks pushes like the
