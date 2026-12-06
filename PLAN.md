@@ -414,16 +414,18 @@ what you see is what the daemon has.
      memory (not saved). Built-in look `graph`.
 - **Before 1.0** (Nick, 2026-12-06): tidy-up and review of M7 (done: review
   fixes, app.rs split into modules), a drag canvas for the look editor (done:
-  on the Looks tab's preview), profiles that switch on app focus, opt-in TLS
-  for the LAN API; then cut v1.0.
+  on the Looks tab's preview), profiles that switch on app focus (done:
+  `[focus]` rules, the `sd-focus` crate; Windows and X11), opt-in TLS for the
+  LAN API; then cut v1.0.
 
 ## 9. Non-goals (v1)
 
 - Stream Deck `+` / Pedal LCD strips, encoders, touchpoints (opendeck does these;
   a new model means a new `Kind` variant).
 - Plugins / property-inspector compatibility with Elgato's ecosystem.
-- Profiles that auto-switch on app focus (post-MVP; the `application_watcher` in
-  opendeck is the reference).
+- ~~Profiles that auto-switch on app focus~~ (done before 1.0, see above;
+  opendeck's `application_watcher` was read for the approach: poll the
+  focused window once a second, act on a change).
 - In-app account/auth beyond bearer tokens; mTLS.
 
 ## 10. Decisions & open questions for Nick

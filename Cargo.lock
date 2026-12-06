@@ -4264,6 +4264,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "sd-config",
+ "sd-focus",
  "sd-hw",
  "sd-proto",
  "sd-render",
@@ -4273,6 +4274,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "sd-focus"
+version = "0.1.0"
+dependencies = [
+ "sd-proto",
+ "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]

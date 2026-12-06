@@ -5,6 +5,7 @@
 pub mod api;
 pub mod cmdline;
 pub mod color;
+pub mod focus;
 pub mod ids;
 pub mod ipc;
 pub mod look;

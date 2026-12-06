@@ -577,3 +577,45 @@ fn only_the_first_file_of_a_drop_is_used() {
     let _ = a.update(Message::DragHover);
     assert!(!a.drop_taken);
 }
+
+#[test]
+fn app_rules_are_edited_in_the_settings_and_start_from_the_last_app() {
+    let mut a = app();
+    let _ = a.update(Message::Reply(
+        Reply::Settings,
+        Ok(R::Settings {
+            settings: DaemonSettings::default(),
+        }),
+    ));
+    let _ = a.update(Message::Reply(
+        Reply::Focus,
+        Ok(R::Focus {
+            supported: true,
+            current: Some("firefox".into()),
+            recent: vec!["firefox".into(), "obs64".into()],
+        }),
+    ));
+    let _ = a.update(Message::FocusAdd);
+    let _ = a.update(Message::FocusAdd);
+    let rules = |a: &App| a.settings.as_ref().unwrap().focus.rules.clone();
+    assert_eq!(rules(&a)[0].app, "firefox");
+    let _ = a.update(Message::FocusApp(1, "obs64".into()));
+    let _ = a.update(Message::FocusDeck(1, DeckPick(Some("Left".into()))));
+    let _ = a.update(Message::FocusRemove(0));
+    let r = rules(&a);
+    assert_eq!(r.len(), 1);
+    assert_eq!(
+        (r[0].app.as_str(), r[0].deck.as_deref()),
+        ("obs64", Some("Left"))
+    );
+    let _ = a.update(Message::FocusFallback(FallbackPick(Some(
+        ProfileName::default(),
+    ))));
+    assert_eq!(
+        a.settings.as_ref().unwrap().focus.fallback,
+        Some(ProfileName::default())
+    );
+    // Out of range: ignored.
+    let _ = a.update(Message::FocusRemove(7));
+    assert_eq!(rules(&a).len(), 1);
+}

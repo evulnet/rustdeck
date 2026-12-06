@@ -1,0 +1,16 @@
+[package]
+name = "sd-focus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rustdeck: which app has the keyboard focus (for switching profiles by app)"
+
+[dependencies]
+sd-proto.workspace = true
+
+# Pure-Rust bindings only: the Win32 API on Windows, the X11 protocol on Linux.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false }

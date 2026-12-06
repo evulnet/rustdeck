@@ -323,6 +323,66 @@ async fn physical_press_runs_command_action() {
     ));
 }
 
+#[tokio::test]
+async fn the_focused_app_picks_the_profile() {
+    use sd_proto::focus::{FocusRule, FocusSettings};
+    let h = harness().await;
+    let active = || async {
+        match h.ipc(Q::Status).await {
+            R::Status { status } => status.active_profile.to_string(),
+            r => panic!("{r:?}"),
+        }
+    };
+    let name = |n: &str| ProfileName::new(n).unwrap();
+    h.ok(Q::PutProfile {
+        profile: Profile::new(ProfileName::default()),
+    })
+    .await;
+    h.ok(Q::PutProfile {
+        profile: Profile::new(name("stream")),
+    })
+    .await;
+    let R::Settings { mut settings } = h.ipc(Q::GetSettings).await else {
+        panic!()
+    };
+    settings.focus = FocusSettings {
+        rules: vec![FocusRule {
+            app: "OBS64.exe".into(),
+            profile: name("stream"),
+            deck: None,
+        }],
+        fallback: Some(name("nope")),
+    };
+    let R::Error { message } = h
+        .ipc(Q::PutSettings {
+            settings: settings.clone(),
+        })
+        .await
+    else {
+        panic!("a missing profile was taken")
+    };
+    assert!(message.contains("nope"), "{message}");
+    settings.focus.fallback = Some(ProfileName::default());
+    h.ok(Q::PutSettings { settings }).await;
+
+    let focus = |app: &str| Q::SimulateFocus { app: app.into() };
+    h.ok(focus("obs64")).await;
+    assert_eq!(active().await, "stream");
+    // Editing in rustdeck's own window leaves it.
+    h.ok(focus("streamdeck-ui")).await;
+    assert_eq!(active().await, "stream");
+    h.ok(focus("firefox")).await;
+    assert_eq!(active().await, ProfileName::default().to_string());
+    let R::Focus {
+        current, recent, ..
+    } = h.ipc(Q::GetFocus).await
+    else {
+        panic!()
+    };
+    assert_eq!(current.as_deref(), Some("firefox"));
+    assert_eq!(recent, ["firefox", "obs64"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn page_back_and_brightness_keys() {
     let h = harness().await;

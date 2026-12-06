@@ -128,6 +128,12 @@ enum Cmd {
     /// the clock, or this machine's CPU, memory or a disk (local).
     #[command(subcommand)]
     Source(SourceCmd),
+    /// Switch profiles by the app that has the focus (local; Windows, and
+    /// Linux on X11). With no subcommand, lists the rules and recent apps.
+    Focus {
+        #[command(subcommand)]
+        cmd: Option<FocusCmd>,
+    },
     /// Show or change idle dimming (local). With no options, shows it.
     Idle {
         /// Dim decks after this many seconds without a key press.
@@ -157,6 +163,26 @@ enum Cmd {
         enable: bool,
         #[arg(long)]
         disable: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum FocusCmd {
+    /// The rules, the fallback, and the apps focused lately.
+    List,
+    /// While APP has the focus, show PROFILE (on every deck, or only the
+    /// one `--deck` names). APP is the program's name without `.exe`, as
+    /// `focus list` shows it. Replaces a rule for the same app and deck.
+    Add { app: String, profile: String },
+    /// Drop APP's rule (for `--deck`'s deck, or the every-deck one).
+    Remove { app: String },
+    /// When an app no rule names gets the focus, show PROFILE; `--none`:
+    /// stay on whatever is showing.
+    Fallback {
+        #[arg(required_unless_present = "none")]
+        profile: Option<String>,
+        #[arg(long, conflicts_with = "profile")]
+        none: bool,
     },
 }
 
@@ -455,6 +481,7 @@ fn run(cli: Cli) -> Result<(), String> {
             r => return Err(format!("unexpected reply {r:?}")),
         },
         Cmd::Source(cmd) => source_cmd(cmd)?,
+        Cmd::Focus { cmd } => focus_cmd(cmd.unwrap_or(FocusCmd::List))?,
         Cmd::Idle { after, to, off } => {
             let mut s = match daemon(IpcRequest::GetSettings)? {
                 IpcResponse::Settings { settings } => settings,
@@ -1074,6 +1101,80 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn focus_cmd(cmd: FocusCmd) -> Result<(), String> {
+    use sd_proto::focus::{same_app, FocusRule};
+    let mut s = match daemon(IpcRequest::GetSettings)? {
+        IpcResponse::Settings { settings } => settings,
+        r => return Err(format!("unexpected reply {r:?}")),
+    };
+    let deck = DECK.get().cloned().flatten();
+    let profile = |p: &str| ProfileName::new(p).map_err(|e| e.to_string());
+    let same = |r: &FocusRule, app: &str| same_app(&r.app, app) && r.deck == deck;
+    match cmd {
+        FocusCmd::List => {
+            let f = &s.focus;
+            if f.rules.is_empty() {
+                println!("no app rules");
+            }
+            for r in &f.rules {
+                match &r.deck {
+                    Some(d) => println!("{} → {} (deck {d})", r.app, r.profile),
+                    None => println!("{} → {}", r.app, r.profile),
+                }
+            }
+            match &f.fallback {
+                Some(p) => println!("any other app → {p}"),
+                None => println!("any other app: no switch"),
+            }
+            if let IpcResponse::Focus {
+                supported,
+                current,
+                recent,
+            } = daemon(IpcRequest::GetFocus)?
+            {
+                if !supported {
+                    println!("(the daemon can't see which app has the focus here: it can on Windows and on Linux with X11, not with simulated decks)");
+                }
+                if let Some(c) = current {
+                    println!("focused now: {c}");
+                }
+                if !recent.is_empty() {
+                    println!("lately: {}", recent.join(", "));
+                }
+            }
+            return Ok(());
+        }
+        FocusCmd::Add { app, profile: p } => {
+            let rule = FocusRule {
+                app: app.trim().to_string(),
+                profile: profile(&p)?,
+                deck: deck.clone(),
+            };
+            match s.focus.rules.iter_mut().find(|r| same(r, &app)) {
+                Some(r) => *r = rule,
+                None => s.focus.rules.push(rule),
+            }
+        }
+        FocusCmd::Remove { app } => {
+            let before = s.focus.rules.len();
+            s.focus.rules.retain(|r| !same(r, &app));
+            if s.focus.rules.len() == before {
+                return Err(format!("no rule for {app}"));
+            }
+        }
+        FocusCmd::Fallback { profile: p, none } => {
+            s.focus.fallback = match (p, none) {
+                (_, true) | (None, _) => None,
+                (Some(p), false) => Some(profile(&p)?),
+            };
+        }
+    }
+    s.focus.validate()?;
+    daemon(IpcRequest::PutSettings { settings: s })?;
+    println!("saved");
+    Ok(())
 }
 
 fn source_cmd(cmd: SourceCmd) -> Result<(), String> {

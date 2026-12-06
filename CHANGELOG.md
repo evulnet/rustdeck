@@ -146,6 +146,13 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   built-in `meter` now turns `accent` yellow from 75 % and red from 90 %;
   `disk` from 80 % and 90 % used. A key's rules still apply after them. Dev
   hook `RUSTDECK_UI_LOOK` opens a look on the Looks tab.
+- Switching profiles by app (`[focus]` in settings): rules from the focused
+  app's program name to a profile, per deck or for all, and a fallback.
+  The daemon checks once a second (new crate `sd-focus`: Win32 on Windows,
+  X11 via x11rb on Linux; not Wayland or macOS yet) and switches only when
+  the focused app changes. GUI: Settings → Switch profiles by app (with the
+  apps focused lately); CLI: `streamdeck-cli focus`; IPC: `GetFocus`,
+  `SimulateFocus`.
 - Looks tab: drag elements on the preview to move them (the grabbed one is
   outlined, and marked in the element list); an icon moves both ways, a
   text's side sets its alignment. Not yet tried with a real mouse.

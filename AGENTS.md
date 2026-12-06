@@ -45,6 +45,8 @@ crates/sd-hw/         HID transport (async-hid) + report codec + model detection
                       (Kind) + MockTransport; m0_spike example; hw test tier
 crates/sd-daemon/     streamdeckd: device threads, tokio + axum LAN state API,
                       localhost IPC, press actions, live-state persistence
+crates/sd-focus/      which app has the focus (Win32 / X11), for switching profiles by
+                      app; type-check its Windows half with --target x86_64-pc-windows-msvc
 crates/sd-client/     small LAN API client (push-tile, herdr bridge); no device
                       or image code, so pushers build fast
 crates/sd-gui/        streamdeck-ui: iced. app.rs (state, messages, update) and app/:
@@ -199,6 +201,9 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   console window) are untested, and there a timeout kills only the program,
   not what it started (no job object yet); the Linux path is covered by
   tests, including the process-group kill.
+- Switching profiles by app: the logic is tested (SimulateFocus), but the
+  focus watcher itself (`sd-focus`) has never run on a real desktop, Windows
+  or X11.
 - Dropping an image onto the key under the cursor works on Windows only; other
   OSes ask which key (winit 0.30 gives no drop position).
 

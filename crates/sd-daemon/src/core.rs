@@ -161,6 +161,8 @@ pub struct Core {
     /// Each live tile's recent numeric readings, for graphs. In memory only:
     /// it starts empty after a restart.
     pub history: HashMap<TileId, Arc<sd_proto::state::History>>,
+    /// The focused app, for switching profiles by app.
+    pub focus: crate::focus::FocusState,
     /// When each live state arrived and who sent it.
     pub live_seen: HashMap<TileId, Seen>,
     /// Live states (or toggles) changed since they were last saved.
@@ -218,6 +220,7 @@ impl Core {
             decks,
             live,
             history: HashMap::new(),
+            focus: Default::default(),
             live_seen,
             live_dirty: false,
             toggled,
@@ -490,6 +493,30 @@ impl Core {
         let d = &mut self.decks[i];
         d.profile = profile;
         d.page_brightness = (keep != d.profile.brightness).then_some(keep);
+        Ok(())
+    }
+
+    /// Show deck `i` profile `name` because an app got the focus: like a
+    /// switch from the GUI (the profile's brightness, no way back), but what
+    /// a new deck starts on stays as it was.
+    pub fn focus_switch(&mut self, i: usize, name: &ProfileName) -> Result<(), String> {
+        let profile = match self.decks.iter().find(|d| d.profile.name == *name) {
+            Some(d) => d.profile.clone(),
+            None => self
+                .profiles
+                .load(name)
+                .map_err(|e| format!("profile {name}: {e}"))?,
+        };
+        let mut s = self.settings.clone();
+        let id = self.decks[i].id.clone();
+        if let Some(entry) = s.decks.get_mut(&id) {
+            entry.profile = name.clone();
+            self.save_settings(s).map_err(|e| e.to_string())?;
+        }
+        let d = &mut self.decks[i];
+        d.profile = profile;
+        d.page_brightness = None;
+        d.back.clear();
         Ok(())
     }
 
@@ -993,7 +1020,7 @@ impl Daemon {
 
     /// Send the deck's profile brightness to it.
     /// Also wakes a dimmed deck: a brightness change is activity.
-    fn send_brightness(&self, d: &mut DeckState) {
+    pub(crate) fn send_brightness(&self, d: &mut DeckState) {
         d.dimmed = false;
         d.last_active = Instant::now();
         self.device.send(&d.id, Command::Brightness(d.brightness()));
@@ -1573,6 +1600,21 @@ impl Daemon {
                         .unwrap_or_default(),
                 }
             }
+            IpcRequest::GetFocus => {
+                let c = self.core();
+                IpcResponse::Focus {
+                    supported: c.focus.supported,
+                    current: c.focus.current.clone(),
+                    recent: c.focus.recent.clone(),
+                }
+            }
+            IpcRequest::SimulateFocus { app } => {
+                if app.trim().is_empty() {
+                    return err("name the app");
+                }
+                self.on_focus(Some(app.trim().to_string()));
+                IpcResponse::Ok
+            }
             IpcRequest::GetSettings => IpcResponse::Settings {
                 settings: self.core().settings.clone(),
             },
@@ -1636,8 +1678,22 @@ impl Daemon {
                 if let Err(e) = check_sources(&s.sources) {
                     return err(e);
                 }
+                if let Err(e) = s.focus.validate() {
+                    return err(e);
+                }
                 s.lan.allow = s.lan.allow.iter().map(|a| a.trim().to_string()).collect();
                 let mut c = self.core();
+                let names = c.profiles.list().unwrap_or_default();
+                let missing = s
+                    .focus
+                    .rules
+                    .iter()
+                    .map(|r| &r.profile)
+                    .chain(&s.focus.fallback)
+                    .find(|p| !names.contains(p));
+                if let Some(p) = missing {
+                    return err(format!("app rules: there's no profile {p}"));
+                }
                 // Profiles and decks change only through their own requests.
                 s.active_profile = c.settings.active_profile.clone();
                 s.decks = c.settings.decks.clone();

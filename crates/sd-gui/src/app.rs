@@ -203,6 +203,8 @@ pub struct App {
     lib_preview: std::cell::RefCell<Option<(String, img::Handle)>>,
     /// Dragging elements on the Looks tab's preview.
     lib_canvas: Canvas,
+    /// What the daemon says about the focused app (Settings → by app).
+    focus_info: Option<FocusInfo>,
     /// The settings as the daemon last sent them, so source edits don't also
     /// save half-edited LAN settings.
     settings_saved: Option<DaemonSettings>,
@@ -278,6 +280,7 @@ pub enum Reply {
     /// The settings with the inspector's source change were saved: now
     /// take them as saved and save the profile.
     SourcesSaved(Box<(DaemonSettings, Profile, &'static str)>),
+    Focus,
     /// The inspector saved the key's look under this name (for that key).
     TileLookSaved(String, Option<u8>),
     /// A look was saved (by this name) or deleted: reload the library.
@@ -326,6 +329,36 @@ pub enum LibEdit {
     ExportTo(Option<PathBuf>),
     Import,
     ImportFrom(Option<PathBuf>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FocusInfo {
+    pub supported: bool,
+    pub current: Option<String>,
+    pub recent: Vec<String>,
+}
+
+/// An app rule's deck: one of them, or every deck (`None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckPick(pub Option<String>);
+
+impl std::fmt::Display for DeckPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.as_deref().unwrap_or("every deck"))
+    }
+}
+
+/// What to show when an app no rule names gets the focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackPick(pub Option<ProfileName>);
+
+impl std::fmt::Display for FallbackPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(p) => write!(f, "{p}"),
+            None => f.write_str("no switch"),
+        }
+    }
 }
 
 /// The look preview as a canvas: which element is picked, and a drag.
@@ -449,6 +482,13 @@ pub enum Message {
     LanAllow(String),
     IdleAfter(String),
     IdleTo(u8),
+    FocusApp(usize, String),
+    FocusProfile(usize, ProfileName),
+    FocusDeck(usize, DeckPick),
+    FocusAdd,
+    FocusRemove(usize),
+    FocusFallback(FallbackPick),
+    FocusRefresh,
     /// Go to key n on the Keys tab.
     ShowKey(u8),
     /// Where the selected live tile's values come from.
@@ -763,6 +803,7 @@ impl App {
             look_thumbs: Default::default(),
             lib_preview: Default::default(),
             lib_canvas: Canvas::default(),
+            focus_info: None,
             settings_saved: None,
             icons_for: None,
             icon_previews: Vec::new(),
@@ -834,6 +875,11 @@ impl App {
         Subscription::batch(subs)
     }
 
+    /// The app rules being edited (`None` before the settings load).
+    fn focus_rules(&mut self) -> Option<&mut Vec<sd_proto::focus::FocusRule>> {
+        self.settings.as_mut().map(|s| &mut s.focus.rules)
+    }
+
     fn reload_all(&self) -> Task<Message> {
         Task::batch([
             ask(Q::Status, Reply::Status),
@@ -843,6 +889,7 @@ impl App {
             ask(Q::GetSettings, Reply::Settings),
             ask(Q::ListProfiles, Reply::Profiles),
             ask(Q::ListLooks, Reply::Looks),
+            ask(Q::GetFocus, Reply::Focus),
         ])
     }
 
@@ -1559,6 +1606,55 @@ impl App {
                 self.tab = t;
                 if t == Tab::Live {
                     return ask(Q::ListLive, Reply::Live);
+                }
+                if t == Tab::Settings {
+                    return ask(Q::GetFocus, Reply::Focus);
+                }
+            }
+            Message::FocusRefresh => return ask(Q::GetFocus, Reply::Focus),
+            Message::FocusApp(i, a) => {
+                if let Some(r) = self.focus_rules().and_then(|rs| rs.get_mut(i)) {
+                    r.app = a;
+                }
+            }
+            Message::FocusProfile(i, p) => {
+                if let Some(r) = self.focus_rules().and_then(|rs| rs.get_mut(i)) {
+                    r.profile = p;
+                }
+            }
+            Message::FocusDeck(i, d) => {
+                if let Some(r) = self.focus_rules().and_then(|rs| rs.get_mut(i)) {
+                    r.deck = d.0;
+                }
+            }
+            Message::FocusAdd => {
+                // Start from the app focused last, and the profile showing.
+                let app = self
+                    .focus_info
+                    .as_ref()
+                    .and_then(|f| f.recent.first().cloned())
+                    .unwrap_or_default();
+                let profile = self
+                    .status
+                    .as_ref()
+                    .map(|s| s.active_profile.clone())
+                    .unwrap_or_default();
+                if let Some(rs) = self.focus_rules() {
+                    rs.push(sd_proto::focus::FocusRule {
+                        app,
+                        profile,
+                        deck: None,
+                    });
+                }
+            }
+            Message::FocusRemove(i) => {
+                if let Some(rs) = self.focus_rules().filter(|rs| i < rs.len()) {
+                    rs.remove(i);
+                }
+            }
+            Message::FocusFallback(p) => {
+                if let Some(s) = &mut self.settings {
+                    s.focus.fallback = p.0;
                 }
             }
             // Only reached with nothing unapplied (see `discards_edits`).

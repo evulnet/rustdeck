@@ -136,6 +136,20 @@ impl App {
                     }
                 }
             }
+            (
+                Reply::Focus,
+                R::Focus {
+                    supported,
+                    current,
+                    recent,
+                },
+            ) => {
+                self.focus_info = Some(FocusInfo {
+                    supported,
+                    current,
+                    recent,
+                })
+            }
             (Reply::LiveState(id), R::LiveState { state, history }) => {
                 self.live_state = state.map(|s| (id, s));
                 self.live_history = history;

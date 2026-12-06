@@ -273,6 +273,9 @@ impl App {
                 ))
                 .push(text("e.g. 5m or 1h; empty = never. After this long without a key press every deck dims; the next press only wakes it. Live pushes don't wake it.").size(12));
         }
+        if let Some(s) = &self.settings {
+            c = c.push(self.view_focus(s));
+        }
         if let Some(s) = &self.settings_saved {
             c = c.push(self.view_sources(s));
         }
@@ -421,5 +424,98 @@ impl App {
             c = c.push(r.push(button("Remove").on_press(Message::SrcRemove(i))));
         }
         c.into()
+    }
+}
+
+impl App {
+    /// Settings → Switch profiles by app.
+    fn view_focus<'a>(&'a self, s: &'a DaemonSettings) -> Element<'a, Message> {
+        let info = self.focus_info.clone().unwrap_or_default();
+        let mut c = column![
+            text("Switch profiles by app").size(18),
+            text("While an app has the focus, decks show the profile its rule names (the first that matches). Apps are named by their program, without .exe. Focusing rustdeck itself never switches.").size(12),
+        ]
+        .spacing(6);
+        if self.focus_info.is_some() && !info.supported {
+            c = c.push(
+                text("The daemon can't see which app has the focus here (it can on Windows and on Linux with X11, not with simulated decks), so the rules do nothing for now.")
+                    .size(12)
+                    .style(text::warning),
+            );
+        }
+        let mut decks = vec![DeckPick(None)];
+        if let Some(st) = &self.status {
+            decks.extend(
+                st.decks
+                    .iter()
+                    .map(|d| DeckPick(Some(d.name.clone().unwrap_or_else(|| d.id.clone())))),
+            );
+        }
+        for (i, r) in s.focus.rules.iter().enumerate() {
+            let mut deck_choices = decks.clone();
+            let mine = DeckPick(r.deck.clone());
+            if !deck_choices.contains(&mine) {
+                deck_choices.push(mine.clone());
+            }
+            c = c.push(
+                row![
+                    text_input("app", &r.app)
+                        .on_input(move |a| Message::FocusApp(i, a))
+                        .width(150),
+                    pick_list(info.recent.clone(), None::<String>, move |a| {
+                        Message::FocusApp(i, a)
+                    })
+                    .placeholder("recent…")
+                    .width(120),
+                    text("→").size(14),
+                    pick_list(self.profiles.clone(), Some(r.profile.clone()), move |p| {
+                        Message::FocusProfile(i, p)
+                    })
+                    .width(140),
+                    text("on").size(13),
+                    pick_list(deck_choices, Some(mine), move |d| Message::FocusDeck(i, d))
+                        .width(140),
+                    button(text("×").size(12)).on_press(Message::FocusRemove(i)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        let mut fallbacks = vec![FallbackPick(None)];
+        fallbacks.extend(self.profiles.iter().cloned().map(|p| FallbackPick(Some(p))));
+        c = c.push(
+            row![
+                button("+ App").on_press(Message::FocusAdd),
+                text("Any other app:").size(13),
+                pick_list(
+                    fallbacks,
+                    Some(FallbackPick(s.focus.fallback.clone())),
+                    Message::FocusFallback
+                )
+                .width(160),
+                button("Save").on_press(Message::SaveSettings),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        let now = match (&info.current, info.recent.is_empty()) {
+            (Some(a), _) => format!("Focused now: {a}."),
+            (None, true) => "No app focused yet.".into(),
+            (None, false) => String::new(),
+        };
+        let lately = if info.recent.is_empty() {
+            String::new()
+        } else {
+            format!(" Lately: {}.", info.recent.join(", "))
+        };
+        c.push(
+            row![
+                text(format!("{now}{lately}")).size(12),
+                button(text("↻").size(12)).on_press(Message::FocusRefresh),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .into()
     }
 }

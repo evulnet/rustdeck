@@ -15,6 +15,7 @@ path = "src/main.rs"
 sd-proto.workspace = true
 sd-config.workspace = true
 sd-render.workspace = true
+sd-focus.workspace = true
 sd-hw = { workspace = true, features = ["hid"] }
 tokio.workspace = true
 axum.workspace = true

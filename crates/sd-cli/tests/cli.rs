@@ -281,6 +281,21 @@ async fn decks_are_listed_named_and_addressed() {
         assert!(ok && out.contains("never"), "{out}");
         let (ok, out, _) = cli(&h, &["lan", "--allow-any"]);
         assert!(ok && out.contains("anywhere"), "{out}");
+
+        let (ok, _, err) = cli(&h, &["focus", "add", "obs64", "nope"]);
+        assert!(!ok && err.contains("no profile nope"), "{err}");
+        let (ok, _, err) = cli(&h, &["focus", "add", "obs64.exe", "default"]);
+        assert!(ok, "{err}");
+        let (ok, _, err) = cli(&h, &["focus", "fallback", "default"]);
+        assert!(ok, "{err}");
+        let (ok, out, err) = cli(&h, &["focus"]);
+        assert!(ok, "{err}");
+        assert!(out.contains("obs64.exe → default"), "{out}");
+        assert!(out.contains("any other app → default"), "{out}");
+        let (ok, _, err) = cli(&h, &["focus", "remove", "OBS64"]);
+        assert!(ok, "{err}");
+        let (ok, out, _) = cli(&h, &["focus", "list"]);
+        assert!(ok && out.contains("no app rules"), "{out}");
     })
     .await
     .unwrap();

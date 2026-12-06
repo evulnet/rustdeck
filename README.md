@@ -13,10 +13,10 @@ real hardware yet.
   GIFs, live tiles), runs press actions, and serves local IPC and the LAN API.
 - `streamdeck-ui`: an iced GUI with a key grid, inspector, crop/pan dialog, GIF
   trimming, rules editor, live-tile simulator and incoming list, tokens,
-  brightness, profiles, decks, idle dimming, built-in sources, LAN settings
-  and backup.
+  brightness, profiles, decks, idle dimming, built-in sources, switching
+  profiles by app, LAN settings and backup.
 - `streamdeck-cli`: `push-tile` and `remote-status` from any machine, plus
-  `status`, `live`, `token`, `asset`, `profile`, `decks`, `source`,
+  `status`, `live`, `token`, `asset`, `profile`, `decks`, `source`, `focus`,
   `brightness`, `idle`, `lan`, `backup`, `restore`, `autostart`, and `paint`,
   `reset` and
   `gif check|trim` for testing without the daemon.
@@ -303,6 +303,40 @@ background, label and action. Each press runs the current state's action and
 flips to the other; the daemon remembers the state across restarts. Toggles
 track presses only: rustdeck can't know whether the thing it toggled changed
 some other way.
+
+## Switching profiles by app
+
+Decks can follow the app you're using: while OBS has the focus they show
+your streaming profile, in the browser another. Settings → Switch profiles by
+app, or:
+
+```bash
+streamdeck-cli focus                         # rules, and the apps focused lately
+streamdeck-cli focus add obs64 stream        # every deck
+streamdeck-cli --deck Left focus add code dev  # only that deck
+streamdeck-cli focus fallback default        # any other app (or --none: stay)
+streamdeck-cli focus remove obs64
+```
+
+An app is named by its program, without `.exe` (`firefox`, `obs64`, `Code`),
+in any case; the GUI offers the ones focused lately. Rules are checked in
+order and the first that matches the app (and the deck) wins. The daemon
+looks once a second and switches only when the focused app changes, so a
+key or GUI switch holds until you move to another app; focusing rustdeck
+itself never switches. In `settings.toml`:
+
+```toml
+[focus]
+fallback = "default"
+[[focus.rules]]
+app = "obs64"
+profile = "stream"
+```
+
+It works on Windows and on Linux with X11 (the focused window's program,
+else its window class). Wayland has no common way to ask, and macOS isn't
+done yet; there the rules do nothing. A `--mock` daemon doesn't watch the
+real focus.
 
 ## Idle dimming
 

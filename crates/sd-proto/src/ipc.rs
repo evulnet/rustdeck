@@ -140,6 +140,12 @@ pub enum IpcRequest {
     ForgetDeck {
         deck: String,
     },
+    /// The focused app and the ones focused lately, for writing app rules.
+    GetFocus,
+    /// Act as if `app` just got the focus (to try the rules, and for tests).
+    SimulateFocus {
+        app: String,
+    },
     /// Run `request` against one deck (id or name) instead of the default
     /// one. Affects requests about "the" deck: status, previews, key frames,
     /// test action, the active profile (get, switch, brightness) and which
@@ -233,6 +239,14 @@ pub enum IpcResponse {
         /// Its recent numeric readings, for graphs.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         history: crate::state::History,
+    },
+    Focus {
+        /// Whether this system can tell which app has the focus (Windows,
+        /// Linux on X11).
+        supported: bool,
+        current: Option<String>,
+        /// Apps that had the focus since the daemon started, most recent first.
+        recent: Vec<String>,
     },
 }
 
@@ -402,6 +416,9 @@ pub struct DaemonSettings {
     /// Built-in data sources feeding live tiles (`[[sources]]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<crate::Source>,
+    /// Switch profiles by the app that has the focus (`[focus]`).
+    #[serde(default, skip_serializing_if = "crate::focus::FocusSettings::is_empty")]
+    pub focus: crate::focus::FocusSettings,
 }
 
 /// Dim decks nobody has pressed for a while.

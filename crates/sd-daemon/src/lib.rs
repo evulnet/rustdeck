@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod core;
 pub mod device;
+pub mod focus;
 pub mod ipc;
 pub mod lan;
 pub mod render;
@@ -78,6 +79,9 @@ pub async fn start(opts: Options) -> std::io::Result<Running> {
         ));
     }
     let core = Core::load(opts.paths).map_err(std::io::Error::other)?;
+    // Simulated decks (tests, trying things out) don't follow the real
+    // focus; SimulateFocus stands in.
+    let watch_focus = opts.mock.is_empty();
     let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
     let handle = if opts.mock.is_empty() {
         device::spawn(device::HidConnector::default(), ev_tx)
@@ -91,6 +95,9 @@ pub async fn start(opts: Options) -> std::io::Result<Running> {
         device::spawn(device::MockConnector(decks), ev_tx)
     };
     let d = Daemon::new(core, handle, opts.mock_dump);
+    if watch_focus {
+        focus::spawn(d.clone());
+    }
     let serve_ipc = ipc::bind(d.clone(), opts.ipc).await?;
     let mut tasks = vec![
         tokio::spawn(d.clone().event_loop(ev_rx)),
