@@ -176,6 +176,42 @@ pub enum Element {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tint: Option<String>,
     },
+    /// A small area chart of `value`'s recent readings (the daemon keeps
+    /// the last 120 of each, in memory), the newest on the right.
+    Graph {
+        /// The value's name, e.g. `percent`.
+        value: String,
+        /// The value at the bottom and at the top. Default: the readings'
+        /// own range.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+        /// How many readings it spans (2..=120).
+        #[serde(default = "thirty")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 2, max = 120)))]
+        points: u16,
+        /// Top edge and height, percent of the key.
+        #[serde(default = "graph_y")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
+        y: f32,
+        #[serde(default = "graph_height")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
+        height: f32,
+        /// Default: the text colour.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+}
+
+fn thirty() -> u16 {
+    30
+}
+fn graph_y() -> f32 {
+    60.0
+}
+fn graph_height() -> f32 {
+    36.0
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,9 +480,46 @@ impl Look {
                         check_paint(c)?;
                     }
                 }
+                Element::Graph {
+                    value,
+                    min,
+                    max,
+                    points,
+                    y,
+                    height,
+                    color,
+                } => {
+                    check_field_name(value)?;
+                    if [min, max].into_iter().flatten().any(|v| !v.is_finite()) {
+                        return invalid("graph min and max must be numbers");
+                    }
+                    if let (Some(a), Some(b)) = (min, max) {
+                        if a >= b {
+                            return invalid("graph min must be below max");
+                        }
+                    }
+                    if !(2..=crate::state::HISTORY_LEN as u16).contains(points) {
+                        return invalid(format!(
+                            "graph points must be 2..={}",
+                            crate::state::HISTORY_LEN
+                        ));
+                    }
+                    pct("graph y", *y)?;
+                    pct("graph height", *height)?;
+                    if let Some(c) = color {
+                        check_paint(c)?;
+                    }
+                }
             }
         }
         Ok(())
+    }
+
+    /// Whether it draws a graph (so it changes with the history).
+    pub fn has_graph(&self) -> bool {
+        self.elements
+            .iter()
+            .any(|e| matches!(e, Element::Graph { .. }))
     }
 
     /// The asset ids its icons use.
@@ -632,6 +705,28 @@ pub fn builtin_looks() -> BTreeMap<String, Look> {
             },
         ),
         (
+            // A percentage over a graph of its last readings.
+            "graph".to_string(),
+            Look {
+                colors: accent(),
+                bg: None,
+                elements: vec![
+                    text("{title}", 4.0, 14.0, None),
+                    text("{percent:.0}%", 24.0, 22.0, Some("accent")),
+                    Element::Graph {
+                        value: "percent".into(),
+                        min: Some(0.0),
+                        max: Some(100.0),
+                        points: 30,
+                        y: 60.0,
+                        height: 36.0,
+                        color: Some("accent".into()),
+                    },
+                ],
+                stops: warn("percent", 75.0, 90.0),
+            },
+        ),
+        (
             // The time big, the date under it.
             "clock".to_string(),
             Look {
@@ -650,6 +745,48 @@ pub fn builtin_looks() -> BTreeMap<String, Look> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_graph_parses_with_defaults_and_is_checked() {
+        let l: Look =
+            toml::from_str("[[elements]]\ntype = \"graph\"\nvalue = \"percent\"\n").unwrap();
+        assert_eq!(
+            l.elements[0],
+            Element::Graph {
+                value: "percent".into(),
+                min: None,
+                max: None,
+                points: 30,
+                y: 60.0,
+                height: 36.0,
+                color: None,
+            }
+        );
+        assert!(l.has_graph());
+        l.validate().unwrap();
+        let bad = |e: Element| {
+            Look {
+                elements: vec![e],
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        };
+        let g = |min, max, points| Element::Graph {
+            value: "percent".into(),
+            min,
+            max,
+            points,
+            y: 0.0,
+            height: 50.0,
+            color: None,
+        };
+        assert!(bad(g(Some(5.0), Some(5.0), 30)), "min must be below max");
+        assert!(bad(g(None, Some(f64::NAN), 30)));
+        assert!(bad(g(None, None, 1)));
+        assert!(bad(g(None, None, 121)));
+        assert!(!bad(g(Some(0.0), None, 120)));
+    }
 
     #[test]
     fn templates_fill_in_values_and_round_numbers() {

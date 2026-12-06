@@ -7,17 +7,24 @@ use std::collections::BTreeMap;
 use iced::widget::{button, column, container, pick_list, row, slider, text, text_input};
 use iced::{Alignment, Element as El, Length};
 use sd_proto::look::{template_names, Align, Element, Look, Stop, TileLook, CLASSIC};
+use sd_proto::state::History;
 use sd_proto::{AssetId, Color, StateValue, TileState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElemKind {
     Text,
     Bar,
+    Graph,
     Icon,
 }
 
 impl ElemKind {
-    pub const ALL: [ElemKind; 3] = [ElemKind::Text, ElemKind::Bar, ElemKind::Icon];
+    pub const ALL: [ElemKind; 4] = [
+        ElemKind::Text,
+        ElemKind::Bar,
+        ElemKind::Graph,
+        ElemKind::Icon,
+    ];
 }
 
 impl std::fmt::Display for ElemKind {
@@ -26,6 +33,7 @@ impl std::fmt::Display for ElemKind {
             ElemKind::Text => "Text",
             ElemKind::Bar => "Bar",
             ElemKind::Icon => "Icon",
+            ElemKind::Graph => "Graph",
         })
     }
 }
@@ -49,6 +57,8 @@ pub struct ElemForm {
     pub track: String,
     pub align: Align,
     pub icon: Option<AssetId>,
+    /// Graph: how many readings it spans.
+    pub points: f32,
 }
 
 impl ElemForm {
@@ -77,6 +87,15 @@ impl ElemForm {
                 size: 50.0,
                 tint: None,
             },
+            ElemKind::Graph => Element::Graph {
+                value: "percent".into(),
+                min: None,
+                max: None,
+                points: 30,
+                y: 60.0,
+                height: 36.0,
+                color: None,
+            },
         })
     }
 
@@ -96,6 +115,7 @@ impl ElemForm {
             track: String::new(),
             align: Align::Center,
             icon: None,
+            points: 30.0,
         };
         match e {
             Element::Text {
@@ -146,6 +166,25 @@ impl ElemForm {
                 color: s(tint),
                 ..blank
             },
+            Element::Graph {
+                value,
+                min,
+                max,
+                points,
+                y,
+                height,
+                color,
+            } => ElemForm {
+                kind: ElemKind::Graph,
+                text: value.clone(),
+                min: min.map(n).unwrap_or_default(),
+                max: max.map(n).unwrap_or_default(),
+                points: f32::from(*points),
+                y: *y,
+                height: *height,
+                color: s(color),
+                ..blank
+            },
         }
     }
 
@@ -156,6 +195,10 @@ impl ElemForm {
             s.trim()
                 .parse::<f64>()
                 .map_err(|_| format!("element {n}: {what} must be a number"))
+        };
+        let opt_num = |s: &str, what: &str| match s.trim() {
+            "" => Ok(None),
+            t => num(t, what).map(Some),
         };
         let e = match self.kind {
             ElemKind::Text => Element::Text {
@@ -181,6 +224,15 @@ impl ElemForm {
                 size: self.size,
                 tint: opt(&self.color),
             },
+            ElemKind::Graph => Element::Graph {
+                value: self.text.trim().to_string(),
+                min: opt_num(&self.min, "min")?,
+                max: opt_num(&self.max, "max")?,
+                points: self.points.round().clamp(2.0, 120.0) as u16,
+                y: self.y,
+                height: self.height,
+                color: opt(&self.color),
+            },
         };
         Look {
             elements: vec![e.clone()],
@@ -196,6 +248,7 @@ impl ElemForm {
         match self.kind {
             ElemKind::Text => self.text.clone(),
             ElemKind::Bar => format!("filled by {}", self.text),
+            ElemKind::Graph => format!("{} over its last {:.0} readings", self.text, self.points),
             ElemKind::Icon if self.icon.is_some() => "an image".into(),
             ElemKind::Icon => "the tile's icon".into(),
         }
@@ -217,6 +270,7 @@ pub enum ElemEdit {
     Y(f32),
     Size(f32),
     Height(f32),
+    Points(f32),
     Min(String),
     Max(String),
     Color(String),
@@ -239,6 +293,7 @@ pub fn apply_elem_edit(els: &mut Vec<ElemForm>, i: usize, edit: ElemEdit) {
         ElemEdit::Y(v) => e.y = v,
         ElemEdit::Size(v) => e.size = v,
         ElemEdit::Height(v) => e.height = v,
+        ElemEdit::Points(v) => e.points = v,
         ElemEdit::Min(v) => e.min = v,
         ElemEdit::Max(v) => e.max = v,
         ElemEdit::Color(v) => e.color = v,
@@ -556,7 +611,7 @@ pub fn names_in(look: &Look) -> Vec<String> {
     for e in &look.elements {
         let names = match e {
             Element::Text { text, .. } => template_names(text),
-            Element::Bar { value, .. } => vec![value.clone()],
+            Element::Bar { value, .. } | Element::Graph { value, .. } => vec![value.clone()],
             Element::Icon { .. } => vec![],
         };
         for n in names {
@@ -574,7 +629,7 @@ pub fn sample_state(look: &Look, typed: &str) -> TileState {
     let mut s = TileState::default();
     let numeric = |n: &str| {
         look.elements.iter().any(|e| match e {
-            Element::Bar { value, .. } => value == n,
+            Element::Bar { value, .. } | Element::Graph { value, .. } => value == n,
             Element::Text { text, .. } => text.contains(&format!("{{{n}:")),
             Element::Icon { .. } => false,
         })
@@ -607,6 +662,31 @@ pub fn sample_state(look: &Look, typed: &str) -> TileState {
         s.value = Some(v);
     }
     s
+}
+
+/// A made-up history for previewing `look`'s graphs: each graphed number
+/// wanders up to its value in `s`.
+pub fn sample_history(look: &Look, s: &TileState) -> History {
+    let mut h = History::new();
+    for e in &look.elements {
+        let Element::Graph { value, points, .. } = e else {
+            continue;
+        };
+        let Some(end) = s.lookup(value).and_then(|v| v.as_number()) else {
+            continue;
+        };
+        let n = usize::from(*points).max(2);
+        let series = (0..n)
+            .map(|i| {
+                let t = i as f64 / (n - 1) as f64;
+                // A wave that grows into the value at the right.
+                let wobble = (t * 9.0).sin() * 0.25 * (1.0 - t);
+                (end * (0.55 + 0.45 * t + wobble)).max(0.0)
+            })
+            .collect();
+        h.insert(value.clone(), series);
+    }
+    h
 }
 
 /// `percent=97, title=RAM` → pairs; numbers where they read as numbers.
@@ -741,6 +821,45 @@ pub fn view_elements<'a, M: Clone + 'a>(
                     .push(pct("Height", e.height, ElemEdit::Height, i))
                     .push(paint("Fill", &e.color, "text colour", ElemEdit::Color, i))
                     .push(paint("Track", &e.track, "dark grey", ElemEdit::Track, i));
+            }
+            ElemKind::Graph => {
+                b = b
+                    .push(field(
+                        "Value",
+                        row![
+                            text_input("percent", &e.text)
+                                .on_input(move |s| on(i, ElemEdit::Text(s)))
+                                .width(120),
+                            text("from").size(12),
+                            text_input("auto", &e.min)
+                                .on_input(move |s| on(i, ElemEdit::Min(s)))
+                                .width(60),
+                            text("to").size(12),
+                            text_input("auto", &e.max)
+                                .on_input(move |s| on(i, ElemEdit::Max(s)))
+                                .width(60),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ))
+                    .push(field(
+                        "Readings",
+                        row![
+                            slider(2.0..=120.0, e.points, move |x| on(
+                                i,
+                                ElemEdit::Points(x.round())
+                            ))
+                            .width(150),
+                            text(format!("{:.0}", e.points)).size(12),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ))
+                    .push(pct("Top", e.y, ElemEdit::Y, i))
+                    .push(pct("Height", e.height, ElemEdit::Height, i))
+                    .push(paint("Colour", &e.color, "text colour", ElemEdit::Color, i));
             }
             ElemKind::Icon => {
                 b = b

@@ -57,6 +57,31 @@ pub struct TileState {
 /// At most this many `fields`.
 pub const MAX_FIELDS: usize = 16;
 
+/// Readings kept per value for graphs.
+pub const HISTORY_LEN: usize = 120;
+
+/// A live tile's recent numeric readings, by value name (`value` and each
+/// numeric field), oldest first.
+pub type History = std::collections::BTreeMap<String, Vec<f64>>;
+
+/// Add `s`'s numbers to `h`, dropping the oldest past [`HISTORY_LEN`].
+pub fn record_history(h: &mut History, s: &TileState) {
+    let numbers = s
+        .value
+        .iter()
+        .map(|v| ("value", v))
+        .chain(s.fields.iter().map(|(k, v)| (k.as_str(), v)))
+        .filter_map(|(k, v)| Some((k, v.as_number()?)));
+    for (k, n) in numbers {
+        let series = h.entry(k.to_string()).or_default();
+        series.push(n);
+        if series.len() > HISTORY_LEN {
+            let extra = series.len() - HISTORY_LEN;
+            series.drain(..extra);
+        }
+    }
+}
+
 /// One line of text, optionally coloured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -168,6 +193,26 @@ impl TileState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StateValue;
+
+    #[test]
+    fn history_keeps_the_last_readings_of_each_number() {
+        let mut h = History::new();
+        for i in 0..(HISTORY_LEN + 5) {
+            let mut s = TileState {
+                value: Some(StateValue::Number(i as f64)),
+                ..Default::default()
+            };
+            s.fields.insert("percent".into(), StateValue::Number(1.0));
+            s.fields
+                .insert("detail".into(), StateValue::Text("text".into()));
+            record_history(&mut h, &s);
+        }
+        assert_eq!(h["value"].len(), HISTORY_LEN);
+        assert_eq!(h["value"][0], 5.0, "the oldest dropped first");
+        assert_eq!(h["percent"].len(), HISTORY_LEN);
+        assert!(!h.contains_key("detail"), "text isn't graphed");
+    }
 
     #[test]
     fn parses_and_validates() {

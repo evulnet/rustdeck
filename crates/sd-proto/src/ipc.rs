@@ -225,6 +225,9 @@ pub enum IpcResponse {
     },
     LiveState {
         state: Option<TileState>,
+        /// Its recent numeric readings, for graphs.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        history: crate::state::History,
     },
 }
 

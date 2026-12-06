@@ -177,10 +177,11 @@ users=/stats/users`).
 ## Looks
 
 A **look** decides how a live tile lays out its values: named colours, a
-background and a few elements (text from a template, a bar, an icon), placed
-in percent of the key so one look fits every model. Built-in sources come with
-one: CPU and memory use `meter`, a disk `disk`, the clock `clock`; there's
-also `big-number`. Tiles with no look (and pushed tiles, by default) keep the
+background and a few elements (text from a template, a bar, a graph, an
+icon), placed in percent of the key so one look fits every model. Built-in
+sources come with one: CPU and memory use `meter`, a disk `disk`, the clock
+`clock`; there are also `big-number` and `graph` (the percentage over a chart
+of its last 30 readings). Tiles with no look (and pushed tiles, by default) keep the
 classic layout: title, lines, bar.
 
 Values come from the source or the push: `value`, `title`, `line1`…`line4`,
@@ -204,6 +205,22 @@ colors = { accent = "#e0c000" }
 field = "percent"
 min = 90
 colors = { accent = "#e03030" }
+```
+
+A **graph** element charts a value's recent readings, newest on the right.
+The daemon keeps the last 120 of each live tile's numbers, in memory, so a
+graph fills in again after a restart:
+
+```toml
+[[elements]]
+type = "graph"
+value = "percent"
+min = 0          # leave min and max out to fit the readings
+max = 100
+points = 30      # readings across the key, 2–120
+y = 60           # top and height, % of the key
+height = 36
+color = "accent"
 ```
 
 A tile picks a look and can override parts of it; its rules can test any

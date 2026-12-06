@@ -218,6 +218,70 @@
           "required": [
             "type"
           ]
+        },
+        {
+          "description": "A small area chart of `value`'s recent readings (the daemon keeps\nthe last 120 of each, in memory), the newest on the right.",
+          "type": "object",
+          "properties": {
+            "color": {
+              "description": "Default: the text colour.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height": {
+              "type": "number",
+              "format": "float",
+              "default": 36.0,
+              "maximum": 100,
+              "minimum": 0
+            },
+            "max": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "min": {
+              "description": "The value at the bottom and at the top. Default: the readings'\nown range.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "points": {
+              "description": "How many readings it spans (2..=120).",
+              "type": "integer",
+              "format": "uint16",
+              "default": 30,
+              "maximum": 120,
+              "minimum": 2
+            },
+            "type": {
+              "type": "string",
+              "const": "graph"
+            },
+            "value": {
+              "description": "The value's name, e.g. `percent`.",
+              "type": "string"
+            },
+            "y": {
+              "description": "Top edge and height, percent of the key.",
+              "type": "number",
+              "format": "float",
+              "default": 60.0,
+              "maximum": 100,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
         }
       ]
     },

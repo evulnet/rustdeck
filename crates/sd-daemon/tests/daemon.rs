@@ -1578,7 +1578,7 @@ async fn a_library_look_draws_the_tile_and_edits_repaint_it() {
         state: st.clone(),
     })
     .await;
-    let R::LiveState { state } = h
+    let R::LiveState { state, history } = h
         .ipc(Q::GetLiveState {
             id: TileId::new("cpu").unwrap(),
         })
@@ -1587,6 +1587,30 @@ async fn a_library_look_draws_the_tile_and_edits_repaint_it() {
         panic!()
     };
     assert_eq!(state.unwrap().fields, st.fields);
+    // Each push adds its numbers to the tile's history (for graphs).
+    assert_eq!(history["load"], vec![100.0]);
+    let mut st2 = st.clone();
+    st2.fields
+        .insert("load".into(), sd_proto::StateValue::Number(40.0));
+    h.ok(Q::SimulatePush {
+        id: TileId::new("cpu").unwrap(),
+        state: st2,
+    })
+    .await;
+    let R::LiveState { history, .. } = h
+        .ipc(Q::GetLiveState {
+            id: TileId::new("cpu").unwrap(),
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(history["load"], vec![100.0, 40.0]);
+    h.ok(Q::SimulatePush {
+        id: TileId::new("cpu").unwrap(),
+        state: st.clone(),
+    })
+    .await;
 
     let px = |png_b64: String| {
         let png = base64::engine::general_purpose::STANDARD

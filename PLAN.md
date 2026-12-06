@@ -407,6 +407,14 @@ what you see is what the daemon has.
   5. **Published schemas** (done 2026-12-06): JSON Schema for the push body and for looks in
      `docs/schema/`, generated from the `sd-proto` types with a test that the
      committed files match; the integration template points at them.
+  6. **Thresholds and graphs** (done 2026-12-06): a look's `stops` change its
+     named colours with a value (the built-in `meter` and `disk` go yellow,
+     then red); a `graph` element charts a value's recent readings, from a
+     history of the last 120 numbers per live tile that the daemon keeps in
+     memory (not saved). Built-in look `graph`.
+- **Before 1.0** (Nick, 2026-12-06): tidy-up and review of M7, a drag canvas
+  for the look editor, profiles that switch on app focus, opt-in TLS for the
+  LAN API; then cut v1.0.
 
 ## 9. Non-goals (v1)
 

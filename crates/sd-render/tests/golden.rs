@@ -324,7 +324,13 @@ fn builtin_looks() {
             None,
         ),
         ("big-number", st("Users", &[]), None),
+        ("graph", st("CPU", &[("percent", n(48.0))]), None),
     ];
+    // A fixed CPU-like history for the graph.
+    let series: Vec<f64> = (0..30)
+        .map(|i| 30.0 + 25.0 * ((i as f64) * 0.7).sin() + i as f64 * 0.5)
+        .collect();
+    let history = sd_proto::state::History::from([("percent".to_string(), series)]);
     let icons = HashMap::new();
     let mut sheet = RgbImage::new(PX * cases.len() as u32, PX);
     for (i, (name, state, rule)) in cases.iter().enumerate() {
@@ -338,6 +344,7 @@ fn builtin_looks() {
                 rule_icon: None,
                 icons: &icons,
                 tile: LiveLook::default(),
+                history: Some(&history),
             },
         );
         image::imageops::replace(&mut sheet, r.first(), i64::from(PX) * i as i64, 0);

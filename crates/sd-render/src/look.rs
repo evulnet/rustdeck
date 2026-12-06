@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use image::{imageops, Rgb, RgbImage, RgbaImage};
 use sd_proto::look::{format_template, paint, Align, Element, Look};
+use sd_proto::state::History;
 use sd_proto::{AssetId, Color, Fit, Rule, StateValue, TileState};
 
 use crate::decode::Decoded;
@@ -28,6 +29,8 @@ pub struct LookInput<'a> {
     pub icons: &'a HashMap<AssetId, Decoded>,
     /// The tile's resting icon/background, label and staleness.
     pub tile: LiveLook<'a>,
+    /// Its recent readings, for graphs.
+    pub history: Option<&'a History>,
 }
 
 /// Draw `input` on a `px` key.
@@ -40,6 +43,7 @@ pub fn render_look(px: u32, input: &LookInput<'_>) -> RenderedTile {
         rule_icon,
         icons,
         tile,
+        history,
     } = input;
     let value = |name: &str| -> Option<StateValue> {
         if name == "title" {
@@ -166,6 +170,29 @@ pub fn render_look(px: u32, input: &LookInput<'_>) -> RenderedTile {
                 let left = at(*x) - side as f32 / 2.0;
                 overlay_contain(&mut img, &tinted(src, t), left, at(*y), side);
             }
+            Element::Graph {
+                value: name,
+                min,
+                max,
+                points,
+                y,
+                height,
+                color,
+            } => {
+                let Some(series) = history.and_then(|h| h.get(name.as_str())) else {
+                    continue;
+                };
+                let n = usize::from(*points).max(2);
+                let shown = &series[series.len().saturating_sub(n)..];
+                let area = GraphArea {
+                    x0: MARGIN,
+                    x1: pxf - MARGIN,
+                    y0: at(*y),
+                    y1: (at(*y) + at(*height)).min(pxf),
+                };
+                let c = paint_or(color, fg);
+                draw_graph(&mut img, shown, n, *min, *max, area, c, bg, scale);
+            }
         }
     }
     if let Some(l) = tile.label {
@@ -175,6 +202,75 @@ pub fn render_look(px: u32, input: &LookInput<'_>) -> RenderedTile {
         grey_out(&mut img);
     }
     RenderedTile::still(img)
+}
+
+#[derive(Clone, Copy)]
+struct GraphArea {
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+}
+
+/// An area chart of `shown` (oldest first) in `a`, with room for `slots`
+/// readings so the newest is at the right edge and a short history leaves the
+/// left empty. The area is `c` faded into `bg`, its top edge `c`.
+#[allow(clippy::too_many_arguments)]
+fn draw_graph(
+    img: &mut RgbImage,
+    shown: &[f64],
+    slots: usize,
+    min: Option<f64>,
+    max: Option<f64>,
+    a: GraphArea,
+    c: Color,
+    bg: Color,
+    scale: f32,
+) {
+    let shown: Vec<f64> = shown.iter().copied().filter(|v| v.is_finite()).collect();
+    if shown.len() < 2 || a.x1 <= a.x0 || a.y1 <= a.y0 {
+        return;
+    }
+    let lo = min.unwrap_or_else(|| shown.iter().copied().fold(f64::INFINITY, f64::min));
+    let hi = max.unwrap_or_else(|| shown.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    // A flat series sits in the middle.
+    let (lo, hi) = if hi - lo > f64::EPSILON {
+        (lo, hi)
+    } else {
+        (lo - 1.0, hi + 1.0)
+    };
+    let step = (a.x1 - a.x0) / (slots - 1) as f32;
+    // Reading i's x: the last at x1.
+    let first = slots - shown.len();
+    let x_of = |i: usize| a.x0 + (first + i) as f32 * step;
+    let y_of = |v: f64| {
+        let f = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+        a.y1 - f * (a.y1 - a.y0)
+    };
+    let faded = Color(
+        [0, 1, 2].map(|i| (f32::from(c.0[i]) * 0.35 + f32::from(bg.0[i]) * 0.65).round() as u8),
+    );
+    let line = (1.5 * scale).max(1.0);
+    let start = x_of(0).round().max(0.0) as u32;
+    let end = (a.x1.round() as u32).min(img.width());
+    for px in start..end {
+        let x = px as f32 + 0.5;
+        // The two readings either side of x, and the value between them.
+        let t = ((x - x_of(0)) / step).clamp(0.0, (shown.len() - 1) as f32);
+        let i = (t.floor() as usize).min(shown.len() - 2);
+        let f = f64::from(t - i as f32);
+        let v = shown[i] * (1.0 - f) + shown[i + 1] * f;
+        let top = y_of(v);
+        fill(img, px as f32, top, px as f32 + 1.0, a.y1, rgb(faded));
+        fill(
+            img,
+            px as f32,
+            top - line / 2.0,
+            px as f32 + 1.0,
+            top + line / 2.0,
+            rgb(c),
+        );
+    }
 }
 
 fn fill(img: &mut RgbImage, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgb<u8>) {
@@ -252,6 +348,7 @@ mod tests {
                 rule_icon: None,
                 icons: &icons,
                 tile: LiveLook::default(),
+                history: None,
             },
         )
         .first()
@@ -292,6 +389,57 @@ mod tests {
         };
         let img = draw(&lib["meter"], &mem_state(95.0), Some(&blue));
         assert_eq!(img.get_pixel(10, y).0, [0, 0, 0xff]);
+    }
+
+    #[test]
+    fn a_graph_draws_its_history_newest_on_the_right() {
+        let look = Look {
+            elements: vec![Element::Graph {
+                value: "percent".into(),
+                min: Some(0.0),
+                max: Some(100.0),
+                points: 4,
+                y: 0.0,
+                height: 100.0,
+                color: Some("#ffffff".into()),
+            }],
+            ..Default::default()
+        };
+        let state = mem_state(100.0);
+        let icons = HashMap::new();
+        let draw_with = |h: Option<&History>| {
+            render_look(
+                72,
+                &LookInput {
+                    look: &look,
+                    state: Some(&state),
+                    state_image: None,
+                    rule: None,
+                    rule_icon: None,
+                    icons: &icons,
+                    tile: LiveLook::default(),
+                    history: h,
+                },
+            )
+            .first()
+            .clone()
+        };
+        // No history yet: nothing.
+        assert!(draw_with(None).pixels().all(|p| p.0 == [0, 0, 0]));
+        // Two readings in four slots fill only the right third: 0 then 100.
+        let h = History::from([("percent".to_string(), vec![0.0, 100.0])]);
+        let img = draw_with(Some(&h));
+        let faded = (255.0f32 * 0.35).round() as u8;
+        assert_eq!(img.get_pixel(10, 60).0, [0, 0, 0], "left of the history");
+        assert_eq!(img.get_pixel(64, 60).0, [faded; 3], "under the newest");
+        // At the right edge (the newest, 100) the white line is at the top.
+        assert_eq!(img.get_pixel(68, 1).0, [255; 3], "the line at 100");
+        // Halfway between the two readings the area is about half height.
+        let mid = ((MARGIN + (72.0 - 2.0 * MARGIN) * 5.0 / 6.0) as u32, 0);
+        let top = (0..72)
+            .find(|&y| img.get_pixel(mid.0, y).0 != [0, 0, 0])
+            .unwrap();
+        assert!((30..=42).contains(&top), "{top}");
     }
 
     #[test]

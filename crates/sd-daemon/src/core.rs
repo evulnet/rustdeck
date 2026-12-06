@@ -158,6 +158,9 @@ pub struct Core {
     /// placeholder), so "the default deck" is the same on every run.
     pub decks: Vec<DeckState>,
     pub live: HashMap<TileId, TileState>,
+    /// Each live tile's recent numeric readings, for graphs. In memory only:
+    /// it starts empty after a restart.
+    pub history: HashMap<TileId, Arc<sd_proto::state::History>>,
     /// When each live state arrived and who sent it.
     pub live_seen: HashMap<TileId, Seen>,
     /// Live states (or toggles) changed since they were last saved.
@@ -214,6 +217,7 @@ impl Core {
             settings,
             decks,
             live,
+            history: HashMap::new(),
             live_seen,
             live_dirty: false,
             toggled,
@@ -222,6 +226,15 @@ impl Core {
             started: Instant::now(),
             paths,
         })
+    }
+
+    /// What rendering needs besides the profile and live states.
+    pub fn render_ctx(&self) -> crate::render::RenderCtx {
+        crate::render::RenderCtx {
+            assets: self.assets.clone(),
+            lib: self.look_lib(),
+            history: self.history.clone(),
+        }
     }
 
     /// Read the look library again (after a save, delete or restore).
@@ -380,6 +393,10 @@ impl Core {
                 source: source.to_string(),
                 restored: false,
             },
+        );
+        sd_proto::state::record_history(
+            Arc::make_mut(self.history.entry(id.clone()).or_default()),
+            &state,
         );
         self.live.insert(id, state);
         self.live_dirty = true;
@@ -863,11 +880,7 @@ impl Daemon {
                         (d.id.clone(), d.kind, d.profile.clone(), stale, toggled)
                     })
                     .collect();
-                let ctx = crate::render::RenderCtx {
-                    assets: c.assets.clone(),
-                    lib: c.look_lib(),
-                };
-                (jobs, c.live.clone(), ctx)
+                (jobs, c.live.clone(), c.render_ctx())
             };
             let d = self.clone();
             let rendered = tokio::task::spawn_blocking(move || {
@@ -1494,10 +1507,7 @@ impl Daemon {
                         d.profile.clone(),
                         c.live.clone(),
                         (stale, c.toggled_keys(d)),
-                        crate::render::RenderCtx {
-                            assets: c.assets.clone(),
-                            lib: c.look_lib(),
-                        },
+                        c.render_ctx(),
                     )
                 };
                 if key >= kind.key_count() {
@@ -1552,9 +1562,17 @@ impl Daemon {
                 self.refresh.notify_one();
                 IpcResponse::Ok
             }
-            IpcRequest::GetLiveState { id } => IpcResponse::LiveState {
-                state: self.core().live.get(&id).cloned(),
-            },
+            IpcRequest::GetLiveState { id } => {
+                let c = self.core();
+                IpcResponse::LiveState {
+                    state: c.live.get(&id).cloned(),
+                    history: c
+                        .history
+                        .get(&id)
+                        .map(|h| (**h).clone())
+                        .unwrap_or_default(),
+                }
+            }
             IpcRequest::GetSettings => IpcResponse::Settings {
                 settings: self.core().settings.clone(),
             },

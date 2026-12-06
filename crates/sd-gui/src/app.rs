@@ -177,6 +177,8 @@ pub struct App {
     looks_gen: u64,
     /// The selected live tile's current state (its id, the state).
     live_state: Option<(String, TileState)>,
+    /// That tile's recent readings, for graphs.
+    live_history: sd_proto::state::History,
     /// The inspector's "Save as look" name.
     look_save_name: String,
     /// The live id whose built-in source the form was loaded with.
@@ -712,6 +714,7 @@ impl App {
             look_problems: Vec::new(),
             looks_gen: 0,
             live_state: None,
+            live_history: Default::default(),
             look_save_name: String::new(),
             src_loaded: None,
             lib: Default::default(),
@@ -1692,6 +1695,7 @@ impl App {
                     Some(ColorTarget::Bg) => None,
                     _ => sd_proto::rules::first_match_state(&rules, Some(&state)).cloned(),
                 };
+                let history = self.preview_history(f, &look, &state);
                 sd_render::render_look(
                     PX,
                     &sd_render::LookInput {
@@ -1707,6 +1711,7 @@ impl App {
                             label: label.as_ref(),
                             stale: false,
                         },
+                        history: Some(&history),
                     },
                 )
                 .first()
@@ -1785,6 +1790,26 @@ impl App {
         state
     }
 
+    /// The readings a draft's graphs show: the tile's own, once it has
+    /// some, else made-up ones ending at `state`'s values.
+    fn preview_history(
+        &self,
+        f: &TileForm,
+        look: &sd_proto::Look,
+        state: &TileState,
+    ) -> sd_proto::state::History {
+        let real = self
+            .live_state
+            .as_ref()
+            .is_some_and(|(id, _)| id == f.live_id.trim())
+            && self.live_history.values().any(|v| v.len() >= 2);
+        if real && self.rule_test.trim().is_empty() {
+            self.live_history.clone()
+        } else {
+            crate::looks::sample_history(look, state)
+        }
+    }
+
     /// A Looks tab look drawn with its sample values (and the typed ones).
     fn render_lib(&self, ed: &crate::looks::LookEditor) -> image::RgbImage {
         let look = ed.to_look().unwrap_or_default();
@@ -1793,6 +1818,7 @@ impl App {
 
     fn render_sample(&self, look: &sd_proto::Look, typed: &str) -> image::RgbImage {
         let state = crate::looks::sample_state(look, typed);
+        let history = crate::looks::sample_history(look, &state);
         sd_render::render_look(
             72,
             &sd_render::LookInput {
@@ -1803,6 +1829,7 @@ impl App {
                 rule_icon: None,
                 icons: &self.picker_assets,
                 tile: Default::default(),
+                history: Some(&history),
             },
         )
         .first()
@@ -2943,8 +2970,9 @@ impl App {
                     }
                 }
             }
-            (Reply::LiveState(id), R::LiveState { state }) => {
+            (Reply::LiveState(id), R::LiveState { state, history }) => {
                 self.live_state = state.map(|s| (id, s));
+                self.live_history = history;
             }
             (Reply::LookSaved(what, open), R::Ok) => {
                 self.notice = Some(what.to_string());

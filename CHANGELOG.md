@@ -143,6 +143,14 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   built-in `meter` now turns `accent` yellow from 75 % and red from 90 %;
   `disk` from 80 % and 90 % used. A key's rules still apply after them. Dev
   hook `RUSTDECK_UI_LOOK` opens a look on the Looks tab.
+- Graphs: a look element `graph` draws a small area chart of a value's
+  recent readings (newest on the right; a fixed or automatic range; 2–120
+  readings). The daemon keeps the last 120 numbers of each live tile's
+  `value` and numeric fields, in memory only, so a graph starts empty after
+  a restart. New built-in look `graph` (title, percent, graph, with the
+  meter's thresholds). `GetLiveState` over IPC returns the history too. The
+  GUI previews a graph with the tile's own readings once it has some, else
+  made-up ones.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).

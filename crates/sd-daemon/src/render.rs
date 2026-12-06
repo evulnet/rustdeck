@@ -9,6 +9,7 @@ use std::sync::Arc;
 use base64::Engine;
 use sd_config::AssetStore;
 use sd_hw::Kind;
+use sd_proto::state::History;
 use sd_proto::{Content, PressFeedback, Profile, Tile, TileId, TileState};
 use sd_render::decode::{decode_with, Decoded};
 use sd_render::gif::MAX_FRAMES;
@@ -50,6 +51,32 @@ impl LookLib {
 pub struct RenderCtx {
     pub assets: Arc<AssetStore>,
     pub lib: LookLib,
+    /// Each live tile's recent readings, for graphs.
+    pub history: HashMap<TileId, Arc<History>>,
+}
+
+impl RenderCtx {
+    /// `tile`'s history, if it's a live tile whose look draws a graph.
+    fn history_for(&self, tile: Option<&Tile>, look: Option<&sd_proto::Look>) -> Option<&History> {
+        if !look.is_some_and(sd_proto::Look::has_graph) {
+            return None;
+        }
+        match &tile?.content {
+            Content::Live { id, .. } => self.history.get(id).map(|h| &**h),
+            _ => None,
+        }
+    }
+}
+
+/// One key's inputs, besides the device kind and assets.
+#[derive(Clone, Copy)]
+struct KeyInput<'a> {
+    tile: Option<&'a Tile>,
+    state: Option<&'a TileState>,
+    stale: bool,
+    look: Option<&'a sd_proto::Look>,
+    /// Only for a look with a graph, so the rest don't re-render on each push.
+    history: Option<&'a History>,
 }
 
 #[derive(Default)]
@@ -57,15 +84,18 @@ pub struct RenderCache {
     by_hash: HashMap<u64, Arc<RenderedKey>>,
 }
 
-fn key_hash(
-    kind: Kind,
-    tile: Option<&Tile>,
-    state: Option<&TileState>,
-    stale: bool,
-    feedback: PressFeedback,
-    look: Option<&sd_proto::Look>,
-) -> u64 {
+fn key_hash(kind: Kind, k: KeyInput<'_>, feedback: PressFeedback) -> u64 {
+    let KeyInput {
+        tile,
+        state,
+        stale,
+        look,
+        history,
+    } = k;
     let mut h = DefaultHasher::new();
+    serde_json::to_string(&history)
+        .unwrap_or_default()
+        .hash(&mut h);
     stale.hash(&mut h);
     serde_json::to_string(&look)
         .unwrap_or_default()
@@ -107,20 +137,19 @@ impl RenderCache {
                 };
                 let feedback = profile.press_feedback_for(key);
                 let look = tile.and_then(|t| ctx.lib.resolve(t));
-                let hash = key_hash(kind, tile, state, is_stale, feedback, look.as_ref());
+                let k = KeyInput {
+                    tile,
+                    state,
+                    stale: is_stale,
+                    look: look.as_ref(),
+                    history: ctx.history_for(tile, look.as_ref()),
+                };
+                let hash = key_hash(kind, k, feedback);
                 let r = match self.by_hash.get(&hash) {
                     Some(r) => r.clone(),
                     None => Arc::new(RenderedKey {
                         hash,
-                        ..render_key(
-                            kind,
-                            tile,
-                            state,
-                            is_stale,
-                            feedback,
-                            look.as_ref(),
-                            &ctx.assets,
-                        )
+                        ..render_key(kind, k, feedback, &ctx.assets)
                     }),
                 };
                 next.insert(hash, r.clone());
@@ -161,7 +190,14 @@ pub fn preview_frames(
         _ => (None, false),
     };
     let look = tile.and_then(|t| ctx.lib.resolve(t));
-    render_tile(kind, tile, state, is_stale, look.as_ref(), &ctx.assets)
+    let k = KeyInput {
+        tile,
+        state,
+        stale: is_stale,
+        look: look.as_ref(),
+        history: ctx.history_for(tile, look.as_ref()),
+    };
+    render_tile(kind, k, &ctx.assets)
         .frames
         .iter()
         .map(|(img, d)| (encode_png(img), *d))
@@ -170,14 +206,11 @@ pub fn preview_frames(
 
 fn render_key(
     kind: Kind,
-    tile: Option<&Tile>,
-    state: Option<&TileState>,
-    stale: bool,
+    k: KeyInput<'_>,
     feedback: PressFeedback,
-    look: Option<&sd_proto::Look>,
     assets: &AssetStore,
 ) -> RenderedKey {
-    let rendered = render_tile(kind, tile, state, stale, look, assets);
+    let rendered = render_tile(kind, k, assets);
     let preview = base64::engine::general_purpose::STANDARD.encode(encode_png(rendered.first()));
     let encode = |t: &RenderedTile| -> KeyFrames {
         Arc::new(
@@ -195,14 +228,14 @@ fn render_key(
     }
 }
 
-fn render_tile(
-    kind: Kind,
-    tile: Option<&Tile>,
-    state: Option<&TileState>,
-    stale: bool,
-    look: Option<&sd_proto::Look>,
-    assets: &AssetStore,
-) -> RenderedTile {
+fn render_tile(kind: Kind, k: KeyInput<'_>, assets: &AssetStore) -> RenderedTile {
+    let KeyInput {
+        tile,
+        state,
+        stale,
+        look,
+        history,
+    } = k;
     let px = kind.key_px();
     match tile {
         None => render_visual(px, &Content::default_visual(), None, None),
@@ -267,6 +300,7 @@ fn render_tile(
                                 rule_icon: rule_icon.as_ref(),
                                 icons: &icons,
                                 tile: tile_look,
+                                history,
                             },
                         )
                     }
