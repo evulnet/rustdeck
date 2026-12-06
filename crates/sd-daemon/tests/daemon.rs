@@ -1073,6 +1073,60 @@ async fn tcp_ipc_requires_the_key() {
 }
 
 #[tokio::test]
+async fn a_backup_with_command_sources_needs_consent_to_restore() {
+    let h = harness().await;
+    let R::Settings { mut settings } = h.ipc(Q::GetSettings).await else {
+        panic!()
+    };
+    let src: sd_proto::Source = serde_json::from_value(serde_json::json!({
+        "tile": "cmd.check",
+        "type": "command",
+        "argv": ["echo", "C:\\Program Files\\x"],
+        "every_secs": 3600,
+    }))
+    .unwrap();
+    settings.sources.push(src);
+    h.ok(Q::PutSettings { settings }).await;
+    let file = h._dir.path().join("cmd.zip");
+    let R::BackupInfo { info } = h
+        .ipc(Q::Backup {
+            path: file.clone(),
+            include_tokens: false,
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(info.commands, [r#"cmd.check: echo "C:\Program Files\x""#]);
+    let R::Error { message } = h
+        .ipc(Q::Restore {
+            path: file.clone(),
+            allow_commands: false,
+        })
+        .await
+    else {
+        panic!("restored without consent")
+    };
+    assert!(message.contains("runs commands"), "{message}");
+    assert!(
+        !h._dir.path().join("data/backups").exists()
+            || std::fs::read_dir(h._dir.path().join("data/backups"))
+                .unwrap()
+                .next()
+                .is_none(),
+        "refused before the safety backup"
+    );
+    assert!(matches!(
+        h.ipc(Q::Restore {
+            path: file,
+            allow_commands: true,
+        })
+        .await,
+        R::Restored { .. }
+    ));
+}
+
+#[tokio::test]
 async fn backup_and_restore_round_trip() {
     let h = harness().await;
     let tok = h.token("nas", &["nas.*"]).await;
@@ -1104,7 +1158,13 @@ async fn backup_and_restore_round_trip() {
         panic!()
     };
     assert_eq!(seen.profiles, info.profiles);
-    let R::Restored { safety_backup, .. } = h.ipc(Q::Restore { path: file.clone() }).await else {
+    let R::Restored { safety_backup, .. } = h
+        .ipc(Q::Restore {
+            path: file.clone(),
+            allow_commands: false,
+        })
+        .await
+    else {
         panic!()
     };
     assert!(safety_backup.is_file(), "{}", safety_backup.display());
@@ -1131,7 +1191,11 @@ async fn backup_and_restore_round_trip() {
     let junk = h._dir.path().join("junk.zip");
     std::fs::write(&junk, b"not a zip").unwrap();
     assert!(matches!(
-        h.ipc(Q::Restore { path: junk }).await,
+        h.ipc(Q::Restore {
+            path: junk,
+            allow_commands: false
+        })
+        .await,
         R::Error { .. }
     ));
 }
@@ -1208,7 +1272,13 @@ async fn a_profile_exports_with_its_images_and_imports_beside_the_others() {
         R::Imported { .. }
     ));
     // An export isn't a backup: restoring it would wipe the other profiles.
-    let R::Error { message } = h.ipc(Q::Restore { path: file }).await else {
+    let R::Error { message } = h
+        .ipc(Q::Restore {
+            path: file,
+            allow_commands: false,
+        })
+        .await
+    else {
         panic!()
     };
     assert!(message.contains("import it as a profile"), "{message}");

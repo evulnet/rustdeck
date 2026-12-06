@@ -314,6 +314,9 @@ pub const CLASSIC: &str = "classic";
 
 /// The look a live tile is drawn with: its own choice (on top of the named
 /// library look), else its source's default look; `None` = the classic layout.
+/// A name that isn't in the library (deleted, renamed, not restored) gets the
+/// classic layout too, unless the tile has elements of its own, rather than a
+/// blank key.
 pub fn resolve_look(
     choice: Option<&TileLook>,
     source_default: Option<&str>,
@@ -321,7 +324,10 @@ pub fn resolve_look(
 ) -> Option<Look> {
     match choice {
         Some(tl) if tl.name.as_deref() == Some(CLASSIC) => None,
-        Some(tl) => Some(tl.resolve(tl.name.as_ref().and_then(|n| lib.get(n)))),
+        Some(tl) => match tl.name.as_ref().map(|n| lib.get(n)) {
+            Some(None) if tl.elements.is_none() => None,
+            base => Some(tl.resolve(base.flatten())),
+        },
         None => source_default.and_then(|n| lib.get(n)).cloned(),
     }
 }
@@ -745,6 +751,32 @@ pub fn builtin_looks() -> BTreeMap<String, Look> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_library_look_falls_back_to_classic() {
+        let lib = builtin_looks();
+        let gone = TileLook {
+            name: Some("deleted".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_look(Some(&gone), Some("meter"), &lib), None);
+        let own = TileLook {
+            elements: Some(lib["meter"].elements.clone()),
+            ..gone
+        };
+        assert_eq!(
+            resolve_look(Some(&own), None, &lib).unwrap().elements,
+            lib["meter"].elements
+        );
+        let meter = TileLook {
+            name: Some("meter".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_look(Some(&meter), None, &lib),
+            Some(lib["meter"].clone())
+        );
+    }
 
     #[test]
     fn a_graph_parses_with_defaults_and_is_checked() {

@@ -162,8 +162,11 @@ async fn run_command(
 
 /// Run `argv` (through `sh -c` / `cmd /C` when `shell`), reading at most
 /// `cap_bytes` of stdout and of stderr; killed after `timeout`.
-/// `hide_console`: on Windows, give a console program no window (sources
-/// run every few seconds from the tray, which has no console to share).
+/// `background` (sources): on Windows, give a console program no window
+/// (sources run every few seconds from the tray, which has no console to
+/// share); on Unix, run it in its own process group and kill the whole group
+/// on a timeout, so what a shell started doesn't pile up. Press actions don't
+/// do this, so an app a press starts keeps running.
 pub async fn spawn_captured(
     argv: &[String],
     shell: bool,
@@ -171,15 +174,19 @@ pub async fn spawn_captured(
     env: &std::collections::BTreeMap<String, String>,
     timeout: Duration,
     cap_bytes: usize,
-    hide_console: bool,
+    background: bool,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
     let mut cmd = if shell {
         let line = argv.join(" ");
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
+            // As typed: cmd doesn't read the \" escapes `arg` would add.
             let mut c = tokio::process::Command::new("cmd");
-            c.arg("/C").arg(line);
+            c.arg("/C").raw_arg(line);
             c
-        } else {
+        }
+        #[cfg(not(windows))]
+        {
             let mut c = tokio::process::Command::new("sh");
             c.arg("-c").arg(line);
             c
@@ -196,12 +203,14 @@ pub async fn spawn_captured(
         cmd.current_dir(d);
     }
     #[cfg(windows)]
-    if hide_console {
+    if background {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
-    let _ = hide_console;
+    #[cfg(unix)]
+    if background {
+        cmd.process_group(0);
+    }
     cmd.envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -213,6 +222,7 @@ pub async fn spawn_captured(
             argv.first().map(String::as_str).unwrap_or("")
         )
     })?;
+    let pid = child.id();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let collect = async {
@@ -221,11 +231,15 @@ pub async fn spawn_captured(
         let ra = async {
             if let Some(s) = stdout.as_mut() {
                 let _ = s.take(cap_bytes as u64).read_to_end(&mut a).await;
+                // Past the cap: keep reading (and dropping) so a chatty
+                // program doesn't block on a full pipe.
+                let _ = tokio::io::copy(s, &mut tokio::io::sink()).await;
             }
         };
         let rb = async {
             if let Some(s) = stderr.as_mut() {
                 let _ = s.take(cap_bytes as u64).read_to_end(&mut b).await;
+                let _ = tokio::io::copy(s, &mut tokio::io::sink()).await;
             }
         };
         tokio::join!(ra, rb);
@@ -233,7 +247,24 @@ pub async fn spawn_captured(
         (status, a, b)
     };
     match tokio::time::timeout(timeout, collect).await {
-        Err(_) => Err(format!("timed out after {}s (killed)", timeout.as_secs())),
+        Err(_) => {
+            // The child itself dies with `kill_on_drop`; anything it started
+            // is in its process group.
+            #[cfg(unix)]
+            if let Some(pid) = pid
+                .and_then(|p| i32::try_from(p).ok())
+                .filter(|_| background)
+            {
+                // SAFETY: killpg only sends a signal; a group that is gone
+                // already gives ESRCH, which is fine.
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = pid;
+            Err(format!("timed out after {}s (killed)", timeout.as_secs()))
+        }
         Ok((Err(e), _, _)) => Err(format!("wait failed: {e}")),
         Ok((Ok(status), out, err)) => Ok((status, out, err)),
     }
@@ -294,6 +325,63 @@ pub fn http_client() -> reqwest::Client {
 mod tests {
     use super::*;
     use sd_proto::Line;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_past_the_cap_is_dropped_not_a_timeout() {
+        let argv = vec!["head -c 2000000 /dev/zero".to_string()];
+        let t = std::time::Instant::now();
+        let (status, out, _) = spawn_captured(
+            &argv,
+            true,
+            None,
+            &Default::default(),
+            Duration::from_secs(10),
+            1000,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(status.success());
+        assert_eq!(out.len(), 1000);
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_source_takes_what_its_shell_started_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let argv = vec![format!("sleep 30 & echo $! > {}; wait", pidfile.display())];
+        let r = spawn_captured(
+            &argv,
+            true,
+            None,
+            &Default::default(),
+            Duration::from_millis(500),
+            1000,
+            true,
+        )
+        .await;
+        assert!(r.unwrap_err().contains("timed out"));
+        let pid = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .to_string();
+        let gone = || {
+            // Gone, or a zombie waiting for init to reap it.
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| s.split(") ").nth(1).is_some_and(|r| r.starts_with('Z')))
+                .unwrap_or(true)
+        };
+        for _ in 0..50 {
+            if gone() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("sleep {pid} outlived the timeout");
+    }
 
     #[test]
     fn interpolates_known_fields_only() {

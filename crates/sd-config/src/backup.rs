@@ -134,6 +134,21 @@ fn write_with(
     let mut profile_files = Vec::new();
     let mut wanted: BTreeMap<String, AssetId> = BTreeMap::new();
     let mut looks_wanted = std::collections::BTreeSet::new();
+    // A live tile left on "Automatic" uses its source's default look, which
+    // may be a customised file (an export carries no settings to say so).
+    let source_defaults: BTreeMap<String, &'static str> = match only {
+        Some(_) => settings::load(&paths.settings_file())
+            .map(|s| {
+                s.sources
+                    .iter()
+                    .filter_map(|src| {
+                        Some((src.tile.as_str().to_string(), src.kind.default_look()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => BTreeMap::new(),
+    };
     let names = match only {
         Some(n) => {
             if !store.list()?.contains(n) {
@@ -152,6 +167,13 @@ fn write_with(
             wanted.insert(id.as_str().to_string(), id);
         }
         looks_wanted.extend(p.look_names());
+        for t in &p.tiles {
+            if let sd_proto::Content::Live { id, look: None, .. } = &t.content {
+                if let Some(d) = source_defaults.get(id.as_str()) {
+                    looks_wanted.insert(d.to_string());
+                }
+            }
+        }
         profile_files.push((name, text));
     }
     // Look files: all of them for a backup; for an export, the ones its
@@ -600,14 +622,36 @@ mod tests {
             },
             ..Tile::visual(2)
         });
+        // Left on Automatic, fed by a CPU source: its default `meter`,
+        // customised here, goes with the export too.
+        p.set_tile(Tile {
+            content: Content::Live {
+                id: sd_proto::TileId::new("cpu").unwrap(),
+                icon: None,
+                bg: None,
+                stale_after_secs: None,
+                rules: vec![],
+                look: None,
+            },
+            ..Tile::visual(3)
+        });
         store.save(&p).unwrap();
+        crate::looks::save(&src.looks_dir(), "meter", &looks["big-number"]).unwrap();
+        let mut s = DaemonSettings::default();
+        s.sources.push(sd_proto::Source {
+            tile: sd_proto::TileId::new("cpu").unwrap(),
+            kind: sd_proto::SourceKind::Cpu,
+            title: None,
+            every_secs: None,
+        });
+        settings::save(&src.settings_file(), &s).unwrap();
 
         // A full backup has every look; a restore replaces the library.
         let out = src_dir.path().join("b.zip");
         write(&src, &out, false, "0.1.0").unwrap();
         let b = read(&out).unwrap();
         let names: Vec<_> = b.looks().iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["mine", "other"]);
+        assert_eq!(names, ["meter", "mine", "other"]);
         let dst_dir = tempfile::tempdir().unwrap();
         let dst = Paths::under(dst_dir.path());
         crate::looks::save(&dst.looks_dir(), "stale", &looks["clock"]).unwrap();
@@ -616,7 +660,7 @@ mod tests {
         assert!(got.contains_key("mine") && got.contains_key("other"));
         assert!(!dst.looks_dir().join("stale.toml").exists());
 
-        // An export of "work" carries only the look it names.
+        // An export of "work" carries only the looks it uses.
         let out = src_dir.path().join("work.zip");
         write_profile(&src, &ProfileName::new("work").unwrap(), &out, "0.1.0").unwrap();
         let names: Vec<_> = read(&out)
@@ -625,7 +669,7 @@ mod tests {
             .iter()
             .map(|(n, _)| n.clone())
             .collect();
-        assert_eq!(names, ["mine"]);
+        assert_eq!(names, ["meter", "mine"]);
     }
 
     #[test]

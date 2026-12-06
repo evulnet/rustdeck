@@ -134,7 +134,11 @@ For things the deck's own machine can read, no pusher is needed: the daemon
 feeds a live tile itself. In the GUI: pick a key, Shows → **Live data**,
 then **Comes from** (pushed by another machine, a URL, a command, the
 clock, CPU, memory or disk) and fill in its fields there; Settings → Sources lists them
-all. Or from the CLI:
+all. A source belongs to the tile id, not the key: every key (in any
+profile) showing that id shows its readings, so renaming a key's id or
+turning it into a picture leaves the source running until you remove it in
+Settings → Sources (picking *Pushed by another machine* removes it). Or from
+the CLI:
 
 ```bash
 streamdeck-cli source add clock --clock                 # 19:23 / Sat 5 Dec
@@ -162,10 +166,14 @@ catches a full disk), a clock is the formatted time, and HTTP is the JSON at
 A **command** source runs a program every `--every` seconds (default 60, at
 least 2) as the daemon's user, and reads its output like an HTTP reply: the
 JSON at `--value`, else the first line (a number if it reads as one). Double
-quotes group words in `--command`; the program runs directly, not through a
-shell, unless `--shell` (`sh -c`, or `cmd /C` on Windows) for pipes and the
-like. It's killed after `--timeout` seconds (default 10, at most 60), at
-most 64 KiB of output is read, and on Windows it gets no console window. A
+quotes group words in `--command` (inside them `\"` is a quote and `\\` a
+backslash; other backslashes stay, so `"C:\Program Files\x.exe"` works);
+the program runs directly, not through a shell, unless `--shell` (`sh -c`,
+or `cmd /C` on Windows, which gets the line as typed) for pipes and the
+like. It's killed after `--timeout` seconds (default 10, at most 60), with
+whatever it started on Linux and macOS (its process group; on Windows only
+the program itself); at most 64 KiB of output is read, the rest is
+discarded, and on Windows it gets no console window. A
 non-zero exit shows value `"error"` and the first line of stderr
 ("exit 2: no such sensor").
 
@@ -317,7 +325,10 @@ token hashes (`--no-tokens` leaves those out). `streamdeck-cli restore <file>` r
 current config with it, after saving the current state to
 `<data>/backups/pre-restore-*.zip` (the newest 10 are kept). Backups are
 checked strictly before anything is written: unknown files, corrupted images
-and profiles that don't load are refused.
+and profiles that don't load are refused. A backup with command sources
+lists the commands first, since restoring starts running them; the CLI
+wants `--allow-commands` with `--yes`. A key whose look the restore (or a
+delete) removed shows the classic layout.
 
 ### Sharing one profile
 

@@ -1604,9 +1604,13 @@ impl Daemon {
                     Err(e) => err(e),
                 }
             }
-            IpcRequest::Restore { path } => {
+            IpcRequest::Restore {
+                path,
+                allow_commands,
+            } => {
                 let d = self.clone();
-                let r = tokio::task::spawn_blocking(move || d.restore_from(&path)).await;
+                let r = tokio::task::spawn_blocking(move || d.restore_from(&path, allow_commands))
+                    .await;
                 match r {
                     Ok(Ok((info, safety_backup))) => IpcResponse::Restored {
                         info,
@@ -1666,7 +1670,11 @@ impl Daemon {
 
     /// Restore a backup and reload everything from disk. Runs on a blocking
     /// thread; holds the core lock so nothing else writes meanwhile.
-    fn restore_from(&self, path: &std::path::Path) -> Result<(BackupInfo, PathBuf), ConfigError> {
+    fn restore_from(
+        &self,
+        path: &std::path::Path,
+        allow_commands: bool,
+    ) -> Result<(BackupInfo, PathBuf), ConfigError> {
         let b = backup::read(path)?;
         if b.manifest.single_profile {
             // Refused before the safety backup, so nothing is left behind.
@@ -1676,6 +1684,15 @@ impl Daemon {
             ));
         }
         let info = backup_info(path, &b, &b.manifest);
+        if !info.commands.is_empty() && !allow_commands {
+            // Also before the safety backup.
+            return Err(ConfigError::Invalid(format!(
+                "this backup runs commands on this machine every few seconds ({}); \
+                 restore it only if you trust it, agreeing to the commands \
+                 (streamdeck-cli restore --allow-commands)",
+                info.commands.join("; ")
+            )));
+        }
         let mut c = self.core();
         let safety_dir = c.paths.data.join("backups");
         std::fs::create_dir_all(&safety_dir)?;
@@ -1762,6 +1779,20 @@ fn backup_info(path: &std::path::Path, b: &backup::Backup, m: &backup::Manifest)
         missing_assets: m.missing_assets.len(),
         lan_listen: b.settings.as_ref().map(|s| s.lan.listen.clone()),
         lan_enabled: b.settings.as_ref().map(|s| s.lan.enabled),
+        commands: b
+            .settings
+            .iter()
+            .flat_map(|s| &s.sources)
+            .filter_map(|s| match &s.kind {
+                sd_proto::SourceKind::Command { argv, shell, .. } => Some(format!(
+                    "{}: {}{}",
+                    s.tile,
+                    sd_proto::cmdline::join_command_line(argv),
+                    if *shell { " (in a shell)" } else { "" }
+                )),
+                _ => None,
+            })
+            .collect(),
     }
 }
 

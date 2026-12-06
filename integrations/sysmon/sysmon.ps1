@@ -130,6 +130,10 @@ function Once {
 }
 
 if ($Every -gt 0) {
-    while ($true) { Once | Out-Null; Start-Sleep -Seconds $Every }
+    while ($true) {
+        # One failed reading (a CIM hiccup) mustn't end the loop.
+        try { Once | Out-Null } catch { Write-Error "sysmon: $_" -ErrorAction Continue }
+        Start-Sleep -Seconds $Every
+    }
 }
 if (-not (Once)) { exit 1 }

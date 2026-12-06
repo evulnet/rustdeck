@@ -193,8 +193,10 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
 - `integrations/sysmon/sysmon.ps1`: readings verified with `-Print` on
   Windows 11 (Windows PowerShell 5.1, 2026-12-06); an actual push from
   Windows hasn't been tried. `sysmon.sh` is covered by a daemon test.
-- Command sources on Windows (`cmd /C`, the hidden console window) are
-  untested; the Linux path is covered by tests.
+- Command sources on Windows (`cmd /C` with the line passed raw, the hidden
+  console window) are untested, and there a timeout kills only the program,
+  not what it started (no job object yet); the Linux path is covered by
+  tests, including the process-group kill.
 - Dropping an image onto the key under the cursor works on Windows only; other
   OSes ask which key (winit 0.30 gives no drop position).
 

@@ -109,6 +109,10 @@ enum Cmd {
         /// Don't ask for confirmation.
         #[arg(long, short)]
         yes: bool,
+        /// Agree to the backup's command sources (programs the daemon will
+        /// run every few seconds); needed with --yes when it has any.
+        #[arg(long)]
+        allow_commands: bool,
     },
     /// Start rustdeck at login, for this user only. Windows: the tray app
     /// (Run key). Linux: a systemd user unit. macOS: a LaunchAgent.
@@ -414,6 +418,12 @@ fn print_backup(info: &sd_proto::ipc::BackupInfo) {
             if enabled { "enabled" } else { "disabled" }
         );
     }
+    if !info.commands.is_empty() {
+        println!("  commands it runs every few seconds (command sources):");
+        for c in &info.commands {
+            println!("    {c}");
+        }
+    }
 }
 
 fn ipc(req: IpcRequest) -> Result<Option<IpcResponse>, String> {
@@ -602,15 +612,33 @@ fn run(cli: Cli) -> Result<(), String> {
                 r => return Err(format!("unexpected reply: {r:?}")),
             }
         }
-        Cmd::Restore { file, yes } => {
+        Cmd::Restore {
+            file,
+            yes,
+            allow_commands,
+        } => {
             let path = absolute(&file)?;
             let info = match daemon(IpcRequest::InspectBackup { path: path.clone() })? {
                 IpcResponse::BackupInfo { info } => info,
                 r => return Err(format!("unexpected reply: {r:?}")),
             };
             print_backup(&info);
+            let has_commands = !info.commands.is_empty();
+            if yes && has_commands && !allow_commands {
+                return Err(
+                    "this backup has command sources (above); add --allow-commands to restore it"
+                        .into(),
+                );
+            }
             if !yes {
-                eprint!("Replace the current settings and profiles with this backup? [y/N] ");
+                eprint!(
+                    "Replace the current settings and profiles with this backup{}? [y/N] ",
+                    if has_commands {
+                        ", and run the commands above"
+                    } else {
+                        ""
+                    }
+                );
                 let mut line = String::new();
                 std::io::stdin()
                     .read_line(&mut line)
@@ -619,7 +647,11 @@ fn run(cli: Cli) -> Result<(), String> {
                     return Err("not restored".into());
                 }
             }
-            match daemon(IpcRequest::Restore { path })? {
+            // Agreed: with --allow-commands, or by answering y after the list.
+            match daemon(IpcRequest::Restore {
+                path,
+                allow_commands: has_commands,
+            })? {
                 IpcResponse::Restored { safety_backup, .. } => {
                     println!(
                         "restored; the previous state is in {}",

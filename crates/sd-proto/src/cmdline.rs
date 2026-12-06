@@ -1,17 +1,18 @@
 //! Command lines as one string (the GUI's and CLI's way to type an argv).
 
-/// Split a command line on spaces; double quotes group words (`\"` is a quote).
+/// Split a command line on spaces; double quotes group words. Inside quotes
+/// `\"` is a quote and `\\` a backslash; any other backslash is itself, so
+/// `"C:\Program Files\x.exe"` stays a Windows path.
 pub fn split_command_line(s: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let (mut quoted, mut any) = (false, false);
-    let mut chars = s.chars();
+    let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if quoted => match chars.next() {
-                Some(n) => cur.push(n),
-                None => cur.push('\\'),
-            },
+            '\\' if quoted && matches!(chars.peek(), Some('"' | '\\')) => {
+                cur.extend(chars.next());
+            }
             '"' => {
                 quoted = !quoted;
                 any = true;
@@ -42,10 +43,21 @@ pub fn join_command_line(argv: &[String]) -> String {
     argv.iter()
         .map(|a| {
             if !a.is_empty() && !a.chars().any(|c| c.is_whitespace() || c == '"') {
-                a.clone()
-            } else {
-                format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
+                return a.clone();
             }
+            // Escape quotes, and backslashes only where one would otherwise
+            // be read as an escape (before a quote or a backslash, or last).
+            let mut q = String::from('"');
+            let mut it = a.chars().peekable();
+            while let Some(c) = it.next() {
+                match c {
+                    '"' => q.push_str("\\\""),
+                    '\\' if matches!(it.peek(), None | Some('"' | '\\')) => q.push_str("\\\\"),
+                    c => q.push(c),
+                }
+            }
+            q.push('"');
+            q
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -62,5 +74,25 @@ mod tests {
         assert_eq!(split_command_line(&join_command_line(&argv)).unwrap(), argv);
         assert!(split_command_line("  ").is_err());
         assert!(split_command_line("a \"b").is_err());
+    }
+
+    #[test]
+    fn windows_paths_keep_their_backslashes() {
+        let argv = split_command_line(r#""C:\Program Files\x.exe" C:\tmp "a\\b" "end\\""#).unwrap();
+        assert_eq!(
+            argv,
+            vec![r"C:\Program Files\x.exe", r"C:\tmp", r"a\b", r"end\"]
+        );
+        let line = join_command_line(&argv);
+        assert!(line.starts_with(r#""C:\Program Files\x.exe""#), "{line}");
+        assert_eq!(split_command_line(&line).unwrap(), argv);
+        for odd in [r"a\", r"\\", r#"x\"y"#, r#"""#, "", r"a\\b"] {
+            let v = vec![odd.to_string(), "z w".into()];
+            assert_eq!(
+                split_command_line(&join_command_line(&v)).unwrap(),
+                v,
+                "{odd:?}"
+            );
+        }
     }
 }

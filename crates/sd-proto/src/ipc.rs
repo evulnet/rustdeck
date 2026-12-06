@@ -79,6 +79,11 @@ pub enum IpcRequest {
     /// Replace the current config with a backup (after saving a safety backup).
     Restore {
         path: std::path::PathBuf,
+        /// A backup with command sources (programs the daemon runs every few
+        /// seconds, with no button press) is refused unless this is set: the
+        /// user has seen [`BackupInfo::commands`] and agreed.
+        #[serde(default)]
+        allow_commands: bool,
     },
     /// Every look in the library (built-ins and `<config>/looks`).
     ListLooks,
@@ -317,6 +322,9 @@ pub struct BackupInfo {
     /// The LAN listener the backup's settings use (`None`: no settings in it).
     pub lan_listen: Option<String>,
     pub lan_enabled: Option<bool>,
+    /// Its command sources, as `tile: command line`. Restoring starts them.
+    #[serde(default)]
+    pub commands: Vec<String>,
 }
 
 /// One frame of an animated key preview: a PNG (as the GUI shows it, not

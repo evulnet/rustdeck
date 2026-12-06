@@ -29,6 +29,10 @@ jiff = "1.1"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+[target.'cfg(unix)'.dependencies]
+# killpg: a timed-out command source's whole process group.
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
 # tests/schema.rs checks docs/schema against the types.

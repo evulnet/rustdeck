@@ -151,6 +151,27 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   meter's thresholds). `GetLiveState` over IPC returns the history too. The
   GUI previews a graph with the tile's own readings once it has some, else
   made-up ones.
+- Fixes from a review of M7:
+  - Restoring a backup with command sources lists them and needs consent
+    (GUI: shown in the restore panel; CLI: the prompt, or `--allow-commands`
+    with `--yes`); the daemon refuses otherwise, before the safety backup.
+  - A command source's timeout kills what its shell started too (Unix
+    process group); output past the cap is drained instead of blocking the
+    program until the timeout.
+  - Command lines keep backslashes inside quotes (`"C:\Program Files\x.exe"`);
+    only `\"` and `\\` are escapes. `cmd /C` gets a shell line as typed.
+  - A key naming a look that no longer exists shows the classic layout, not
+    a blank key.
+  - The inspector saves a source change before the profile, and counts it
+    as saved only when the daemon took it; it no longer removes a source
+    because this key stopped showing its id (other profiles may), and typing
+    an id no longer copies the source of an id typed on the way (`nas` while
+    typing `nas.disk`).
+  - Save as look switches the key to the new look only once it's saved, and
+    leaves the Looks tab's editor alone.
+  - A profile export carries a customised default look (`meter.toml`, …) a
+    key uses through its source.
+  - `sysmon.ps1 -Every` keeps going after a failed reading.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).

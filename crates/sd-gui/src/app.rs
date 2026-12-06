@@ -183,6 +183,9 @@ pub struct App {
     look_save_name: String,
     /// The live id whose built-in source the form was loaded with.
     src_loaded: Option<String>,
+    /// While the typed id matches another saved source (shown in its
+    /// place): the form's own source from before, to put back after.
+    src_own: Option<Option<crate::form::SourceForm>>,
     /// The Looks tab's editor.
     lib: crate::looks::LookEditor,
     /// The Looks tab's sample values (`name=value, …`).
@@ -263,6 +266,11 @@ pub enum Reply {
     AssetForPicker(AssetId),
     Looks,
     LiveState(String),
+    /// The settings with the inspector's source change were saved: now
+    /// take them as saved and save the profile.
+    SourcesSaved(Box<(DaemonSettings, Profile, &'static str)>),
+    /// The inspector saved the key's look under this name (for that key).
+    TileLookSaved(String, Option<u8>),
     /// A look was saved (by this name) or deleted: reload the library.
     LookSaved(&'static str, Option<String>),
 }
@@ -717,6 +725,7 @@ impl App {
             live_history: Default::default(),
             look_save_name: String::new(),
             src_loaded: None,
+            src_own: None,
             lib: Default::default(),
             lib_sample: String::new(),
             look_thumbs: Default::default(),
@@ -867,6 +876,7 @@ impl App {
     /// settings) in the form.
     fn load_form_source(&mut self) {
         self.src_loaded = None;
+        self.src_own = None;
         self.form.source = None;
         if self.form.kind != KindChoice::Live {
             return;
@@ -896,33 +906,18 @@ impl App {
         let live = f.kind == KindChoice::Live;
         let want = if live { f.live_source()? } else { None };
         let mut list = saved.sources.clone();
-        // The form's source goes where the old one was, so an unchanged
-        // source compares equal.
-        let slot = self
-            .src_loaded
-            .as_deref()
-            .and_then(|old| list.iter().position(|s| s.tile.as_str() == old));
-        // Another key showing the same id keeps its source.
-        let shown_elsewhere = |id: &str| {
-            self.profile.iter().flat_map(|p| &p.tiles).any(|t| {
-                Some(t.key) != self.selected
-                    && matches!(&t.content, Content::Live { id: i, .. } if i.as_str() == id)
-            })
-        };
-        if let Some(old) = &self.src_loaded {
-            if !shown_elsewhere(old) {
-                list.retain(|s| s.tile.as_str() != old);
-            }
-        }
+        // Sources are per tile id, for every profile and deck, and this only
+        // sees one profile: so a source is never removed because this key
+        // stopped showing its id (renamed, or now a picture). It stays until
+        // removed in Settings → Sources, or "Pushed by another machine" is
+        // picked for that id.
         match want {
             Some(w) => match list.iter_mut().find(|s| s.tile == w.tile) {
                 Some(o) => *o = w,
-                None => list.insert(slot.unwrap_or(list.len()).min(list.len()), w),
+                None => list.push(w),
             },
             // "Pushed by another machine": a source on that id would refuse pushes.
-            None if live && !shown_elsewhere(f.live_id.trim()) => {
-                list.retain(|s| s.tile.as_str() != f.live_id.trim())
-            }
+            None if live => list.retain(|s| s.tile.as_str() != f.live_id.trim()),
             None => {}
         }
         Ok((list != saved.sources).then_some(list))
@@ -1006,18 +1001,12 @@ impl App {
                     self.error = Some("the classic layout isn't a look to save".into());
                     return Task::none();
                 };
-                // The tile now uses the saved look as it is.
-                self.form.look = crate::looks::TileLookForm {
-                    pick: crate::looks::LookPick::Named(name.clone()),
-                    ..Default::default()
-                };
-                self.look_save_name.clear();
                 return ask(
                     Q::PutLook {
                         name: name.clone(),
                         look,
                     },
-                    Reply::LookSaved("look saved; apply the key to use it", Some(name)),
+                    Reply::TileLookSaved(name, self.selected),
                 );
             }
         }
@@ -1126,7 +1115,7 @@ impl App {
                             if builtin {
                                 "back to the built-in look"
                             } else {
-                                "look deleted"
+                                "look deleted; keys that named it show the classic layout"
                             },
                             builtin.then_some(n),
                         ),
@@ -1232,18 +1221,36 @@ impl App {
                 return Task::none();
             }
         };
-        self.profile = Some(p.clone());
-        let put = ask(Q::PutProfile { profile: p }, Reply::Saved("saved"));
+        // This key left an id a source feeds: say the source stays.
+        let left = self.src_loaded.as_deref().is_some_and(|old| {
+            (self.form.kind != KindChoice::Live || self.form.live_id.trim() != old)
+                && self
+                    .settings_saved
+                    .iter()
+                    .flat_map(|s| &s.sources)
+                    .any(|s| s.tile.as_str() == old)
+        });
+        let done = if left {
+            "saved; the old id's source stays (remove it in Settings → Sources)"
+        } else {
+            "saved"
+        };
         match (sources, self.settings_saved.clone()) {
+            // The source first; the profile only once the daemon took it, so
+            // a refused source leaves both as they were, still unsaved.
             (Some(list), Some(mut s)) => {
                 s.sources = list;
-                self.settings_saved = Some(s.clone());
-                if let Some(cur) = self.settings.as_mut() {
-                    cur.sources = s.sources.clone();
-                }
-                ask(Q::PutSettings { settings: s }, Reply::Saved("source saved")).chain(put)
+                ask(
+                    Q::PutSettings {
+                        settings: s.clone(),
+                    },
+                    Reply::SourcesSaved(Box::new((s, p, done))),
+                )
             }
-            _ => put,
+            _ => {
+                self.profile = Some(p.clone());
+                ask(Q::PutProfile { profile: p }, Reply::Saved(done))
+            }
         }
     }
 
@@ -2235,9 +2242,21 @@ impl App {
             }
             Message::Bg(s) => self.form.bg = s,
             Message::LiveId(s) => {
-                // An id a source already feeds: show (and keep) that source.
-                if let Some(src) = self.saved_source(s.trim()) {
-                    self.form.source = Some(crate::form::SourceForm::from_source(src));
+                // An id a source already feeds: show (and keep) that source,
+                // and put the form's own back once the id stops matching
+                // (typing `nas.disk` passes `nas`).
+                match self.saved_source(s.trim()).cloned() {
+                    Some(src) => {
+                        if self.src_own.is_none() {
+                            self.src_own = Some(self.form.source.take());
+                        }
+                        self.form.source = Some(crate::form::SourceForm::from_source(&src));
+                    }
+                    None => {
+                        if let Some(own) = self.src_own.take() {
+                            self.form.source = own;
+                        }
+                    }
                 }
                 self.form.live_id = s;
             }
@@ -2510,7 +2529,14 @@ impl App {
             Message::RestoreConfirm => {
                 if let Some(info) = self.restore_pending.take() {
                     self.notice = Some("restoring…".into());
-                    return ask(Q::Restore { path: info.path }, Reply::Restored);
+                    // The panel listed its commands; Restore agrees to them.
+                    return ask(
+                        Q::Restore {
+                            path: info.path,
+                            allow_commands: true,
+                        },
+                        Reply::Restored,
+                    );
                 }
             }
             Message::RestoreCancel => self.restore_pending = None,
@@ -2982,6 +3008,29 @@ impl App {
                     Some(n) => Message::Lib(LibEdit::Open(n)),
                     None => Message::Lib(LibEdit::New),
                 }));
+            }
+            (Reply::TileLookSaved(name, key), R::Ok) => {
+                // Saved: the key now uses it as it is. The Looks tab's
+                // editor is left alone (it may have edits of its own).
+                if key.is_some() && key == self.selected {
+                    self.form.look = crate::looks::TileLookForm {
+                        pick: crate::looks::LookPick::Named(name),
+                        ..Default::default()
+                    };
+                    self.look_save_name.clear();
+                }
+                self.notice = Some("look saved; apply the key to use it".into());
+                self.error = None;
+                return ask(Q::ListLooks, Reply::Looks);
+            }
+            (Reply::SourcesSaved(b), R::Ok) => {
+                let (s, p, done) = *b;
+                if let Some(cur) = self.settings.as_mut() {
+                    cur.sources = s.sources.clone();
+                }
+                self.settings_saved = Some(s);
+                self.profile = Some(p.clone());
+                return ask(Q::PutProfile { profile: p }, Reply::Saved(done));
             }
             (Reply::Saved(what), R::Ok) => {
                 self.notice = Some(what.to_string());
@@ -4963,6 +5012,20 @@ impl App {
                 for l in lines {
                     panel = panel.push(text(l).size(13));
                 }
+                if !info.commands.is_empty() {
+                    panel = panel.push(
+                        text("It runs these commands on this machine every few seconds (command sources). Restore only a backup you trust:")
+                            .size(13)
+                            .style(text::danger),
+                    );
+                    for cmd in &info.commands {
+                        panel = panel.push(
+                            text(format!("    {cmd}"))
+                                .size(13)
+                                .font(iced::Font::MONOSPACE),
+                        );
+                    }
+                }
                 panel = panel
                     .push(text("It replaces the current settings and profiles (profiles not in the backup are removed). What's here now is saved to a safety backup first.").size(12))
                     .push(
@@ -5531,18 +5594,50 @@ mod tests {
         // Pushed: the source goes.
         let _ = a.update(Message::DataFrom(DataChoice::Pushed));
         assert_eq!(a.source_change().unwrap().unwrap().len(), 1);
-        // A new id: the old source goes, the new id gets one.
+        // A new id gets a source; the old one stays (another profile may
+        // show it).
         let _ = a.update(Message::DataFrom(DataChoice::Source(SourceChoice::Disk)));
         let _ = a.update(Message::LiveId("sys.disk".into()));
         let list = a.source_change().unwrap().unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].tile.as_str(), "sys.disk");
-        // Applying sends the settings and the profile.
+        let ids: Vec<&str> = list.iter().map(|s| s.tile.as_str()).collect();
+        assert_eq!(ids, ["sys.mem", "sys.clock", "sys.disk"]);
+        // Applying sends the settings; nothing counts as saved until the
+        // daemon takes them, then the profile follows.
         let _ = a.update(Message::Apply);
         assert!(a.error.is_none(), "{:?}", a.error);
+        let saved = |a: &App| a.settings_saved.as_ref().unwrap().sources.len();
+        assert_eq!(saved(&a), 2);
+        let mut s = a.settings_saved.clone().unwrap();
+        s.sources = list;
+        let p = a.profile.clone().unwrap();
+        let reply = |b| Reply::SourcesSaved(Box::new(b));
+        let _ = a.update(Message::Reply(
+            reply((s.clone(), p.clone(), "saved")),
+            Err("bad clock format".into()),
+        ));
+        assert_eq!(saved(&a), 2, "refused: still unsaved");
+        assert!(a.error.is_some());
+        let _ = a.update(Message::Reply(reply((s, p, "saved")), Ok(R::Ok)));
+        assert_eq!(saved(&a), 3);
+    }
+
+    #[test]
+    fn typing_an_id_shows_a_matching_source_only_while_it_matches() {
+        use crate::form::{DataChoice, SourceChoice};
+        let mut a = app_with_source();
+        // A new key's draft: a CPU source on an id of its own.
+        let _ = a.update(Message::DataFrom(DataChoice::Source(SourceChoice::Cpu)));
+        let _ = a.update(Message::LiveId("sys.mem".into()));
         assert_eq!(
-            a.settings_saved.as_ref().unwrap().sources[0].tile.as_str(),
-            "sys.disk"
+            a.form.source.as_ref().map(|s| s.choice),
+            Some(SourceChoice::Memory),
+            "the saved source on that id"
+        );
+        let _ = a.update(Message::LiveId("sys.mem2".into()));
+        assert_eq!(
+            a.form.source.as_ref().map(|s| s.choice),
+            Some(SourceChoice::Cpu),
+            "its own back"
         );
     }
 
@@ -5588,6 +5683,15 @@ mod tests {
         )));
         let _ = a.update(Message::TileLook(TileLookEdit::SaveAs));
         assert!(a.error.is_none(), "{:?}", a.error);
+        assert_ne!(
+            a.form.look.pick,
+            LookPick::Named("blue-meter".into()),
+            "not before the daemon saved it"
+        );
+        let saved = |r| Message::Reply(Reply::TileLookSaved("blue-meter".into(), Some(3)), r);
+        let _ = a.update(saved(Err("disk full".into())));
+        assert_ne!(a.form.look.pick, LookPick::Named("blue-meter".into()));
+        let _ = a.update(saved(Ok(R::Ok)));
         assert_eq!(a.form.look.pick, LookPick::Named("blue-meter".into()));
     }
 
