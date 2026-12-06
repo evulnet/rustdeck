@@ -190,8 +190,9 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   unit and the macOS LaunchAgent have never run on a real machine.
 - winget: CI, the draft-release workflow and the manifests exist; no release
   has been cut yet.
-- `integrations/sysmon/sysmon.ps1` has never run on Windows (no PowerShell
-  on the Linux dev box); `sysmon.sh` is covered by a daemon test.
+- `integrations/sysmon/sysmon.ps1`: readings verified with `-Print` on
+  Windows 11 (Windows PowerShell 5.1, 2026-12-06); an actual push from
+  Windows hasn't been tried. `sysmon.sh` is covered by a daemon test.
 - Command sources on Windows (`cmd /C`, the hidden console window) are
   untested; the Linux path is covered by tests.
 - Dropping an image onto the key under the cursor works on Windows only; other

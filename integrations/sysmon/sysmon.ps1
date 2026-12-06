@@ -84,7 +84,7 @@ function Once {
     $ok = $true
     # CPU: the performance class isn't localised, unlike counter paths.
     $cpu = [math]::Round([double](Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime)
-    $cpu = [math]::Min(100, [math]::Max(0, $cpu))
+    $cpu = [math]::Min([double]100, [math]::Max([double]0, $cpu))
     $ok = (Push 'cpu' @{
         title = (Title 'CPU'); value = $cpu; lines = @(@{ text = "$cpu%" })
         progress = $cpu / 100; fields = @{ percent = $cpu }
@@ -94,7 +94,7 @@ function Once {
     $total = [double]$os.TotalVisibleMemorySize * 1024
     $free = [double]$os.FreePhysicalMemory * 1024
     $used = $total - $free
-    $pct = [math]::Round(100 * $used / [math]::Max(1, $total))
+    $pct = [math]::Round(100 * $used / [math]::Max([double]1, $total))
     $u = Human $used; $t = Human $total
     $ok = (Push 'mem' @{
         title = (Title 'RAM'); value = $pct; lines = @(@{ text = "$pct%" }, @{ text = "$u of $t" })

@@ -138,5 +138,6 @@ On Linux the token goes to `curl` on its standard input, so other users can't
 see it in the process list.
 
 Status: `sysmon.sh` is tested against a real daemon in the test suite
-(`the_sysmon_script_pushes_what_the_builtin_sources_do`); `sysmon.ps1` hasn't
-run on a real Windows machine yet.
+(`the_sysmon_script_pushes_what_the_builtin_sources_do`); `sysmon.ps1`'s
+readings were checked with `-Print` on Windows 11 (PowerShell 5.1), but a
+push from Windows hasn't been tried yet.

@@ -130,8 +130,8 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   `sys.<host>.cpu|mem|disk`, with the same fields, lines and titles as the
   built-in sources, so the `meter` and `disk` looks and the same rules fit.
   Cron, systemd timer and Task Scheduler recipes in its README. The shell
-  script is tested against a real daemon; the PowerShell one hasn't run on
-  Windows yet.
+  script is tested against a real daemon; the PowerShell one's readings were
+  checked on Windows 11 (which caught an integer overflow with 64 GB of RAM).
 - Published JSON Schemas (M7 step 5): `docs/schema/push.schema.json` (the
   LAN push body) and `docs/schema/look.schema.json` (a look), generated from
   the `sd-proto` types (`schema` feature, schemars) with limits and
