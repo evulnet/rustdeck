@@ -178,7 +178,7 @@ fn write_with(
             let Ok(look) = toml::from_str::<sd_proto::Look>(&text) else {
                 continue;
             };
-            if look.validate().is_err() || sd_proto::look::check_look_name(&name).is_err() {
+            if look.validate().is_err() || sd_proto::look::check_library_name(&name).is_err() {
                 continue;
             }
             for id in look.assets() {
@@ -433,7 +433,7 @@ fn classify(name: &str) -> Result<Entry> {
                 .strip_prefix("looks/")
                 .and_then(|r| r.strip_suffix(".toml"))
             {
-                sd_proto::look::check_look_name(stem).map_err(|_| bad())?;
+                sd_proto::look::check_library_name(stem).map_err(|_| bad())?;
                 Entry::Look(stem.to_string())
             } else {
                 return Err(bad());

@@ -90,6 +90,16 @@ impl SourceKind {
             SourceKind::Disk { .. } => "disk",
         }
     }
+
+    /// The library look a tile fed by this source gets unless it picks one.
+    pub fn default_look(&self) -> Option<&'static str> {
+        match self {
+            SourceKind::Cpu | SourceKind::Memory => Some("meter"),
+            SourceKind::Disk { .. } => Some("disk"),
+            SourceKind::Clock { .. } => Some("clock"),
+            SourceKind::Http { .. } => None,
+        }
+    }
 }
 
 impl Source {

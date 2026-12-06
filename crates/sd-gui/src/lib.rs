@@ -8,6 +8,7 @@ pub mod crop;
 pub mod drop;
 pub mod form;
 pub mod ipc;
+pub mod looks;
 pub mod picker;
 pub mod single;
 

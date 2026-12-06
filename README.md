@@ -127,7 +127,10 @@ should do) is in [integrations/template/AGENTS.md](integrations/template/AGENTS.
 ## Built-in sources
 
 For things the deck's own machine can read, no pusher is needed: the daemon
-feeds a live tile itself. Settings → Sources, or:
+feeds a live tile itself. In the GUI: pick a key, Shows → **Live data**,
+then **Comes from** (pushed by another machine, a URL, the clock, CPU,
+memory or disk) and fill in its fields there; Settings → Sources lists them
+all. Or from the CLI:
 
 ```bash
 streamdeck-cli source add clock --clock                 # 19:23 / Sat 5 Dec
@@ -140,8 +143,8 @@ streamdeck-cli source list
 streamdeck-cli source remove clock
 ```
 
-Then put the tile id on a key (Live tiles → Incoming → *Put on key…*). The
-reading is the tile's `value`, so rules colour it like a pushed one: CPU and
+From the CLI, then put the tile id on a key (Settings → Sources → *Put on a
+key…*). The reading is the tile's `value`, so rules colour it like a pushed one: CPU and
 memory are % in use, a disk is **% free** (`{ max = 10, bg = "#a01010" }`
 catches a full disk), a clock is the formatted time, and HTTP is the JSON at
 `--value` (a JSON pointer), or the whole reply. A failed fetch shows value
@@ -185,10 +188,20 @@ rules = [
 ]
 ```
 
-Your own looks go in `<config>/looks/<name>.toml` (same shape as `look`, minus
-`name`; a file named like a built-in replaces it). See the top of
-`crates/sd-proto/src/look.rs` for every element and field. A GUI editor for
-looks is next on the roadmap (PLAN.md, M7).
+In the GUI, a live key's **Look** section picks the look (*Automatic* is
+the source's own, *Classic* the old layout), recolours its named colours,
+and *Edit elements for this key* copies its elements into an editor (text,
+bar, icon: template, position, size, colour) with a live preview of the
+tile's current values. *Save as look* puts the result in the library. Each
+rule names the value it tests (*When* `percent`) and can set look colours.
+"Preview a value" tries a value against the rules.
+
+The **Looks** tab is the library: every look with a preview, an editor with
+"Try values" (`percent=97, title=RAM`), Save, Delete (or *Back to built-in*
+for a changed built-in), and Import/Export of `.toml` files. The files live
+in `<config>/looks/<name>.toml` (same shape as `look`, minus `name`; a file
+named like a built-in replaces it, and `classic` is reserved). See the top of
+`crates/sd-proto/src/look.rs` for every element and field.
 
 ## Several decks
 

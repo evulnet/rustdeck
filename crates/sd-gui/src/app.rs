@@ -41,6 +41,7 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STA
 pub enum Tab {
     Keys,
     Live,
+    Looks,
     Tokens,
     Settings,
 }
@@ -52,6 +53,7 @@ impl Tab {
             "live" => Some(Tab::Live),
             "tokens" => Some(Tab::Tokens),
             "settings" => Some(Tab::Settings),
+            "looks" => Some(Tab::Looks),
             _ => None,
         }
     }
@@ -123,6 +125,9 @@ struct SimForm {
     value: String,
 }
 
+/// Named previews.
+type Thumbs = Vec<(String, img::Handle)>;
+
 pub struct App {
     hooks: DevHooks,
     tab: Tab,
@@ -162,8 +167,28 @@ pub struct App {
     /// `lan.allow` as typed: comma-separated.
     lan_allow: String,
     idle_after: String,
-    /// Settings → Sources: the "add a source" form.
-    src_form: crate::form::SourceForm,
+    /// The look library, as the daemon last listed it.
+    looks: std::collections::BTreeMap<String, sd_proto::Look>,
+    /// Which of `looks` are built in.
+    builtin_looks: Vec<String>,
+    /// Look files that didn't load.
+    look_problems: Vec<String>,
+    /// Bumped when `looks` changes (the draft preview's cache key).
+    looks_gen: u64,
+    /// The selected live tile's current state (its id, the state).
+    live_state: Option<(String, TileState)>,
+    /// The inspector's "Save as look" name.
+    look_save_name: String,
+    /// The live id whose built-in source the form was loaded with.
+    src_loaded: Option<String>,
+    /// The Looks tab's editor.
+    lib: crate::looks::LookEditor,
+    /// The Looks tab's sample values (`name=value, …`).
+    lib_sample: String,
+    /// The Looks tab's thumbnails, for `looks_gen`.
+    look_thumbs: std::cell::RefCell<Option<(u64, Thumbs)>>,
+    /// The Looks tab's big preview and what it was drawn from.
+    lib_preview: std::cell::RefCell<Option<(String, img::Handle)>>,
     /// The settings as the daemon last sent them, so source edits don't also
     /// save half-edited LAN settings.
     settings_saved: Option<DaemonSettings>,
@@ -234,6 +259,48 @@ pub enum Reply {
     Live,
     IconFor(IconTarget),
     AssetForPicker(AssetId),
+    Looks,
+    LiveState(String),
+    /// A look was saved (by this name) or deleted: reload the library.
+    LookSaved(&'static str, Option<String>),
+}
+
+/// An edit in the inspector's Look section.
+#[derive(Debug, Clone)]
+pub enum TileLookEdit {
+    Pick(crate::looks::LookPick),
+    Color(String, String),
+    Bg(String),
+    /// Copy the look's elements to the tile, to change them.
+    Customize,
+    /// Drop the tile's own elements: back to the look's.
+    Reset,
+    Add(crate::looks::ElemKind),
+    Elem(usize, crate::looks::ElemEdit),
+    SaveName(String),
+    SaveAs,
+}
+
+/// An edit on the Looks tab.
+#[derive(Debug, Clone)]
+pub enum LibEdit {
+    Open(String),
+    New,
+    Name(String),
+    ColorName(usize, String),
+    Color(usize, String),
+    ColorAdd,
+    ColorRemove(usize),
+    Bg(String),
+    Add(crate::looks::ElemKind),
+    Elem(usize, crate::looks::ElemEdit),
+    Sample(String),
+    Save,
+    Delete,
+    Export,
+    ExportTo(Option<PathBuf>),
+    Import,
+    ImportFrom(Option<PathBuf>),
 }
 
 /// An edit to one live-tile rule in the inspector.
@@ -247,6 +314,12 @@ pub enum RuleEdit {
     Fg(String),
     Text(String),
     Tint(String),
+    /// Which value it tests (empty: the main value).
+    Field(String),
+    ColorName(usize, String),
+    ColorValue(usize, String),
+    ColorAdd,
+    ColorRemove(usize),
     PickIcon,
     ClearIcon,
     Up,
@@ -332,11 +405,17 @@ pub enum Message {
     LanAllow(String),
     IdleAfter(String),
     IdleTo(u8),
+    /// Go to key n on the Keys tab.
+    ShowKey(u8),
+    /// Where the selected live tile's values come from.
+    DataFrom(crate::form::DataChoice),
+    /// A field of the selected tile's built-in source.
     SrcField(SrcField, String),
-    SrcKind(crate::form::SourceChoice),
-    SrcAdd,
-    SrcEdit(usize),
     SrcRemove(usize),
+    /// The inspector's Look section.
+    TileLook(TileLookEdit),
+    /// The Looks tab.
+    Lib(LibEdit),
     StaleAfter(String),
     SaveSettings,
     SwitchProfile(ProfileName),
@@ -564,6 +643,10 @@ impl std::fmt::Display for DeckChoice {
 /// The message a colour field sends when its text becomes `hex`.
 fn color_message(t: ColorTarget, hex: String) -> Message {
     match t {
+        ColorTarget::LookColor(_) | ColorTarget::LibColor(_) => {
+            unreachable!("named colours go through App::color_message")
+        }
+        ColorTarget::RuleColor(i, j) => Message::Rule(i, RuleEdit::ColorValue(j, hex)),
         ColorTarget::Bg => Message::Bg(hex),
         ColorTarget::Label => Message::LabelColor(hex),
         ColorTarget::SimBg => Message::SimBg(hex),
@@ -620,7 +703,17 @@ impl App {
             after_save: None,
             lan_allow: String::new(),
             idle_after: String::new(),
-            src_form: Default::default(),
+            looks: Default::default(),
+            builtin_looks: Vec::new(),
+            look_problems: Vec::new(),
+            looks_gen: 0,
+            live_state: None,
+            look_save_name: String::new(),
+            src_loaded: None,
+            lib: Default::default(),
+            lib_sample: String::new(),
+            look_thumbs: Default::default(),
+            lib_preview: Default::default(),
             settings_saved: None,
             icons_for: None,
             icon_previews: Vec::new(),
@@ -700,6 +793,7 @@ impl App {
             ask(Q::ListTokens, Reply::Tokens),
             ask(Q::GetSettings, Reply::Settings),
             ask(Q::ListProfiles, Reply::Profiles),
+            ask(Q::ListLooks, Reply::Looks),
         ])
     }
 
@@ -718,6 +812,8 @@ impl App {
     fn load_form(&mut self) {
         let tile = self.selected.and_then(|k| self.profile.as_ref()?.tile(k));
         self.form = TileForm::from_tile(tile);
+        self.load_form_source();
+        self.look_save_name.clear();
         for slot in Slot::ALL {
             self.editors[slot.i()] = ActEditors::load(self.act(slot));
         }
@@ -755,9 +851,320 @@ impl App {
         let f = self.form_with_editors();
         let saved = profile.tile(key).cloned();
         match f.to_tile(key) {
-            Ok(t) if t == saved => None,
+            Ok(t) if t == saved && matches!(self.source_change(), Ok(None)) => None,
             _ => Some(key),
         }
+    }
+
+    /// Put the selected live tile's built-in source (from the saved
+    /// settings) in the form.
+    fn load_form_source(&mut self) {
+        self.src_loaded = None;
+        self.form.source = None;
+        if self.form.kind != KindChoice::Live {
+            return;
+        }
+        let id = self.form.live_id.trim().to_string();
+        if let Some(src) = self.saved_source(&id) {
+            self.form.source = Some(crate::form::SourceForm::from_source(src));
+            self.src_loaded = Some(id);
+        }
+    }
+
+    fn saved_source(&self, id: &str) -> Option<&sd_proto::Source> {
+        self.settings_saved
+            .as_ref()?
+            .sources
+            .iter()
+            .find(|s| s.tile.as_str() == id)
+    }
+
+    /// The settings' source list as the inspector would leave it, if that
+    /// differs from what's saved; or the form's error.
+    fn source_change(&self) -> Result<Option<Vec<sd_proto::Source>>, String> {
+        let Some(saved) = &self.settings_saved else {
+            return Ok(None);
+        };
+        let f = &self.form;
+        let live = f.kind == KindChoice::Live;
+        let want = if live { f.live_source()? } else { None };
+        let mut list = saved.sources.clone();
+        // The form's source goes where the old one was, so an unchanged
+        // source compares equal.
+        let slot = self
+            .src_loaded
+            .as_deref()
+            .and_then(|old| list.iter().position(|s| s.tile.as_str() == old));
+        // Another key showing the same id keeps its source.
+        let shown_elsewhere = |id: &str| {
+            self.profile.iter().flat_map(|p| &p.tiles).any(|t| {
+                Some(t.key) != self.selected
+                    && matches!(&t.content, Content::Live { id: i, .. } if i.as_str() == id)
+            })
+        };
+        if let Some(old) = &self.src_loaded {
+            if !shown_elsewhere(old) {
+                list.retain(|s| s.tile.as_str() != old);
+            }
+        }
+        match want {
+            Some(w) => match list.iter_mut().find(|s| s.tile == w.tile) {
+                Some(o) => *o = w,
+                None => list.insert(slot.unwrap_or(list.len()).min(list.len()), w),
+            },
+            // "Pushed by another machine": a source on that id would refuse pushes.
+            None if live && !shown_elsewhere(f.live_id.trim()) => {
+                list.retain(|s| s.tile.as_str() != f.live_id.trim())
+            }
+            None => {}
+        }
+        Ok((list != saved.sources).then_some(list))
+    }
+
+    /// The look the form's live tile would be drawn with (`None`: classic).
+    fn form_look(&self, f: &TileForm) -> Option<sd_proto::Look> {
+        let choice = f.look.to_tile_look().unwrap_or(None);
+        sd_proto::look::resolve_look(choice.as_ref(), f.source_default_look(), &self.looks)
+    }
+
+    /// The named colours the inspector's Look section offers, in order.
+    fn look_color_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .form
+            .look
+            .base(self.form.source_default_look())
+            .and_then(|b| self.looks.get(b))
+            .map(|l| l.colors.keys().cloned().collect())
+            .unwrap_or_default();
+        for k in self.form.look.colors.keys() {
+            if !names.contains(k) {
+                names.push(k.clone());
+            }
+        }
+        names
+    }
+
+    fn edit_tile_look(&mut self, e: TileLookEdit) -> Task<Message> {
+        use crate::looks::{apply_elem_edit, ElemForm};
+        let auto = self.form.source_default_look();
+        let l = &mut self.form.look;
+        match e {
+            TileLookEdit::Pick(p) => {
+                // A different look: its own colours and elements.
+                *l = crate::looks::TileLookForm {
+                    pick: p,
+                    ..Default::default()
+                };
+            }
+            TileLookEdit::Color(name, v) => {
+                l.pin(auto);
+                l.colors.insert(name, v);
+            }
+            TileLookEdit::Bg(v) => {
+                l.pin(auto);
+                l.bg = v;
+            }
+            TileLookEdit::Customize => {
+                l.pin(auto);
+                let base = l.base(auto).and_then(|b| self.looks.get(b));
+                l.elements = Some(
+                    base.map(|b| b.elements.iter().map(ElemForm::from_element).collect())
+                        .unwrap_or_default(),
+                );
+            }
+            TileLookEdit::Reset => l.elements = None,
+            TileLookEdit::Add(k) => {
+                l.pin(auto);
+                l.elements
+                    .get_or_insert_with(Vec::new)
+                    .push(ElemForm::new(k));
+            }
+            TileLookEdit::Elem(i, edit) => {
+                if let Some(els) = l.elements.as_mut() {
+                    apply_elem_edit(els, i, edit);
+                }
+            }
+            TileLookEdit::SaveName(n) => self.look_save_name = n,
+            TileLookEdit::SaveAs => {
+                let name = self.look_save_name.trim().to_string();
+                if let Err(e) = sd_proto::look::check_library_name(&name) {
+                    self.error = Some(e.to_string());
+                    return Task::none();
+                }
+                if let Err(e) = self.form.look.to_tile_look() {
+                    self.error = Some(e);
+                    return Task::none();
+                }
+                let Some(look) = self.form_look(&self.form) else {
+                    self.error = Some("the classic layout isn't a look to save".into());
+                    return Task::none();
+                };
+                // The tile now uses the saved look as it is.
+                self.form.look = crate::looks::TileLookForm {
+                    pick: crate::looks::LookPick::Named(name.clone()),
+                    ..Default::default()
+                };
+                self.look_save_name.clear();
+                return ask(
+                    Q::PutLook {
+                        name: name.clone(),
+                        look,
+                    },
+                    Reply::LookSaved("look saved; apply the key to use it", Some(name)),
+                );
+            }
+        }
+        Task::none()
+    }
+
+    fn edit_lib(&mut self, e: LibEdit) -> Task<Message> {
+        use crate::looks::{apply_elem_edit, ElemForm, LookEditor};
+        let ed = &mut self.lib;
+        match e {
+            LibEdit::Open(n) => {
+                if let Some(l) = self.looks.get(&n) {
+                    self.lib = LookEditor::open(&n, l);
+                }
+            }
+            LibEdit::New => {
+                self.lib = LookEditor {
+                    name: "my-look".into(),
+                    colors: vec![("accent".into(), "#30c060".into())],
+                    elements: vec![
+                        ElemForm::from_element(&sd_proto::look::Element::Text {
+                            text: "{title}".into(),
+                            y: 4.0,
+                            size: 14.0,
+                            color: None,
+                            align: sd_proto::look::Align::Center,
+                        }),
+                        ElemForm::from_element(&sd_proto::look::Element::Text {
+                            text: "{value}".into(),
+                            y: 34.0,
+                            size: 24.0,
+                            color: Some("accent".into()),
+                            align: sd_proto::look::Align::Center,
+                        }),
+                    ],
+                    ..Default::default()
+                };
+            }
+            LibEdit::Name(v) => ed.name = v,
+            LibEdit::ColorName(i, v) => {
+                if let Some(c) = ed.colors.get_mut(i) {
+                    c.0 = v;
+                }
+            }
+            LibEdit::Color(i, v) => {
+                if let Some(c) = ed.colors.get_mut(i) {
+                    c.1 = v;
+                }
+            }
+            LibEdit::ColorAdd => ed.colors.push((String::new(), "#ffffff".into())),
+            LibEdit::ColorRemove(i) => {
+                if i < ed.colors.len() {
+                    ed.colors.remove(i);
+                }
+            }
+            LibEdit::Bg(v) => ed.bg = v,
+            LibEdit::Add(k) => ed.elements.push(ElemForm::new(k)),
+            LibEdit::Elem(i, edit) => apply_elem_edit(&mut ed.elements, i, edit),
+            LibEdit::Sample(v) => self.lib_sample = v,
+            LibEdit::Save => {
+                let name = ed.name.trim().to_string();
+                if let Err(e) = sd_proto::look::check_library_name(&name) {
+                    self.error = Some(e.to_string());
+                    return Task::none();
+                }
+                match ed.to_look() {
+                    Ok(look) => {
+                        return ask(
+                            Q::PutLook {
+                                name: name.clone(),
+                                look,
+                            },
+                            Reply::LookSaved("look saved", Some(name)),
+                        )
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            LibEdit::Delete => {
+                if let Some(n) = ed.loaded.clone() {
+                    let builtin = self.builtin_looks.contains(&n);
+                    return ask(
+                        Q::DeleteLook { name: n.clone() },
+                        Reply::LookSaved(
+                            if builtin {
+                                "back to the built-in look"
+                            } else {
+                                "look deleted"
+                            },
+                            builtin.then_some(n),
+                        ),
+                    );
+                }
+            }
+            LibEdit::Export => {
+                let name = format!("{}.toml", ed.name.trim());
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Look", &["toml"])
+                            .set_file_name(name)
+                            .save_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    |p| Message::Lib(LibEdit::ExportTo(p)),
+                );
+            }
+            LibEdit::ExportTo(Some(path)) => {
+                let out = ed
+                    .to_look()
+                    .and_then(|l| toml::to_string(&l).map_err(|e| e.to_string()))
+                    .and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string()));
+                match out {
+                    Ok(()) => self.notice = Some(format!("look written to {}", path.display())),
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            LibEdit::Import => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Look", &["toml"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    |p| Message::Lib(LibEdit::ImportFrom(p)),
+                );
+            }
+            LibEdit::ImportFrom(Some(path)) => {
+                let read = std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| toml::from_str::<sd_proto::Look>(&t).map_err(|e| e.to_string()))
+                    .and_then(|l| l.validate().map(|_| l).map_err(|e| e.to_string()));
+                match read {
+                    Ok(l) => {
+                        let stem = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("imported")
+                            .to_lowercase()
+                            .replace([' ', '_'], "-");
+                        self.lib = LookEditor::open(&stem, &l);
+                        // Not in the library until saved.
+                        self.lib.loaded = None;
+                        self.notice = Some("imported: check it, then Save".into());
+                    }
+                    Err(e) => self.error = Some(format!("{}: {e}", path.display())),
+                }
+            }
+            LibEdit::ExportTo(None) | LibEdit::ImportFrom(None) => {}
+        }
+        Task::none()
     }
 
     /// Whether `msg` would replace the inspector's form with something else.
@@ -790,8 +1197,26 @@ impl App {
                 return Task::none();
             }
         }
+        let sources = match self.source_change() {
+            Ok(s) => s,
+            Err(e) => {
+                self.error = Some(e);
+                return Task::none();
+            }
+        };
         self.profile = Some(p.clone());
-        ask(Q::PutProfile { profile: p }, Reply::Saved("saved"))
+        let put = ask(Q::PutProfile { profile: p }, Reply::Saved("saved"));
+        match (sources, self.settings_saved.clone()) {
+            (Some(list), Some(mut s)) => {
+                s.sources = list;
+                self.settings_saved = Some(s.clone());
+                if let Some(cur) = self.settings.as_mut() {
+                    cur.sources = s.sources.clone();
+                }
+                ask(Q::PutSettings { settings: s }, Reply::Saved("source saved")).chain(put)
+            }
+            _ => put,
+        }
     }
 
     fn import(&mut self, path: PathBuf) -> Task<Message> {
@@ -871,6 +1296,18 @@ impl App {
     }
 
     /// The text currently in the colour field `t`.
+    /// The message that puts `hex` in the field the picker edits.
+    fn color_message(&self, t: ColorTarget, hex: String) -> Message {
+        match t {
+            ColorTarget::LookColor(i) => match self.look_color_names().get(i) {
+                Some(n) => Message::TileLook(TileLookEdit::Color(n.clone(), hex)),
+                None => Message::DismissError,
+            },
+            ColorTarget::LibColor(i) => Message::Lib(LibEdit::Color(i, hex)),
+            _ => color_message(t, hex),
+        }
+    }
+
     fn color_field(&self, t: ColorTarget) -> String {
         let rule = |i: usize, f: fn(&RuleForm) -> &String| {
             self.form
@@ -887,6 +1324,31 @@ impl App {
             ColorTarget::RuleFg(i) => rule(i, |r| &r.fg),
             ColorTarget::RuleTint(i) => rule(i, |r| &r.tint),
             ColorTarget::ToggleBg => self.form.toggle_bg.clone(),
+            ColorTarget::LookColor(i) => {
+                let names = self.look_color_names();
+                let Some(n) = names.get(i) else {
+                    return String::new();
+                };
+                self.form.look.colors.get(n).cloned().unwrap_or_else(|| {
+                    // The look's own colour, to start from.
+                    self.form_look(&self.form)
+                        .and_then(|l| l.colors.get(n).map(|c| c.to_string()))
+                        .unwrap_or_default()
+                })
+            }
+            ColorTarget::RuleColor(i, j) => self
+                .form
+                .rules
+                .get(i)
+                .and_then(|r| r.colors.get(j))
+                .map(|c| c.1.clone())
+                .unwrap_or_default(),
+            ColorTarget::LibColor(i) => self
+                .lib
+                .colors
+                .get(i)
+                .map(|c| c.1.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -1056,7 +1518,13 @@ impl App {
         const PX: u32 = 72;
         let hex = c.map(|c| c.to_string()).unwrap_or_default();
         let asset = |id: Option<&AssetId>| id.and_then(|id| self.picker_assets.get(id));
-        let rgb = if t == ColorTarget::SimBg {
+        let rgb = if let ColorTarget::LibColor(i) = t {
+            let mut ed = self.lib.clone();
+            if let Some(c) = ed.colors.get_mut(i) {
+                c.1 = hex;
+            }
+            self.render_lib(&ed)
+        } else if t == ColorTarget::SimBg {
             let tile = self.sim_tile();
             let rules: &[sd_proto::Rule] = match tile.map(|t| &t.content) {
                 Some(Content::Live { rules, .. }) => rules,
@@ -1100,7 +1568,18 @@ impl App {
                         }
                     }
                 }
-                ColorTarget::SimBg => {}
+                ColorTarget::SimBg | ColorTarget::LibColor(_) => {}
+                ColorTarget::LookColor(i) => {
+                    if let Some(n) = self.look_color_names().get(i) {
+                        f.look.pin(f.source_default_look());
+                        f.look.colors.insert(n.clone(), hex);
+                    }
+                }
+                ColorTarget::RuleColor(i, j) => {
+                    if let Some(c) = f.rules.get_mut(i).and_then(|r| r.colors.get_mut(j)) {
+                        c.1 = hex;
+                    }
+                }
                 ColorTarget::ToggleBg => {
                     // Preview the second state.
                     f.toggle_bg = hex;
@@ -1147,6 +1626,40 @@ impl App {
                     .first()
                     .clone()
             }
+            KindChoice::Live if self.form_look(f).is_some() => {
+                let look = self.form_look(f)?;
+                let rules = f.live_rules().unwrap_or_default();
+                let state = self.preview_state(f, &look, &rules);
+                let rule = match t {
+                    Some(
+                        ColorTarget::RuleBg(i)
+                        | ColorTarget::RuleFg(i)
+                        | ColorTarget::RuleTint(i)
+                        | ColorTarget::RuleColor(i, _),
+                    ) => f.rules.get(i).and_then(|r| r.to_rule(i + 1).ok()),
+                    Some(ColorTarget::Bg) => None,
+                    _ => sd_proto::rules::first_match_state(&rules, Some(&state)).cloned(),
+                };
+                sd_render::render_look(
+                    PX,
+                    &sd_render::LookInput {
+                        look: &look,
+                        state: Some(&state),
+                        state_image: None,
+                        rule: rule.as_ref(),
+                        rule_icon: asset(rule.as_ref().and_then(|r| r.icon.as_ref())),
+                        icons: &self.picker_assets,
+                        tile: sd_render::LiveLook {
+                            icon: asset(f.image.as_ref()),
+                            bg: Color::parse(f.bg.trim()),
+                            label: label.as_ref(),
+                            stale: false,
+                        },
+                    },
+                )
+                .first()
+                .clone()
+            }
             KindChoice::Live => {
                 let state = TileState {
                     // Only what a rule shows, except a sample title to
@@ -1192,6 +1705,56 @@ impl App {
             }
             KindChoice::Empty => return None,
         })
+    }
+
+    /// What a draft with a look is drawn with: the tile's current values
+    /// (else made-up ones, to show the layout), with "Preview a value" put
+    /// in the main value and in every value a rule tests.
+    fn preview_state(
+        &self,
+        f: &TileForm,
+        look: &sd_proto::Look,
+        rules: &[sd_proto::Rule],
+    ) -> TileState {
+        let mut state = self
+            .live_state
+            .as_ref()
+            .filter(|(id, _)| id == f.live_id.trim())
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| crate::looks::sample_state(look, ""));
+        if let Some(v) = parse_value(&self.rule_test) {
+            state.value = Some(v.clone());
+            for r in rules {
+                if let Some(name) = &r.field {
+                    state.fields.insert(name.clone(), v.clone());
+                }
+            }
+        }
+        state
+    }
+
+    /// A Looks tab look drawn with its sample values (and the typed ones).
+    fn render_lib(&self, ed: &crate::looks::LookEditor) -> image::RgbImage {
+        let look = ed.to_look().unwrap_or_default();
+        self.render_sample(&look, &self.lib_sample)
+    }
+
+    fn render_sample(&self, look: &sd_proto::Look, typed: &str) -> image::RgbImage {
+        let state = crate::looks::sample_state(look, typed);
+        sd_render::render_look(
+            72,
+            &sd_render::LookInput {
+                look,
+                state: Some(&state),
+                state_image: None,
+                rule: None,
+                rule_icon: None,
+                icons: &self.picker_assets,
+                tile: Default::default(),
+            },
+        )
+        .first()
+        .clone()
     }
 
     fn refresh_crop_preview(&self, d: &mut CropDialog) {
@@ -1265,6 +1828,14 @@ impl App {
                 ];
                 if self.tab == Tab::Live || self.form.kind == KindChoice::Live {
                     polls.push(ask(Q::ListLive, Reply::Live));
+                }
+                if self.form.kind == KindChoice::Live {
+                    if let Ok(id) = TileId::new(self.form.live_id.trim()) {
+                        polls.push(ask(
+                            Q::GetLiveState { id: id.clone() },
+                            Reply::LiveState(id.to_string()),
+                        ));
+                    }
                 }
                 return Task::batch(polls);
             }
@@ -1584,7 +2155,13 @@ impl App {
                 }
             }
             Message::Bg(s) => self.form.bg = s,
-            Message::LiveId(s) => self.form.live_id = s,
+            Message::LiveId(s) => {
+                // An id a source already feeds: show (and keep) that source.
+                if let Some(src) = self.saved_source(s.trim()) {
+                    self.form.source = Some(crate::form::SourceForm::from_source(src));
+                }
+                self.form.live_id = s;
+            }
             Message::LabelText(s) => self.form.label_text = s,
             Message::LabelSize(s) => self.form.label_size = s,
             Message::LabelColor(s) => self.form.label_color = s,
@@ -1706,6 +2283,31 @@ impl App {
                     RuleEdit::Fg(v) => r.fg = v,
                     RuleEdit::Text(v) => r.text = v,
                     RuleEdit::Tint(v) => r.tint = v,
+                    RuleEdit::Field(v) => r.field = v,
+                    RuleEdit::ColorName(j, v) => {
+                        if let Some(c) = r.colors.get_mut(j) {
+                            c.0 = v;
+                        }
+                    }
+                    RuleEdit::ColorValue(j, v) => {
+                        if let Some(c) = r.colors.get_mut(j) {
+                            c.1 = v;
+                        }
+                    }
+                    RuleEdit::ColorAdd => {
+                        // Offer the look's first colour no rule sets yet.
+                        let taken: Vec<String> = r.colors.iter().map(|c| c.0.clone()).collect();
+                        let name = self
+                            .form_look(&self.form)
+                            .and_then(|l| l.colors.keys().find(|k| !taken.contains(k)).cloned())
+                            .unwrap_or_else(|| "accent".into());
+                        self.form.rules[i].colors.push((name, "#e03030".into()));
+                    }
+                    RuleEdit::ColorRemove(j) => {
+                        if j < r.colors.len() {
+                            r.colors.remove(j);
+                        }
+                    }
                     RuleEdit::ClearIcon => r.icon = None,
                     RuleEdit::PickIcon => {
                         return Task::perform(
@@ -1957,9 +2559,10 @@ impl App {
                 }
             }
             Message::SrcField(field, v) => {
-                let f = &mut self.src_form;
+                let Some(f) = self.form.source.as_mut() else {
+                    return Task::none();
+                };
                 *match field {
-                    SrcField::Tile => &mut f.tile,
                     SrcField::Url => &mut f.url,
                     SrcField::Value => &mut f.value,
                     SrcField::Header => &mut f.header,
@@ -1972,30 +2575,36 @@ impl App {
                     SrcField::Every => &mut f.every,
                 } = v;
             }
-            Message::SrcKind(k) => self.src_form.choice = k,
-            Message::SrcEdit(i) => {
-                if let Some(src) = self.settings_saved.as_ref().and_then(|s| s.sources.get(i)) {
-                    self.src_form = crate::form::SourceForm::from_source(src);
-                }
-            }
-            Message::SrcAdd => {
-                let Some(mut s) = self.settings_saved.clone() else {
-                    return Task::none();
-                };
-                let src = match self.src_form.to_source() {
-                    Ok(src) => src,
-                    Err(e) => {
-                        self.error = Some(e);
-                        return Task::none();
+            Message::DataFrom(d) => {
+                use crate::form::DataChoice;
+                match d {
+                    DataChoice::Pushed => self.form.source = None,
+                    DataChoice::Source(c) => {
+                        let mut f = self.form.source.take().unwrap_or_default();
+                        f.choice = c;
+                        self.form.source = Some(f);
+                        // A fresh tile id for a fresh tile: "sys.cpu", ….
+                        if self.form.live_id.trim().is_empty() {
+                            self.form.live_id = format!(
+                                "sys.{}",
+                                match c {
+                                    crate::form::SourceChoice::Http => "web",
+                                    crate::form::SourceChoice::Clock => "clock",
+                                    crate::form::SourceChoice::Cpu => "cpu",
+                                    crate::form::SourceChoice::Memory => "memory",
+                                    crate::form::SourceChoice::Disk => "disk",
+                                }
+                            );
+                        }
                     }
-                };
-                match s.sources.iter_mut().find(|x| x.tile == src.tile) {
-                    Some(old) => *old = src,
-                    None => s.sources.push(src),
                 }
-                self.src_form = Default::default();
-                return ask(Q::PutSettings { settings: s }, Reply::Saved("source saved"));
             }
+            Message::TileLook(e) => return self.edit_tile_look(e),
+            Message::ShowKey(k) => {
+                self.tab = Tab::Keys;
+                return self.update(Message::SelectKey(k));
+            }
+            Message::Lib(e) => return self.edit_lib(e),
             Message::SrcRemove(i) => {
                 let Some(mut s) = self.settings_saved.clone() else {
                     return Task::none();
@@ -2133,7 +2742,7 @@ impl App {
                     picker::Outcome::Cancel => {}
                     picker::Outcome::Apply(c) => {
                         let hex = c.map(|c| c.to_string()).unwrap_or_default();
-                        return self.update(color_message(p.target, hex));
+                        return self.update(self.color_message(p.target, hex));
                     }
                 }
             }
@@ -2241,10 +2850,48 @@ impl App {
                     .map(crate::form::format_duration)
                     .unwrap_or_default();
                 // Keep unsaved LAN / idle edits only if nothing else changed them.
+                let clean = self.unsaved_changes().is_none();
                 self.settings_saved = Some(settings.clone());
                 self.settings = Some(settings);
+                // The form's source may have loaded before the settings did.
+                if clean {
+                    self.load_form_source();
+                }
             }
             (Reply::Profiles, R::Profiles { names, .. }) => self.profiles = names,
+            (
+                Reply::Looks,
+                R::Looks {
+                    looks,
+                    builtin,
+                    problems,
+                },
+            ) => {
+                if looks != self.looks {
+                    self.looks = looks;
+                    self.looks_gen += 1;
+                }
+                self.builtin_looks = builtin;
+                self.look_problems = problems;
+                // Open the first look on the Looks tab.
+                if self.lib == Default::default() {
+                    if let Some(n) = self.looks.keys().next().cloned() {
+                        self.lib = crate::looks::LookEditor::open(&n, &self.looks[&n]);
+                    }
+                }
+            }
+            (Reply::LiveState(id), R::LiveState { state }) => {
+                self.live_state = state.map(|s| (id, s));
+            }
+            (Reply::LookSaved(what, open), R::Ok) => {
+                self.notice = Some(what.to_string());
+                self.error = None;
+                let open = open.clone();
+                return ask(Q::ListLooks, Reply::Looks).chain(Task::done(match open {
+                    Some(n) => Message::Lib(LibEdit::Open(n)),
+                    None => Message::Lib(LibEdit::New),
+                }));
+            }
             (Reply::Saved(what), R::Ok) => {
                 self.notice = Some(what.to_string());
                 self.error = None;
@@ -2374,6 +3021,7 @@ impl App {
         let mut tabs = row![
             tab_button("Keys", Tab::Keys, self.tab),
             tab_button("Live tiles", Tab::Live, self.tab),
+            tab_button("Looks", Tab::Looks, self.tab),
             tab_button("Tokens", Tab::Tokens, self.tab),
             tab_button("Settings", Tab::Settings, self.tab),
             space::horizontal(),
@@ -2469,6 +3117,7 @@ impl App {
                     .into(),
                 },
                 Tab::Live => self.view_live(),
+                Tab::Looks => self.view_looks(),
                 // Long pages: scroll rather than cut off what's below the window.
                 Tab::Tokens => scrollable(self.view_tokens()).height(Length::Fill).into(),
                 Tab::Settings => scrollable(self.view_settings()).height(Length::Fill).into(),
@@ -2715,10 +3364,15 @@ impl App {
                 ));
             }
             KindChoice::Live => {
+                use crate::form::DataChoice;
                 let seen = self
                     .live_list
                     .iter()
                     .find(|t| t.id.as_str() == f.live_id.trim());
+                let from = match &f.source {
+                    Some(s) => DataChoice::Source(s.choice),
+                    None => DataChoice::Pushed,
+                };
                 let mut id_row = row![text_input("nas.disk", &f.live_id)
                     .on_input(Message::LiveId)
                     .width(200)]
@@ -2730,51 +3384,55 @@ impl App {
                     .filter(|t| t.last.is_some())
                     .map(|t| t.id.to_string())
                     .collect();
-                if !incoming.is_empty() {
+                if f.source.is_none() && !incoming.is_empty() {
                     id_row = id_row.push(
                         pick_list(incoming, None::<String>, Message::LiveId)
                             .placeholder("incoming…")
                             .width(150),
                     );
                 }
-                c = c.push(section(
-                    "Data",
-                    Some(
-                        "Machines push state to this id with a token (see Live tiles → Incoming).",
+                let mut data = column![
+                    labeled(
+                        "Comes from",
+                        pick_list(DataChoice::all(), Some(from), Message::DataFrom).into(),
                     ),
-                    column![
-                        labeled("Tile id", id_row.into()),
-                        text(match seen.and_then(|t| t.last.as_ref()) {
-                            Some(p) => format!("Last push: {}", describe_push(p)),
-                            None => "Nothing pushed to this id yet.".into(),
-                        })
-                        .size(13),
-                        text(
-                            self.settings
-                                .iter()
-                                .flat_map(|s| &s.sources)
-                                .find(|s| s.tile.as_str() == f.live_id.trim())
-                                .map(|s| format!(
-                                    "Fed by a built-in source ({}); change it under Settings → Sources.",
-                                    s.summary()
-                                ))
-                                .unwrap_or_default()
-                        )
-                        .size(13),
-                        labeled(
-                            "Grey out after",
-                            row![
-                                text_input("never", &f.stale_after)
-                                    .on_input(Message::StaleAfter)
-                                    .width(90),
-                                text("without a push, e.g. 10m or 2h").size(12),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center)
-                            .into(),
-                        ),
-                    ],
+                    labeled("Tile id", id_row.into()),
+                ];
+                match &f.source {
+                    None => {
+                        data = data.push(
+                            text(match seen.and_then(|t| t.last.as_ref()) {
+                                Some(p) => format!("Last push: {}", describe_push(p)),
+                                None => "Nothing pushed to this id yet. Machines push to it with a token (Live tiles → Incoming).".into(),
+                            })
+                            .size(13),
+                        );
+                    }
+                    Some(sf) => data = data.push(source_fields(sf)),
+                }
+                if let Some((id, st)) = &self.live_state {
+                    if id == f.live_id.trim() {
+                        let now = describe_state(st);
+                        if !now.is_empty() {
+                            data = data
+                                .push(text(format!("Now: {now}")).size(12).style(text::secondary));
+                        }
+                    }
+                }
+                data = data.push(labeled(
+                    "Grey out after",
+                    row![
+                        text_input("never", &f.stale_after)
+                            .on_input(Message::StaleAfter)
+                            .width(90),
+                        text("without new values, e.g. 10m or 2h").size(12),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
                 ));
+                c = c.push(section("Data", None, data));
+                c = c.push(self.view_tile_look());
                 let icon_line = match &f.image {
                     Some(id) => format!("icon {}…", &id.as_str()[..8]),
                     None => "no icon".into(),
@@ -2982,14 +3640,27 @@ impl App {
 
     /// Which rule the "Preview a value" box matches.
     fn rule_verdict(&self) -> String {
+        let look = self.form_look(&self.form);
         if self.rule_test.trim().is_empty() {
-            return "Empty: the resting look, as before the first push.".into();
+            return match look {
+                Some(_) => "Empty: the tile's current values.".into(),
+                None => "Empty: the resting look, as before the first push.".into(),
+            };
         }
         match self.form.live_rules() {
             Err(e) => e,
             Ok(built) => {
-                let v = parse_value(&self.rule_test);
-                match sd_proto::rules::first_match(&built, v.as_ref()) {
+                let hit = match &look {
+                    Some(l) => {
+                        let st = self.preview_state(&self.form, l, &built);
+                        sd_proto::rules::first_match_state(&built, Some(&st))
+                    }
+                    None => {
+                        let v = parse_value(&self.rule_test);
+                        sd_proto::rules::first_match(&built, v.as_ref())
+                    }
+                };
+                match hit {
                     Some(r) => {
                         let i = built.iter().position(|x| x == r).unwrap_or(0);
                         format!("→ rule {} matches", i + 1)
@@ -3005,10 +3676,12 @@ impl App {
     /// (or a decoded image) changes.
     fn draft_handle(&self) -> Option<img::Handle> {
         let stamp = format!(
-            "{:?}|{}|{}",
+            "{:?}|{}|{}|{}|{:?}",
             self.form,
             self.rule_test,
-            self.picker_assets.len()
+            self.picker_assets.len(),
+            self.looks_gen,
+            self.live_state
         );
         if let Some((s, h)) = &*self.draft.borrow() {
             if *s == stamp {
@@ -3281,6 +3954,299 @@ impl App {
         .into()
     }
 
+    /// The Looks tab: the library on the left, the open look on the right.
+    fn view_looks(&self) -> Element<'_, Message> {
+        let to_handle = |rgb: image::RgbImage| {
+            let (w, h) = rgb.dimensions();
+            img::Handle::from_rgba(
+                w,
+                h,
+                image::DynamicImage::ImageRgb8(rgb).into_rgba8().into_raw(),
+            )
+        };
+        let thumbs = {
+            let mut cache = self.look_thumbs.borrow_mut();
+            if cache.as_ref().map(|c| c.0) != Some(self.looks_gen) {
+                let list = self
+                    .looks
+                    .iter()
+                    .map(|(n, l)| (n.clone(), to_handle(self.render_sample(l, ""))))
+                    .collect();
+                *cache = Some((self.looks_gen, list));
+            }
+            cache.as_ref().map(|c| c.1.clone()).unwrap_or_default()
+        };
+        let mut list = column![row![
+            button("New look").on_press(Message::Lib(LibEdit::New)),
+            button("Import…").on_press(Message::Lib(LibEdit::Import)),
+        ]
+        .spacing(6)]
+        .spacing(6)
+        .width(Length::Fixed(230.0));
+        let builtins = sd_proto::look::builtin_looks();
+        for (n, h) in thumbs {
+            let open = self.lib.loaded.as_deref() == Some(n.as_str());
+            let tag = if !self.builtin_looks.contains(&n) {
+                ""
+            } else if self.looks.get(&n) != builtins.get(&n) {
+                "built in, changed"
+            } else {
+                "built in"
+            };
+            list = list.push(
+                button(
+                    row![
+                        img(h).width(48).height(48),
+                        column![text(n.clone()).size(14), text(tag).size(11)],
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .style(if open {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .width(Length::Fill)
+                .on_press(Message::Lib(LibEdit::Open(n))),
+            );
+        }
+        for p in &self.look_problems {
+            list = list.push(text(p.clone()).size(11).style(text::warning));
+        }
+        let ed = &self.lib;
+        let stamp = format!("{ed:?}|{}|{}", self.lib_sample, self.picker_assets.len());
+        let big = {
+            let mut cache = self.lib_preview.borrow_mut();
+            if cache.as_ref().map(|c| &c.0) != Some(&stamp) {
+                *cache = Some((stamp, to_handle(self.render_lib(ed))));
+            }
+            cache.as_ref().map(|c| c.1.clone())
+        };
+        let problem = ed.to_look().err();
+        let mut right = column![text(match &ed.loaded {
+            Some(n) => format!("Look: {n}"),
+            None => "New look".into(),
+        })
+        .size(18),]
+        .spacing(10);
+        let mut side = column![
+            labeled(
+                "Name",
+                text_input("my-look", &ed.name)
+                    .on_input(|s| Message::Lib(LibEdit::Name(s)))
+                    .width(180)
+                    .into(),
+            ),
+            labeled(
+                "Try values",
+                text_input("percent=97, title=RAM", &self.lib_sample)
+                    .on_input(|s| Message::Lib(LibEdit::Sample(s)))
+                    .width(220)
+                    .into(),
+            ),
+        ]
+        .spacing(8);
+        if let Ok(l) = ed.to_look() {
+            let names = crate::looks::names_in(&l);
+            if !names.is_empty() {
+                side = side.push(text(format!("Shows: {}", names.join(", "))).size(12));
+            }
+        }
+        if let Some(p) = &problem {
+            side = side.push(text(p.clone()).size(12).style(text::warning));
+        }
+        let mut top = row![].spacing(12).align_y(Alignment::Center);
+        if let Some(h) = big {
+            top = top.push(
+                img(h)
+                    .width(BIG_PX)
+                    .height(BIG_PX)
+                    .filter_method(img::FilterMethod::Nearest),
+            );
+        }
+        right = right.push(top.push(side));
+        let mut colors = column![].spacing(6);
+        for (i, (name, hex)) in ed.colors.iter().enumerate() {
+            colors = colors.push(
+                row![
+                    text_input("name", name)
+                        .on_input(move |s| Message::Lib(LibEdit::ColorName(i, s)))
+                        .width(110),
+                    picker::field(
+                        "#rrggbb",
+                        hex,
+                        100.0,
+                        move |s| Message::Lib(LibEdit::Color(i, s)),
+                        Message::OpenPicker(ColorTarget::LibColor(i)),
+                    ),
+                    button(text("×").size(12)).on_press(Message::Lib(LibEdit::ColorRemove(i))),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        colors = colors
+            .push(button("+ Colour").on_press(Message::Lib(LibEdit::ColorAdd)))
+            .push(labeled(
+                "Background",
+                text_input("the tile's resting background", &ed.bg)
+                    .on_input(|s| Message::Lib(LibEdit::Bg(s)))
+                    .width(220)
+                    .into(),
+            ));
+        right = right.push(section(
+            "Colours",
+            Some("Elements and the background use these by name (or a #rrggbb). Tiles can override them, and rules change them by value."),
+            colors,
+        ));
+        right = right.push(section(
+            "Elements",
+            Some("Drawn in order, top to bottom of the list. Positions are percent of the key, text sizes are px on a 72 px key; both scale to every model. Text is a template: {title}, {percent:.0}%."),
+            column![crate::looks::view_elements(
+                &ed.elements,
+                &ed.to_look().map(|l| l.colors).unwrap_or_default(),
+                |i, e| Message::Lib(LibEdit::Elem(i, e)),
+                |k| Message::Lib(LibEdit::Add(k)),
+            )],
+        ));
+        let mut actions = row![button("Save")
+            .on_press(Message::Lib(LibEdit::Save))
+            .style(button::primary)]
+        .spacing(8);
+        if let Some(n) = &ed.loaded {
+            let builtin = self.builtin_looks.contains(n);
+            let changed = self.looks.get(n) != builtins.get(n);
+            if !builtin {
+                actions = actions.push(
+                    button("Delete")
+                        .style(button::danger)
+                        .on_press(Message::Lib(LibEdit::Delete)),
+                );
+            } else if changed {
+                actions = actions
+                    .push(button("Back to built-in").on_press(Message::Lib(LibEdit::Delete)));
+            }
+        }
+        actions = actions.push(button("Export…").on_press(Message::Lib(LibEdit::Export)));
+        right = right.push(actions);
+        row![
+            scrollable(list).height(Length::Fill),
+            scrollable(right.padding(4)).height(Length::Fill),
+        ]
+        .spacing(16)
+        .into()
+    }
+
+    /// The inspector's Look section: which look, its colours, the elements.
+    fn view_tile_look(&self) -> Element<'_, Message> {
+        use crate::looks::LookPick;
+        let f = &self.form;
+        let auto = f.source_default_look();
+        let mut picks = vec![LookPick::Auto, LookPick::Classic];
+        picks.extend(self.looks.keys().map(|n| LookPick::Named(n.clone())));
+        picks.push(LookPick::Blank);
+        let mut c = column![labeled(
+            "Look",
+            row![
+                pick_list(picks, Some(f.look.pick.clone()), |p| Message::TileLook(
+                    TileLookEdit::Pick(p)
+                )),
+                text(match (&f.look.pick, auto) {
+                    (LookPick::Auto, Some(a)) => format!("({a}, the source's look)"),
+                    (LookPick::Auto, None) => "(classic)".into(),
+                    _ => String::new(),
+                })
+                .size(12),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        )];
+        let look = self.form_look(f);
+        let Some(look) = look else {
+            c = c.push(
+                text("The classic layout: the pushed title, lines and progress bar. Pick a look to lay out named values your own way.")
+                    .size(12),
+            );
+            return section("Look", None, c);
+        };
+        let names = crate::looks::names_in(&look);
+        if !names.is_empty() {
+            c = c.push(text(format!("Shows: {}", names.join(", "))).size(12));
+        }
+        let base = f.look.base(auto).and_then(|b| self.looks.get(b));
+        for (i, n) in self.look_color_names().into_iter().enumerate() {
+            let own = base
+                .and_then(|b| b.colors.get(&n))
+                .map(|c| c.to_string())
+                .unwrap_or_default();
+            let v = f.look.colors.get(&n).cloned().unwrap_or_default();
+            let name = n.clone();
+            c = c.push(
+                row![
+                    text(n).width(110),
+                    swatch_field(
+                        own,
+                        v,
+                        move |s| Message::TileLook(TileLookEdit::Color(name.clone(), s)),
+                        Message::OpenPicker(ColorTarget::LookColor(i)),
+                    ),
+                    text("empty = the look's").size(12),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        match &f.look.elements {
+            None => {
+                c = c.push(
+                    row![
+                        text(format!("{} elements from the look.", look.elements.len())).size(13),
+                        button("Edit elements for this key")
+                            .on_press(Message::TileLook(TileLookEdit::Customize)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            Some(els) => {
+                c = c
+                    .push(
+                        row![
+                            text("This key's own elements:").size(13),
+                            button("Use the look's again")
+                                .on_press(Message::TileLook(TileLookEdit::Reset)),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(crate::looks::view_elements(
+                        els,
+                        &look.colors,
+                        |i, e| Message::TileLook(TileLookEdit::Elem(i, e)),
+                        |k| Message::TileLook(TileLookEdit::Add(k)),
+                    ));
+            }
+        }
+        c = c.push(
+            row![
+                text_input("my-look", &self.look_save_name)
+                    .on_input(|s| Message::TileLook(TileLookEdit::SaveName(s)))
+                    .width(140),
+                button("Save as look").on_press(Message::TileLook(TileLookEdit::SaveAs)),
+                text("to reuse it on other keys").size(12),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        section(
+            "Look",
+            Some("How the values are laid out. Rules below can change its named colours by value."),
+            c,
+        )
+    }
+
     fn view_rules(&self) -> Element<'_, Message> {
         let rules = &self.form.rules;
         let mut c = column![].spacing(6);
@@ -3333,7 +4299,10 @@ impl App {
             };
             let head = row![
                 text(format!("{}.", i + 1)).width(22),
-                text("When value"),
+                text("When"),
+                text_input("value", &r.field)
+                    .on_input(e(RuleEdit::Field))
+                    .width(90),
                 pick_list(CondChoice::ALL, Some(r.cond), move |c| Message::Rule(
                     i,
                     RuleEdit::Cond(c)
@@ -3388,6 +4357,33 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center);
             let mut rule_col = column![head, look, look2].spacing(6);
+            if self.form_look(&self.form).is_some() {
+                let mut colors = row![small("Look colours")]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                for (j, (name, hex)) in r.colors.iter().enumerate() {
+                    colors = colors.push(
+                        text_input("name", name)
+                            .on_input(move |v| Message::Rule(i, RuleEdit::ColorName(j, v)))
+                            .width(70),
+                    );
+                    colors = colors.push(picker::field(
+                        "#rrggbb",
+                        hex,
+                        70.0,
+                        move |v| Message::Rule(i, RuleEdit::ColorValue(j, v)),
+                        Message::OpenPicker(ColorTarget::RuleColor(i, j)),
+                    ));
+                    colors = colors.push(
+                        button(text("×").size(12))
+                            .on_press(Message::Rule(i, RuleEdit::ColorRemove(j))),
+                    );
+                }
+                colors = colors.push(
+                    button(text("+").size(12)).on_press(Message::Rule(i, RuleEdit::ColorAdd)),
+                );
+                rule_col = rule_col.push(colors);
+            }
             if let Some(n) = self.tint_note(i, false) {
                 rule_col = rule_col.push(text(n).size(12).style(text::warning));
             }
@@ -3401,7 +4397,7 @@ impl App {
         c = c.push(button("+ Add rule").on_press(Message::RuleAdd));
         section(
             "Rules",
-            Some("Tried in order against the pushed value (or the title if there's none); the first match changes the look. Empty fields keep the resting look and what was pushed. Try one with \"Preview a value\" above."),
+            Some("Tried in order; the first match changes the look. Each tests a value: the one named after When (e.g. percent), else the pushed value (or the title if there's none). Empty fields keep the look and what was pushed. Try one with \"Preview a value\" above."),
             c,
         )
     }
@@ -3761,7 +4757,7 @@ impl App {
             c = c.push(self.view_sources(s));
         }
         c = c.push(text("Backup").size(18)).push(
-            text("One zip with the settings, every profile, the images they use and (optionally) the token hashes.").size(12),
+            text("One zip with the settings, every profile, your looks, the images they use and (optionally) the token hashes.").size(12),
         );
         match &self.restore_pending {
             None => {
@@ -3888,7 +4884,6 @@ fn section<'a>(
 /// A field of Settings → Sources' form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SrcField {
-    Tile,
     Url,
     Value,
     Header,
@@ -3904,168 +4899,195 @@ pub enum SrcField {
 impl App {
     /// Settings → Sources: the list, and a form to add or change one.
     fn view_sources<'a>(&'a self, s: &'a DaemonSettings) -> Element<'a, Message> {
-        use crate::form::SourceChoice as C;
-        let f = &self.src_form;
-        let input = |ph: &'a str, v: &'a str, field: SrcField, w: f32| {
-            text_input(ph, v)
-                .on_input(move |x| Message::SrcField(field, x))
-                .width(w)
-        };
         let mut c = column![
             text("Sources").size(18),
-            text("The daemon fetches these itself and pushes them to live tiles: a URL it polls, the clock, or this machine's CPU, memory or disk. Put the tile id on a key under Live tiles → Incoming. LAN clients can't push to a tile a source feeds.").size(12),
+            text("The daemon reads these itself and feeds live tiles with them: a URL it polls, the clock, or this machine's CPU, memory or disk. Add or change one on a key: Shows → Live data, then Comes from. LAN clients can't push to a tile a source feeds.").size(12),
         ]
         .spacing(8);
         if s.sources.is_empty() {
             c = c.push(text("No sources yet.").size(13));
         }
         for (i, src) in s.sources.iter().enumerate() {
-            c = c.push(
-                row![
-                    text(src.tile.to_string()).width(160),
-                    text(src.summary()).size(13).width(Length::Fill),
-                    button("Edit").on_press(Message::SrcEdit(i)),
-                    button("Remove").on_press(Message::SrcRemove(i)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
-        let mut form = column![labeled(
-            "Tile id",
-            row![
-                input("sys.cpu", &f.tile, SrcField::Tile, 200.0),
-                pick_list(C::ALL, Some(f.choice), Message::SrcKind),
+            let on_key = self.profile.as_ref().and_then(|p| {
+                p.tiles
+                    .iter()
+                    .find(|t| matches!(&t.content, Content::Live { id, .. } if *id == src.tile))
+            });
+            let mut r = row![
+                text(src.tile.to_string()).width(160),
+                text(src.summary()).size(13).width(Length::Fill),
             ]
             .spacing(8)
-            .into(),
-        ),]
-        .spacing(6);
-        match f.choice {
-            C::Http => {
-                form = form
-                    .push(labeled(
-                        "URL",
-                        input(
-                            "https://example.com/stats.json",
-                            &f.url,
-                            SrcField::Url,
-                            420.0,
-                        )
-                        .into(),
-                    ))
-                    .push(labeled(
-                        "Value at",
-                        row![
-                            input("/data/count", &f.value, SrcField::Value, 200.0),
-                            text("a JSON pointer; empty = the whole reply").size(12),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .into(),
-                    ))
-                    .push(labeled(
-                        "Header",
-                        input(
-                            "Authorization: Bearer …",
-                            &f.header,
-                            SrcField::Header,
-                            420.0,
-                        )
-                        .into(),
-                    ))
-                    .push(labeled(
-                        "Line",
-                        row![
-                            input("{value} online", &f.line, SrcField::Line, 200.0),
-                            text("Bar of value /").size(12),
-                            input("max", &f.max, SrcField::Max, 80.0),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .into(),
-                    ));
-            }
-            C::Clock => {
-                form = form.push(labeled(
-                    "Format",
+            .align_y(Alignment::Center);
+            r = match on_key {
+                Some(t) => {
+                    r.push(button(text(format!("Key {}", t.key))).on_press(Message::ShowKey(t.key)))
+                }
+                None => {
+                    r.push(button("Put on a key…").on_press(Message::PlaceLive(src.tile.clone())))
+                }
+            };
+            c = c.push(r.push(button("Remove").on_press(Message::SrcRemove(i))));
+        }
+        c.into()
+    }
+}
+
+/// A built-in source's fields (the inspector's Data section).
+fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column<'_, Message> {
+    use crate::form::SourceChoice as C;
+    let input = |ph: &'static str, v: &str, field: SrcField, w: f32| {
+        text_input(ph, v)
+            .on_input(move |x| Message::SrcField(field, x))
+            .width(w)
+    };
+    let mut form = column![].spacing(6);
+    match f.choice {
+        C::Http => {
+            form = form
+                .push(labeled(
+                    "URL",
+                    input(
+                        "https://example.com/stats.json",
+                        &f.url,
+                        SrcField::Url,
+                        320.0,
+                    )
+                    .into(),
+                ))
+                .push(labeled(
+                    "Value at",
                     row![
-                        input("%H:%M", &f.time, SrcField::Time, 120.0),
-                        input("%a %-d %b", &f.date, SrcField::Date, 140.0),
-                        text("time and date, strftime").size(12),
+                        input("/data/count", &f.value, SrcField::Value, 160.0),
+                        text("JSON pointer; empty = the whole reply").size(12),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ))
+                .push(labeled(
+                    "Header",
+                    input(
+                        "Authorization: Bearer …",
+                        &f.header,
+                        SrcField::Header,
+                        320.0,
+                    )
+                    .into(),
+                ))
+                .push(labeled(
+                    "Line",
+                    row![
+                        input("{value} online", &f.line, SrcField::Line, 160.0),
+                        text("bar of value /").size(12),
+                        input("max", &f.max, SrcField::Max, 70.0),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center)
                     .into(),
                 ));
+            if !f.fields.is_empty() {
+                let names: Vec<String> =
+                    f.fields.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                form = form.push(
+                    text(format!(
+                        "Named values (set with the CLI): {}",
+                        names.join(", ")
+                    ))
+                    .size(12),
+                );
             }
-            C::Disk => {
-                form = form.push(labeled(
-                    "Disk holding",
-                    input(
-                        if cfg!(windows) { "C:\\" } else { "/" },
-                        &f.path,
-                        SrcField::Path,
-                        300.0,
-                    )
-                    .into(),
-                ));
-            }
-            C::Cpu | C::Memory => {}
         }
-        let every_hint = match f.choice {
-            C::Http => "default 60 s, at least 5",
-            C::Clock => "a clock ticks every second",
-            C::Cpu => "default 2 s",
-            C::Memory => "default 5 s",
-            C::Disk => "default 60 s",
-        };
-        form = form
-            .push(labeled(
-                "Title",
-                input(
-                    match f.choice {
-                        C::Cpu => "CPU",
-                        C::Memory => "RAM",
-                        C::Disk => "Disk",
-                        C::Clock => "the time",
-                        C::Http => "none: the value is the title",
-                    },
-                    &f.title,
-                    SrcField::Title,
-                    200.0,
-                )
-                .into(),
-            ))
-            .push(labeled(
-                "Every",
+        C::Clock => {
+            form = form.push(labeled(
+                "Format",
                 row![
-                    input("default", &f.every, SrcField::Every, 90.0),
-                    text(every_hint).size(12),
+                    input("%H:%M", &f.time, SrcField::Time, 100.0),
+                    input("%a %-d %b", &f.date, SrcField::Date, 120.0),
+                    text("time and date, strftime").size(12),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),
-            ))
-            .push(
-                text(match f.choice {
-                    C::Http => "The value goes to the tile's rules, like a pushed one. A failed fetch shows value \"error\" and why.",
-                    C::Disk => "The value is the % free (so a rule like max = 10 catches a full disk); the bar shows how full it is.",
-                    C::Clock => "The value is the formatted time.",
-                    _ => "The value is the percentage in use.",
-                })
-                .size(12),
-            )
-            .push(
-                button(if s.sources.iter().any(|x| x.tile.as_str() == f.tile.trim()) {
-                    "Save source"
-                } else {
-                    "Add source"
-                })
-                .on_press(Message::SrcAdd),
-            );
-        c.push(section("Add or change a source", None, form)).into()
+            ));
+        }
+        C::Disk => {
+            form = form.push(labeled(
+                "Disk holding",
+                input(
+                    if cfg!(windows) { "C:\\" } else { "/" },
+                    &f.path,
+                    SrcField::Path,
+                    240.0,
+                )
+                .into(),
+            ));
+        }
+        C::Cpu | C::Memory => {}
     }
+    let every_hint = match f.choice {
+        C::Http => "default 60 s, at least 5",
+        C::Clock => "a clock ticks every second",
+        C::Cpu => "default 2 s",
+        C::Memory => "default 5 s",
+        C::Disk => "default 60 s",
+    };
+    form.push(labeled(
+        "Title",
+        input(
+            match f.choice {
+                C::Cpu => "CPU",
+                C::Memory => "RAM",
+                C::Disk => "Disk",
+                C::Clock => "none",
+                C::Http => "none: the value is the title",
+            },
+            &f.title,
+            SrcField::Title,
+            160.0,
+        )
+        .into(),
+    ))
+    .push(labeled(
+        "Every",
+        row![
+            input("default", &f.every, SrcField::Every, 80.0),
+            text(every_hint).size(12),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into(),
+    ))
+    .push(
+        text(match f.choice {
+            C::Http => "The value goes to the rules, like a pushed one. A failed fetch shows value \"error\" and why.",
+            C::Disk => "Values: free, used, total, free_percent, used_percent (the rules' value is the % free).",
+            C::Clock => "Values: time, date.",
+            C::Memory => "Values: percent, used, total, free, detail.",
+            C::Cpu => "Values: percent.",
+        })
+        .size(12),
+    )
+}
+
+/// A colour field whose placeholder (the colour it falls back to) shows in
+/// the swatch while it's empty.
+fn swatch_field<'a>(
+    placeholder: String,
+    value: String,
+    on_input: impl Fn(String) -> Message + 'a,
+    open: Message,
+) -> Element<'a, Message> {
+    let shown = Color::parse(value.trim()).or_else(|| Color::parse(placeholder.trim()));
+    row![
+        picker::swatch(shown, 20.0, Some(open)),
+        text_input(&placeholder, &value)
+            .on_input(on_input)
+            .width(100),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn labeled<'a>(label: &'a str, w: Element<'a, Message>) -> Element<'a, Message> {
@@ -4091,6 +5113,25 @@ fn icon_previews() -> Vec<(&'static str, img::Handle)> {
 }
 
 /// "12s ago from nas, value ok".
+/// A live state in one line: "title RAM, percent 61, detail 9.8 of 16 GB".
+fn describe_state(s: &TileState) -> String {
+    let mut parts = vec![];
+    if let Some(t) = &s.title {
+        parts.push(format!("title {t}"));
+    }
+    if let Some(v) = &s.value {
+        parts.push(format!("value {}", v.as_text()));
+    }
+    for (k, v) in &s.fields {
+        parts.push(format!("{k} {}", v.as_text()));
+    }
+    let mut out = parts.join(", ");
+    if out.chars().count() > 160 {
+        out = out.chars().take(159).collect::<String>() + "…";
+    }
+    out
+}
+
 fn describe_push(p: &sd_proto::ipc::LivePush) -> String {
     let what = match (&p.value, &p.title) {
         (Some(v), _) => format!("value {}", v.as_text()),
@@ -4175,6 +5216,145 @@ mod tests {
             .picker_note(ColorTarget::RuleTint(0))
             .unwrap()
             .contains("washed"));
+    }
+
+    /// A live tile on key 3 showing `sys.mem`, which a memory source feeds.
+    fn app_with_source() -> App {
+        let mut a = app();
+        let mut p = Profile::new(sd_proto::ProfileName::default());
+        p.set_tile(sd_proto::Tile {
+            key: 3,
+            content: Content::Live {
+                id: TileId::new("sys.mem").unwrap(),
+                icon: None,
+                bg: None,
+                stale_after_secs: None,
+                rules: vec![],
+                look: None,
+            },
+            ..sd_proto::Tile::visual(3)
+        });
+        a.profile = Some(p);
+        let settings = DaemonSettings {
+            sources: vec![
+                sd_proto::Source {
+                    tile: TileId::new("sys.mem").unwrap(),
+                    kind: sd_proto::SourceKind::Memory,
+                    title: None,
+                    every_secs: None,
+                },
+                // A second one after it: an unchanged first one keeps its place.
+                sd_proto::Source {
+                    tile: TileId::new("sys.clock").unwrap(),
+                    kind: sd_proto::SourceKind::Clock {
+                        time: None,
+                        date: None,
+                    },
+                    title: None,
+                    every_secs: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = a.update(Message::Reply(
+            Reply::Settings,
+            Ok(R::Settings { settings }),
+        ));
+        let _ = a.update(Message::Reply(
+            Reply::Looks,
+            Ok(R::Looks {
+                looks: sd_proto::look::builtin_looks(),
+                builtin: vec![],
+                problems: vec![],
+            }),
+        ));
+        let _ = a.update(Message::SelectKey(3));
+        a
+    }
+
+    #[test]
+    fn the_inspector_edits_a_tiles_source_in_place() {
+        use crate::form::{DataChoice, SourceChoice};
+        let mut a = app_with_source();
+        assert_eq!(
+            a.form.source.as_ref().map(|s| s.choice),
+            Some(SourceChoice::Memory)
+        );
+        assert_eq!(a.unsaved_changes(), None);
+        // The memory source's look is the default, and it's what the draft draws.
+        assert_eq!(a.form.source_default_look(), Some("meter"));
+        assert!(a.form_look(&a.form).is_some());
+        let _ = a.update(Message::SrcField(SrcField::Title, "RAM".into()));
+        assert_eq!(a.unsaved_changes(), Some(3));
+        let list = a.source_change().unwrap().unwrap();
+        assert_eq!(list[0].title.as_deref(), Some("RAM"));
+        assert_eq!(list[1].tile.as_str(), "sys.clock");
+        // Switching to CPU replaces the source on the same id.
+        let _ = a.update(Message::DataFrom(DataChoice::Source(SourceChoice::Cpu)));
+        let list = a.source_change().unwrap().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].kind, sd_proto::SourceKind::Cpu);
+        // Pushed: the source goes.
+        let _ = a.update(Message::DataFrom(DataChoice::Pushed));
+        assert_eq!(a.source_change().unwrap().unwrap().len(), 1);
+        // A new id: the old source goes, the new id gets one.
+        let _ = a.update(Message::DataFrom(DataChoice::Source(SourceChoice::Disk)));
+        let _ = a.update(Message::LiveId("sys.disk".into()));
+        let list = a.source_change().unwrap().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].tile.as_str(), "sys.disk");
+        // Applying sends the settings and the profile.
+        let _ = a.update(Message::Apply);
+        assert!(a.error.is_none(), "{:?}", a.error);
+        assert_eq!(
+            a.settings_saved.as_ref().unwrap().sources[0].tile.as_str(),
+            "sys.disk"
+        );
+    }
+
+    #[test]
+    fn recolouring_the_automatic_look_pins_it_and_rules_set_named_colours() {
+        use crate::looks::LookPick;
+        let mut a = app_with_source();
+        let names = a.look_color_names();
+        assert_eq!(names, vec!["accent".to_string()]);
+        let _ = a.update(Message::TileLook(TileLookEdit::Color(
+            "accent".into(),
+            "#4090ff".into(),
+        )));
+        assert_eq!(a.form.look.pick, LookPick::Named("meter".into()));
+        let _ = a.update(Message::RuleAdd);
+        let _ = a.update(Message::Rule(0, RuleEdit::Cond(CondChoice::Range)));
+        let _ = a.update(Message::Rule(0, RuleEdit::Min("95".into())));
+        let _ = a.update(Message::Rule(0, RuleEdit::Field("percent".into())));
+        let _ = a.update(Message::Rule(0, RuleEdit::ColorAdd));
+        assert_eq!(a.form.rules[0].colors[0].0, "accent");
+        let t = a.form.to_tile(3).unwrap().unwrap();
+        let Content::Live { look, rules, .. } = &t.content else {
+            panic!()
+        };
+        assert_eq!(
+            look.as_ref().unwrap().colors["accent"],
+            Color([0x40, 0x90, 0xff])
+        );
+        assert_eq!(rules[0].field.as_deref(), Some("percent"));
+        assert!(rules[0].colors.contains_key("accent"));
+        // Preview 97: the rule's red, in the bar.
+        a.rule_test = "97".into();
+        let img = a.render_form(&a.form, None).unwrap();
+        assert_eq!(
+            img.get_pixel(10, (0.89 * 72.0) as u32).0,
+            [0xe0, 0x30, 0x30]
+        );
+        // Its own elements, then "Save as look" makes the tile use the new look.
+        let _ = a.update(Message::TileLook(TileLookEdit::Customize));
+        assert_eq!(a.form.look.elements.as_ref().unwrap().len(), 4);
+        let _ = a.update(Message::TileLook(TileLookEdit::SaveName(
+            "blue-meter".into(),
+        )));
+        let _ = a.update(Message::TileLook(TileLookEdit::SaveAs));
+        assert!(a.error.is_none(), "{:?}", a.error);
+        assert_eq!(a.form.look.pick, LookPick::Named("blue-meter".into()));
     }
 
     fn app_with_tiles() -> App {

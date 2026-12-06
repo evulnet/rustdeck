@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sd_proto::look::{builtin_looks, check_look_name};
+use sd_proto::look::{builtin_looks, check_library_name};
 use sd_proto::Look;
 
 /// Every look, by name. A file that doesn't parse or validate is skipped,
@@ -24,7 +24,7 @@ pub fn load(dir: &Path) -> (BTreeMap<String, Look>, Vec<String>) {
         let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
             continue;
         };
-        if let Err(e) = check_look_name(name) {
+        if let Err(e) = check_library_name(name) {
             problems.push(format!("{}: {e}", path.display()));
             continue;
         }
@@ -44,7 +44,7 @@ pub fn load(dir: &Path) -> (BTreeMap<String, Look>, Vec<String>) {
 
 /// Save `look` as `<dir>/<name>.toml`.
 pub fn save(dir: &Path, name: &str, look: &Look) -> Result<(), crate::ConfigError> {
-    check_look_name(name).map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
+    check_library_name(name).map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
     look.validate()
         .map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
     std::fs::create_dir_all(dir)?;
@@ -55,7 +55,7 @@ pub fn save(dir: &Path, name: &str, look: &Look) -> Result<(), crate::ConfigErro
 
 /// Delete `<dir>/<name>.toml` (a built-in look of that name comes back).
 pub fn delete(dir: &Path, name: &str) -> Result<(), crate::ConfigError> {
-    check_look_name(name).map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
+    check_library_name(name).map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
     let path = dir.join(format!("{name}.toml"));
     if !path.is_file() {
         return Err(crate::ConfigError::NotFound(format!("no look file {name}")));

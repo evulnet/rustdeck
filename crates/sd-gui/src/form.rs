@@ -25,7 +25,7 @@ impl std::fmt::Display for KindChoice {
         f.write_str(match self {
             KindChoice::Empty => "Empty",
             KindChoice::Visual => "Image / color",
-            KindChoice::Live => "Live (network state)",
+            KindChoice::Live => "Live data",
         })
     }
 }
@@ -341,8 +341,11 @@ pub struct TileForm {
     pub bg: String,
     pub crop: Option<Crop>,
     pub live_id: String,
-    /// A live tile's look (kept as loaded until the Look editor changes it).
-    pub look: Option<sd_proto::TileLook>,
+    /// A live tile's look: a library look, and what the tile overrides.
+    pub look: crate::looks::TileLookForm,
+    /// A live tile fed by a built-in source (settings, not the profile);
+    /// `None`: pushed by other machines.
+    pub source: Option<SourceForm>,
     pub label_text: String,
     pub label_size: f32,
     pub label_color: String,
@@ -394,7 +397,8 @@ impl Default for TileForm {
             press: PressChoice(None),
             cooldown: String::new(),
             stale_after: String::new(),
-            look: None,
+            look: Default::default(),
+            source: None,
             rules: Vec::new(),
         }
     }
@@ -444,8 +448,8 @@ pub struct RuleForm {
     pub tint: String,
     /// Which value it tests; empty = `value`.
     pub field: String,
-    /// Named colours it sets (kept as loaded).
-    pub colors: std::collections::BTreeMap<String, Color>,
+    /// Named colours it sets: (name, `#rrggbb`) as typed.
+    pub colors: Vec<(String, String)>,
 }
 
 impl Default for RuleForm {
@@ -493,7 +497,11 @@ impl RuleForm {
             icon: r.icon.clone(),
             tint: c(r.tint),
             field: r.field.clone().unwrap_or_default(),
-            colors: r.colors.clone(),
+            colors: r
+                .colors
+                .iter()
+                .map(|(k, v)| (k.clone(), v.to_string()))
+                .collect(),
         }
     }
 
@@ -524,9 +532,18 @@ impl RuleForm {
             icon: self.icon.clone(),
             tint: opt_color(&self.tint, "tint")?,
             field: Some(self.field.trim().to_string()).filter(|f| !f.is_empty()),
-            colors: self.colors.clone(),
+            colors: Default::default(),
             ..Rule::default()
         };
+        for (k, v) in &self.colors {
+            let k = k.trim();
+            if k.is_empty() {
+                continue;
+            }
+            let c = Color::parse(v.trim())
+                .ok_or_else(|| format!("rule {n}: colour {k} must be #rrggbb"))?;
+            r.colors.insert(k.to_string(), c);
+        }
         match self.cond {
             CondChoice::Always => {}
             CondChoice::Equals => {
@@ -560,6 +577,36 @@ impl TileForm {
             .collect()
     }
 
+    /// The built-in source for this tile, with the tile id filled in;
+    /// `None`: it's pushed.
+    pub fn live_source(&self) -> Result<Option<sd_proto::Source>, String> {
+        self.source
+            .as_ref()
+            .map(|s| {
+                SourceForm {
+                    tile: self.live_id.clone(),
+                    ..s.clone()
+                }
+                .to_source()
+            })
+            .transpose()
+    }
+
+    /// The library look this tile's source gets by default.
+    pub fn source_default_look(&self) -> Option<&'static str> {
+        let kind = match self.source.as_ref()?.choice {
+            SourceChoice::Http => return None,
+            SourceChoice::Clock => sd_proto::SourceKind::Clock {
+                time: None,
+                date: None,
+            },
+            SourceChoice::Cpu => sd_proto::SourceKind::Cpu,
+            SourceChoice::Memory => sd_proto::SourceKind::Memory,
+            SourceChoice::Disk => sd_proto::SourceKind::Disk { path: None },
+        };
+        kind.default_look()
+    }
+
     pub fn from_tile(tile: Option<&Tile>) -> TileForm {
         let mut f = TileForm::default();
         let Some(t) = tile else { return f };
@@ -585,7 +632,7 @@ impl TileForm {
                 look,
             } => {
                 f.kind = KindChoice::Live;
-                f.look = look.clone();
+                f.look = crate::looks::TileLookForm::from_tile_look(look.as_ref());
                 f.stale_after = stale_after_secs.map(format_duration).unwrap_or_default();
                 f.live_id = id.to_string();
                 f.image = icon.clone();
@@ -634,7 +681,7 @@ impl TileForm {
                 bg: opt_color(&self.bg, "background")?,
                 stale_after_secs: parse_duration(&self.stale_after)?,
                 rules: self.live_rules()?,
-                look: self.look.clone(),
+                look: self.look.to_tile_look()?,
             },
         };
         let label = (!self.label_text.trim().is_empty()).then(|| -> Result<Label, String> {
@@ -1277,7 +1324,33 @@ impl std::fmt::Display for SourceChoice {
     }
 }
 
-/// The fields of the "add a source" form, as typed.
+/// Where a live tile's values come from, as picked in the inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataChoice {
+    /// Other machines push them (LAN API).
+    Pushed,
+    /// The daemon reads them itself.
+    Source(SourceChoice),
+}
+
+impl DataChoice {
+    pub fn all() -> Vec<DataChoice> {
+        std::iter::once(DataChoice::Pushed)
+            .chain(SourceChoice::ALL.into_iter().map(DataChoice::Source))
+            .collect()
+    }
+}
+
+impl std::fmt::Display for DataChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DataChoice::Pushed => f.write_str("Pushed by another machine"),
+            DataChoice::Source(c) => c.fmt(f),
+        }
+    }
+}
+
+/// A built-in source's fields, as typed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceForm {
     pub tile: String,

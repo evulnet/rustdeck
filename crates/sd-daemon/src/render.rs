@@ -41,14 +41,7 @@ impl LookLib {
         let Content::Live { id, look, .. } = &tile.content else {
             return None;
         };
-        match look {
-            Some(tl) => Some(tl.resolve(tl.name.as_ref().and_then(|n| self.looks.get(n)))),
-            None => self
-                .defaults
-                .get(id)
-                .and_then(|n| self.looks.get(*n))
-                .cloned(),
-        }
+        sd_proto::look::resolve_look(look.as_ref(), self.defaults.get(id).copied(), &self.looks)
     }
 }
 

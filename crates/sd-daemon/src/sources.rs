@@ -255,15 +255,6 @@ fn error_state(s: &Source, why: &str) -> TileState {
 }
 
 /// The library look a tile fed by `kind` gets unless it picks one.
-pub fn default_look(kind: &SourceKind) -> Option<&'static str> {
-    match kind {
-        SourceKind::Cpu | SourceKind::Memory => Some("meter"),
-        SourceKind::Disk { .. } => Some("disk"),
-        SourceKind::Clock { .. } => Some("clock"),
-        SourceKind::Http { .. } => None,
-    }
-}
-
 pub const DEFAULT_TIME: &str = "%H:%M";
 pub const DEFAULT_DATE: &str = "%a %-d %b";
 

@@ -32,6 +32,12 @@ pub enum Target {
     RuleTint(usize),
     /// A toggle key's second-state background.
     ToggleBg,
+    /// The inspector's look: the n-th named colour it shows.
+    LookColor(usize),
+    /// Rule n's m-th named colour.
+    RuleColor(usize, usize),
+    /// The Looks tab: the n-th named colour.
+    LibColor(usize),
 }
 
 impl Target {
@@ -44,12 +50,15 @@ impl Target {
             Target::RuleFg(i) => format!("Rule {}: text colour", i + 1),
             Target::RuleTint(i) => format!("Rule {}: icon tint", i + 1),
             Target::ToggleBg => "Second state: background".into(),
+            Target::LookColor(_) => "Look colour".into(),
+            Target::RuleColor(i, _) => format!("Rule {}: look colour", i + 1),
+            Target::LibColor(_) => "Look colour".into(),
         }
     }
 
     /// Fields that may be left empty ("keep what was pushed" / "no tint").
     pub fn optional(self) -> bool {
-        !matches!(self, Target::Bg | Target::Label)
+        !matches!(self, Target::Bg | Target::Label | Target::LibColor(_))
     }
 }
 

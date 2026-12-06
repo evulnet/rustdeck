@@ -163,7 +163,7 @@ enum SourceCmd {
     /// Every source, and the tile it feeds.
     List,
     /// Feed live tile TILE (replacing its source, if it has one). Then put
-    /// TILE on a key, e.g. GUI → Live tiles → Incoming.
+    /// TILE on a key, e.g. GUI → Settings → Sources → Put on a key.
     #[command(group(clap::ArgGroup::new("kind").required(true).multiple(false)))]
     Add {
         tile: String,

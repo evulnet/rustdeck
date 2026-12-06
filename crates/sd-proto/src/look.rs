@@ -119,6 +119,20 @@ pub enum Align {
     Right,
 }
 
+impl Align {
+    pub const ALL: [Align; 3] = [Align::Left, Align::Center, Align::Right];
+}
+
+impl std::fmt::Display for Align {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Align::Left => "left",
+            Align::Center => "centre",
+            Align::Right => "right",
+        })
+    }
+}
+
 fn default_size() -> f32 {
     14.0
 }
@@ -178,6 +192,37 @@ impl TileLook {
         }
         .validate()
     }
+}
+
+/// The name a tile uses to ask for the classic layout (title, lines,
+/// progress bar) even when its source has a default look. Reserved: no
+/// library look may take it.
+pub const CLASSIC: &str = "classic";
+
+/// The look a live tile is drawn with: its own choice (on top of the named
+/// library look), else its source's default look; `None` = the classic layout.
+pub fn resolve_look(
+    choice: Option<&TileLook>,
+    source_default: Option<&str>,
+    lib: &BTreeMap<String, Look>,
+) -> Option<Look> {
+    match choice {
+        Some(tl) if tl.name.as_deref() == Some(CLASSIC) => None,
+        Some(tl) => Some(tl.resolve(tl.name.as_ref().and_then(|n| lib.get(n)))),
+        None => source_default.and_then(|n| lib.get(n)).cloned(),
+    }
+}
+
+/// A name a library look can be saved under: a look name, but not
+/// [`CLASSIC`].
+pub fn check_library_name(n: &str) -> Result<(), Invalid> {
+    check_look_name(n)?;
+    if n == CLASSIC {
+        return invalid(format!(
+            "look name {n:?} is reserved for the classic layout"
+        ));
+    }
+    Ok(())
 }
 
 /// Look names: lowercase letters, digits and `-`, 1..=32 (they're file names).
@@ -571,5 +616,17 @@ mod tests {
         assert!(bad("bg = \"Not A Name\""));
         assert!(check_look_name("my-look").is_ok());
         assert!(check_look_name("../x").is_err());
+        assert!(check_library_name(CLASSIC).is_err());
+        let lib = builtin_looks();
+        let classic = TileLook {
+            name: Some(CLASSIC.into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_look(Some(&classic), Some("meter"), &lib), None);
+        assert_eq!(
+            resolve_look(None, Some("meter"), &lib).as_ref(),
+            lib.get("meter")
+        );
+        assert_eq!(resolve_look(None, None, &lib), None);
     }
 }

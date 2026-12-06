@@ -241,7 +241,7 @@ impl Core {
                 .settings
                 .sources
                 .iter()
-                .filter_map(|s| Some((s.tile.clone(), crate::sources::default_look(&s.kind)?)))
+                .filter_map(|s| Some((s.tile.clone(), s.kind.default_look()?)))
                 .collect(),
         }
     }

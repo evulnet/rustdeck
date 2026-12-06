@@ -105,6 +105,18 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   a look repaints the keys that use it. Backups (format 2) carry the look
   library, and a profile export carries the looks it names; importing one
   adds only the looks you don't already have.
+- GUI (M7 step 2): a live key's inspector has one **Data** section, where
+  *Comes from* picks pushed-by-another-machine or a built-in source (URL,
+  clock, CPU, memory, disk) and configures it in place; Apply saves the
+  source and the key together. A **Look** section picks a library look
+  (*Automatic*: the source's; *Classic*: the old layout), overrides its named
+  colours, edits this key's own elements (text, bar, icon) and saves the
+  result as a library look; the preview draws the tile's current values.
+  Rules name the value they test and set look colours. A new **Looks** tab
+  edits the library with sample values, and imports and exports `.toml`.
+  Settings → Sources is now a list (go to the key, put it on a key, remove).
+  "Live (network state)" is now "Live data". A tile can ask for the classic
+  layout by the reserved look name `classic`.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).
