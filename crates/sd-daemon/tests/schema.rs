@@ -45,7 +45,9 @@ fn the_documented_example_push_is_valid() {
     let doc = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../integrations/template/AGENTS.md"),
     )
-    .unwrap();
+    .unwrap()
+    // A Windows checkout may have CRLF line ends.
+    .replace("\r\n", "\n");
     let start = doc.find("```json\n").expect("a json example") + 8;
     let end = start + doc[start..].find("```").unwrap();
     let mut example: serde_json::Value = serde_json::from_str(&doc[start..end]).unwrap();
