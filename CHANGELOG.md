@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Release workflow: the winget manifests accept a pre-release version
+  (`1.0.0-rc1`), which had stopped the rc1 draft release.
+
 ## 1.0.0-rc1 (2026-12-06)
 
 The first release: M0–M7 from [PLAN.md](PLAN.md). A daemon that owns the
