@@ -61,6 +61,55 @@ pub struct Look {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(length(max = 12)))]
     pub elements: Vec<Element>,
+    /// Thresholds: named colours that change with a value (`accent` yellow
+    /// from 75 %, red from 90 %). Every stop that matches applies, in order,
+    /// so a later one wins. At most 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 8)))]
+    pub stops: Vec<Stop>,
+}
+
+/// At most this many stops in a look.
+pub const MAX_STOPS: usize = 8;
+
+/// One threshold: while `field` is at least `min` and below `max` (either
+/// may be left out), the look's named `colors` are replaced by these.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Stop {
+    /// The value it tests, e.g. `percent`.
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    pub colors: BTreeMap<String, Color>,
+}
+
+impl Stop {
+    fn matches(&self, v: Option<StateValue>) -> bool {
+        let Some(n) = v.and_then(|v| v.as_number()) else {
+            return false;
+        };
+        self.min.is_none_or(|m| n >= m) && self.max.is_none_or(|m| n < m)
+    }
+}
+
+impl Look {
+    /// The named colours with every matching stop applied.
+    pub fn colors_for(
+        &self,
+        value: impl Fn(&str) -> Option<StateValue>,
+    ) -> BTreeMap<String, Color> {
+        let mut c = self.colors.clone();
+        for s in &self.stops {
+            if s.matches(value(&s.field)) {
+                c.extend(s.colors.iter().map(|(k, v)| (k.clone(), *v)));
+            }
+        }
+        c
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +234,9 @@ pub struct TileLook {
     /// Replaces the named look's elements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elements: Option<Vec<Element>>,
+    /// Replaces the named look's thresholds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops: Option<Vec<Stop>>,
 }
 
 impl TileLook {
@@ -199,6 +251,9 @@ impl TileLook {
         if let Some(e) = &self.elements {
             l.elements = e.clone();
         }
+        if let Some(s) = &self.stops {
+            l.stops = s.clone();
+        }
         l
     }
 
@@ -210,6 +265,7 @@ impl TileLook {
             colors: self.colors.clone(),
             bg: self.bg.clone(),
             elements: self.elements.clone().unwrap_or_default(),
+            stops: self.stops.clone().unwrap_or_default(),
         }
         .validate()
     }
@@ -309,6 +365,25 @@ impl Look {
         }
         if self.elements.len() > MAX_ELEMENTS {
             return invalid(format!("at most {MAX_ELEMENTS} elements"));
+        }
+        if self.stops.len() > MAX_STOPS {
+            return invalid(format!("at most {MAX_STOPS} thresholds"));
+        }
+        for (i, s) in self.stops.iter().enumerate() {
+            let n = i + 1;
+            check_field_name(&s.field).map_err(|e| Invalid(format!("threshold {n}: {e}")))?;
+            if s.min.is_none() && s.max.is_none() {
+                return invalid(format!("threshold {n}: give a min, a max or both"));
+            }
+            if [s.min, s.max].iter().flatten().any(|v| !v.is_finite()) {
+                return invalid(format!("threshold {n}: min and max must be numbers"));
+            }
+            if s.colors.is_empty() || s.colors.len() > MAX_COLORS {
+                return invalid(format!("threshold {n}: set 1..={MAX_COLORS} colours"));
+            }
+            for c in s.colors.keys() {
+                check_color_name(c)?;
+            }
         }
         let pct = |what: &str, v: f32| {
             if v.is_finite() && (0.0..=100.0).contains(&v) {
@@ -496,6 +571,20 @@ fn bar(value: &str, color: &str) -> Element {
 }
 
 /// The looks every daemon has. A library file with the same name wins.
+/// `accent` yellow from `yellow`, red from `red` (a percentage in `field`).
+fn warn(field: &str, yellow: f64, red: f64) -> Vec<Stop> {
+    let stop = |min: f64, c: [u8; 3]| Stop {
+        field: field.into(),
+        min: Some(min),
+        max: None,
+        colors: BTreeMap::from([("accent".to_string(), Color(c))]),
+    };
+    vec![
+        stop(yellow, [0xe0, 0xc0, 0x00]),
+        stop(red, [0xe0, 0x30, 0x30]),
+    ]
+}
+
 pub fn builtin_looks() -> BTreeMap<String, Look> {
     let accent = || BTreeMap::from([("accent".to_string(), Color([0x40, 0xc0, 0x70]))]);
     BTreeMap::from([
@@ -503,6 +592,7 @@ pub fn builtin_looks() -> BTreeMap<String, Look> {
             // A title and one big number: `{value}` as pushed.
             "big-number".to_string(),
             Look {
+                stops: vec![],
                 colors: accent(),
                 bg: None,
                 elements: vec![
@@ -523,6 +613,7 @@ pub fn builtin_looks() -> BTreeMap<String, Look> {
                     text("{detail}", 64.0, 12.0, None),
                     bar("percent", "accent"),
                 ],
+                stops: warn("percent", 75.0, 90.0),
             },
         ),
         (
@@ -537,12 +628,14 @@ pub fn builtin_looks() -> BTreeMap<String, Look> {
                     text("free", 62.0, 12.0, None),
                     bar("used_percent", "accent"),
                 ],
+                stops: warn("used_percent", 80.0, 90.0),
             },
         ),
         (
             // The time big, the date under it.
             "clock".to_string(),
             Look {
+                stops: vec![],
                 colors: BTreeMap::new(),
                 bg: None,
                 elements: vec![

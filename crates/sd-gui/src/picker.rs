@@ -38,6 +38,8 @@ pub enum Target {
     RuleColor(usize, usize),
     /// The Looks tab: the n-th named colour.
     LibColor(usize),
+    /// The Looks tab: threshold n's m-th colour.
+    StopColor(usize, usize),
 }
 
 impl Target {
@@ -53,12 +55,16 @@ impl Target {
             Target::LookColor(_) => "Look colour".into(),
             Target::RuleColor(i, _) => format!("Rule {}: look colour", i + 1),
             Target::LibColor(_) => "Look colour".into(),
+            Target::StopColor(i, _) => format!("Threshold {}: colour", i + 1),
         }
     }
 
     /// Fields that may be left empty ("keep what was pushed" / "no tint").
     pub fn optional(self) -> bool {
-        !matches!(self, Target::Bg | Target::Label | Target::LibColor(_))
+        !matches!(
+            self,
+            Target::Bg | Target::Label | Target::LibColor(_) | Target::StopColor(..)
+        )
     }
 }
 

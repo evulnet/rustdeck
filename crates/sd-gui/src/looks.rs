@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use iced::widget::{button, column, container, pick_list, row, slider, text, text_input};
 use iced::{Alignment, Element as El, Length};
-use sd_proto::look::{template_names, Align, Element, Look, TileLook, CLASSIC};
+use sd_proto::look::{template_names, Align, Element, Look, Stop, TileLook, CLASSIC};
 use sd_proto::{AssetId, Color, StateValue, TileState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +286,8 @@ pub struct TileLookForm {
     pub bg: String,
     /// The tile's own elements, replacing the look's.
     pub elements: Option<Vec<ElemForm>>,
+    /// The tile's own thresholds (kept as loaded; edited in a look file).
+    pub stops: Option<Vec<Stop>>,
 }
 
 impl TileLookForm {
@@ -309,6 +311,7 @@ impl TileLookForm {
                 .elements
                 .as_ref()
                 .map(|e| e.iter().map(ElemForm::from_element).collect()),
+            stops: l.stops.clone(),
         }
     }
 
@@ -334,6 +337,7 @@ impl TileLookForm {
             colors.insert(k.clone(), c);
         }
         let l = TileLook {
+            stops: self.stops.clone(),
             name,
             colors,
             bg: Some(self.bg.trim().to_string()).filter(|b| !b.is_empty()),
@@ -375,6 +379,132 @@ pub struct LookEditor {
     pub colors: Vec<(String, String)>,
     pub bg: String,
     pub elements: Vec<ElemForm>,
+    pub stops: Vec<StopForm>,
+}
+
+/// One threshold as edited.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StopForm {
+    pub field: String,
+    pub min: String,
+    pub max: String,
+    /// (name, `#rrggbb`) as typed.
+    pub colors: Vec<(String, String)>,
+}
+
+impl StopForm {
+    pub fn from_stop(s: &Stop) -> StopForm {
+        let n = |v: Option<f64>| {
+            v.map(|v| StateValue::Number(v).as_text())
+                .unwrap_or_default()
+        };
+        StopForm {
+            field: s.field.clone(),
+            min: n(s.min),
+            max: n(s.max),
+            colors: s
+                .colors
+                .iter()
+                .map(|(k, v)| (k.clone(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    pub fn to_stop(&self, n: usize) -> Result<Stop, String> {
+        let num = |s: &str, what: &str| -> Result<Option<f64>, String> {
+            match s.trim() {
+                "" => Ok(None),
+                t => t
+                    .parse::<f64>()
+                    .map(Some)
+                    .map_err(|_| format!("threshold {n}: {what} must be a number")),
+            }
+        };
+        let mut colors = BTreeMap::new();
+        for (k, v) in &self.colors {
+            let k = k.trim();
+            if k.is_empty() {
+                continue;
+            }
+            let c = Color::parse(v.trim())
+                .ok_or_else(|| format!("threshold {n}: colour {k} must be #rrggbb"))?;
+            colors.insert(k.to_string(), c);
+        }
+        Ok(Stop {
+            field: self.field.trim().to_string(),
+            min: num(&self.min, "from")?,
+            max: num(&self.max, "below")?,
+            colors,
+        })
+    }
+}
+
+/// An edit to threshold `i` of the Looks tab's look.
+#[derive(Debug, Clone)]
+pub enum StopEdit {
+    Field(String),
+    Min(String),
+    Max(String),
+    ColorName(usize, String),
+    Color(usize, String),
+    ColorAdd,
+    ColorRemove(usize),
+    Up,
+    Down,
+    Remove,
+}
+
+pub fn apply_stop_edit(stops: &mut Vec<StopForm>, i: usize, edit: StopEdit) {
+    let n = stops.len();
+    if i >= n {
+        return;
+    }
+    let s = &mut stops[i];
+    match edit {
+        StopEdit::Field(v) => s.field = v,
+        StopEdit::Min(v) => s.min = v,
+        StopEdit::Max(v) => s.max = v,
+        StopEdit::ColorName(j, v) => {
+            if let Some(c) = s.colors.get_mut(j) {
+                c.0 = v;
+            }
+        }
+        StopEdit::Color(j, v) => {
+            if let Some(c) = s.colors.get_mut(j) {
+                c.1 = v;
+            }
+        }
+        StopEdit::ColorAdd => s.colors.push(("accent".into(), "#e03030".into())),
+        StopEdit::ColorRemove(j) => {
+            if j < s.colors.len() {
+                s.colors.remove(j);
+            }
+        }
+        StopEdit::Up if i > 0 => stops.swap(i, i - 1),
+        StopEdit::Down if i + 1 < n => stops.swap(i, i + 1),
+        StopEdit::Up | StopEdit::Down => {}
+        StopEdit::Remove => {
+            stops.remove(i);
+        }
+    }
+}
+
+/// "percent from 75 → accent #e0c000; …", for the inspector.
+pub fn describe_stops(stops: &[Stop]) -> String {
+    stops
+        .iter()
+        .map(|s| {
+            let range = match (s.min, s.max) {
+                (Some(a), Some(b)) => format!("{a} to {b}"),
+                (Some(a), None) => format!("from {a}"),
+                (None, Some(b)) => format!("below {b}"),
+                (None, None) => String::new(),
+            };
+            let cs: Vec<String> = s.colors.iter().map(|(k, v)| format!("{k} {v}")).collect();
+            format!("{} {range} → {}", s.field, cs.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 impl LookEditor {
@@ -389,6 +519,7 @@ impl LookEditor {
                 .collect(),
             bg: look.bg.clone().unwrap_or_default(),
             elements: look.elements.iter().map(ElemForm::from_element).collect(),
+            stops: look.stops.iter().map(StopForm::from_stop).collect(),
         }
     }
 
@@ -404,6 +535,12 @@ impl LookEditor {
             colors.insert(k.to_string(), c);
         }
         let l = Look {
+            stops: self
+                .stops
+                .iter()
+                .enumerate()
+                .map(|(i, s)| s.to_stop(i + 1))
+                .collect::<Result<_, _>>()?,
             colors,
             bg: Some(self.bg.trim().to_string()).filter(|b| !b.is_empty()),
             elements: to_elements(&self.elements)?,
@@ -641,6 +778,7 @@ mod tests {
     fn a_tile_look_round_trips_and_auto_pins_to_the_source_default() {
         assert_eq!(TileLookForm::default().to_tile_look().unwrap(), None);
         let tl = TileLook {
+            stops: None,
             name: Some("meter".into()),
             colors: BTreeMap::from([("accent".to_string(), Color([1, 2, 3]))]),
             bg: None,

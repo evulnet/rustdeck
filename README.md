@@ -190,8 +190,24 @@ Values come from the source or the push: `value`, `title`, `line1`…`line4`,
 `"fields": {…}`. Templates write them as `{used}` or `{percent:.0}%`
 (decimal places).
 
-A tile picks a look and can override parts of it; rules can test any value
-(`field`) and set the look's named colours:
+A look can carry **thresholds** (`stops`): named colours that change with a
+value, for every key using it. The built-in `meter` turns its `accent` yellow
+from 75 % and red from 90 %, and `disk` does the same from 80 % and 90 % used:
+
+```toml
+# in a look file
+[[stops]]
+field = "percent"
+min = 75
+colors = { accent = "#e0c000" }
+[[stops]]
+field = "percent"
+min = 90
+colors = { accent = "#e03030" }
+```
+
+A tile picks a look and can override parts of it; its rules can test any
+value (`field`) and set the look's named colours too, after the thresholds:
 
 ```toml
 [[tiles]]
@@ -214,7 +230,7 @@ rule names the value it tests (*When* `percent`) and can set look colours.
 "Preview a value" tries a value against the rules.
 
 The **Looks** tab is the library: every look with a preview, an editor with
-"Try values" (`percent=97, title=RAM`), Save, Delete (or *Back to built-in*
+"Try values" (`percent=97, title=RAM`), colours, thresholds, elements, Save, Delete (or *Back to built-in*
 for a changed built-in), and Import/Export of `.toml` files. The files live
 in `<config>/looks/<name>.toml` (same shape as `look`, minus `name`; a file
 named like a built-in replaces it, and `classic` is reserved). See the top of

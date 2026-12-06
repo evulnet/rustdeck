@@ -138,6 +138,11 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   descriptions; a test fails while the committed files are stale, and checks
   the integration template's example push. The template links the push
   schema.
+- Look thresholds (`stops`): a look's named colours can change with a value
+  for every key using it, edited in the Looks tab's Thresholds section. The
+  built-in `meter` now turns `accent` yellow from 75 % and red from 90 %;
+  `disk` from 80 % and 90 % used. A key's rules still apply after them. Dev
+  hook `RUSTDECK_UI_LOOK` opens a look on the Looks tab.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).

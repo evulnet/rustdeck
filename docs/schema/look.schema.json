@@ -31,6 +31,14 @@
         "$ref": "#/$defs/Element"
       },
       "maxItems": 12
+    },
+    "stops": {
+      "description": "Thresholds: named colours that change with a value (`accent` yellow\nfrom 75 %, red from 90 %). Every stop that matches applies, in order,\nso a later one wins. At most 8.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Stop"
+      },
+      "maxItems": 8
     }
   },
   "additionalProperties": false,
@@ -211,6 +219,41 @@
             "type"
           ]
         }
+      ]
+    },
+    "Stop": {
+      "description": "One threshold: while `field` is at least `min` and below `max` (either\nmay be left out), the look's named `colors` are replaced by these.",
+      "type": "object",
+      "properties": {
+        "colors": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Color"
+          }
+        },
+        "field": {
+          "description": "The value it tests, e.g. `percent`.",
+          "type": "string"
+        },
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "colors"
       ]
     }
   }

@@ -41,7 +41,16 @@ pub fn render_look(px: u32, input: &LookInput<'_>) -> RenderedTile {
         icons,
         tile,
     } = input;
-    let mut colors: BTreeMap<String, Color> = look.colors.clone();
+    let value = |name: &str| -> Option<StateValue> {
+        if name == "title" {
+            if let Some(t) = rule.and_then(|r| r.text.clone()) {
+                return Some(StateValue::Text(t));
+            }
+        }
+        state.and_then(|s| s.lookup(name))
+    };
+    // The look's colours, its thresholds, then the rule's.
+    let mut colors: BTreeMap<String, Color> = look.colors_for(value);
     if let Some(r) = rule {
         colors.extend(r.colors.iter().map(|(k, v)| (k.clone(), *v)));
     }
@@ -85,14 +94,6 @@ pub fn render_look(px: u32, input: &LookInput<'_>) -> RenderedTile {
     let pxf = px as f32;
     let scale = pxf / 72.0;
     let at = |pct: f32| pct / 100.0 * pxf;
-    let value = |name: &str| -> Option<StateValue> {
-        if name == "title" {
-            if let Some(t) = rule.and_then(|r| r.text.clone()) {
-                return Some(StateValue::Text(t));
-            }
-        }
-        state.and_then(|s| s.lookup(name))
-    };
     for e in &look.elements {
         match e {
             Element::Text {
@@ -274,6 +275,23 @@ mod tests {
         };
         let img = draw(meter, &mem_state(97.0), Some(&red));
         assert_eq!(img.get_pixel(10, y).0, [0xe0, 0x20, 0x20]);
+    }
+
+    #[test]
+    fn the_meters_thresholds_turn_it_yellow_then_red() {
+        let lib = builtin_looks();
+        let y = (0.89 * 72.0) as u32;
+        let at = |p: f64| draw(&lib["meter"], &mem_state(p), None).get_pixel(10, y).0;
+        assert_eq!(at(50.0), [0x40, 0xc0, 0x70]);
+        assert_eq!(at(80.0), [0xe0, 0xc0, 0x00]);
+        assert_eq!(at(95.0), [0xe0, 0x30, 0x30]);
+        // A rule still has the last word.
+        let blue = Rule {
+            colors: BTreeMap::from([("accent".to_string(), Color([0, 0, 0xff]))]),
+            ..Default::default()
+        };
+        let img = draw(&lib["meter"], &mem_state(95.0), Some(&blue));
+        assert_eq!(img.get_pixel(10, y).0, [0, 0, 0xff]);
     }
 
     #[test]

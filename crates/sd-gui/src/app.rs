@@ -294,6 +294,8 @@ pub enum LibEdit {
     Bg(String),
     Add(crate::looks::ElemKind),
     Elem(usize, crate::looks::ElemEdit),
+    StopAdd,
+    Stop(usize, crate::looks::StopEdit),
     Sample(String),
     Save,
     Delete,
@@ -645,7 +647,7 @@ impl std::fmt::Display for DeckChoice {
 /// The message a colour field sends when its text becomes `hex`.
 fn color_message(t: ColorTarget, hex: String) -> Message {
     match t {
-        ColorTarget::LookColor(_) | ColorTarget::LibColor(_) => {
+        ColorTarget::LookColor(_) | ColorTarget::LibColor(_) | ColorTarget::StopColor(..) => {
             unreachable!("named colours go through App::color_message")
         }
         ColorTarget::RuleColor(i, j) => Message::Rule(i, RuleEdit::ColorValue(j, hex)),
@@ -1071,6 +1073,27 @@ impl App {
             LibEdit::Bg(v) => ed.bg = v,
             LibEdit::Add(k) => ed.elements.push(ElemForm::new(k)),
             LibEdit::Elem(i, edit) => apply_elem_edit(&mut ed.elements, i, edit),
+            LibEdit::StopAdd => {
+                // Start from the look's first bar value and colour, if any.
+                let field = ed
+                    .elements
+                    .iter()
+                    .find(|e| e.kind == crate::looks::ElemKind::Bar)
+                    .map(|e| e.text.clone())
+                    .unwrap_or_else(|| "percent".into());
+                let color = ed
+                    .colors
+                    .first()
+                    .map(|c| c.0.clone())
+                    .unwrap_or_else(|| "accent".into());
+                ed.stops.push(crate::looks::StopForm {
+                    field,
+                    min: "90".into(),
+                    max: String::new(),
+                    colors: vec![(color, "#e03030".into())],
+                });
+            }
+            LibEdit::Stop(i, edit) => crate::looks::apply_stop_edit(&mut ed.stops, i, edit),
             LibEdit::Sample(v) => self.lib_sample = v,
             LibEdit::Save => {
                 let name = ed.name.trim().to_string();
@@ -1306,6 +1329,9 @@ impl App {
                 None => Message::DismissError,
             },
             ColorTarget::LibColor(i) => Message::Lib(LibEdit::Color(i, hex)),
+            ColorTarget::StopColor(i, j) => {
+                Message::Lib(LibEdit::Stop(i, crate::looks::StopEdit::Color(j, hex)))
+            }
             _ => color_message(t, hex),
         }
     }
@@ -1349,6 +1375,13 @@ impl App {
                 .lib
                 .colors
                 .get(i)
+                .map(|c| c.1.clone())
+                .unwrap_or_default(),
+            ColorTarget::StopColor(i, j) => self
+                .lib
+                .stops
+                .get(i)
+                .and_then(|s| s.colors.get(j))
                 .map(|c| c.1.clone())
                 .unwrap_or_default(),
         }
@@ -1526,6 +1559,23 @@ impl App {
                 c.1 = hex;
             }
             self.render_lib(&ed)
+        } else if let ColorTarget::StopColor(i, j) = t {
+            // Shown with the threshold's value reached.
+            let mut ed = self.lib.clone();
+            let mut sample = self.lib_sample.clone();
+            if let Some(s) = ed.stops.get_mut(i) {
+                if let Some(c) = s.colors.get_mut(j) {
+                    c.1 = hex;
+                }
+                let v = s.min.trim().parse::<f64>().unwrap_or(0.0);
+                let v = match s.max.trim().parse::<f64>() {
+                    Ok(m) if s.min.trim().is_empty() => m - 1.0,
+                    _ => v,
+                };
+                sample = format!("{sample}, {}={v}", s.field.trim());
+            }
+            let look = ed.to_look().unwrap_or_default();
+            self.render_sample(&look, &sample)
         } else if t == ColorTarget::SimBg {
             let tile = self.sim_tile();
             let rules: &[sd_proto::Rule] = match tile.map(|t| &t.content) {
@@ -1570,7 +1620,7 @@ impl App {
                         }
                     }
                 }
-                ColorTarget::SimBg | ColorTarget::LibColor(_) => {}
+                ColorTarget::SimBg | ColorTarget::LibColor(_) | ColorTarget::StopColor(..) => {}
                 ColorTarget::LookColor(i) => {
                     if let Some(n) = self.look_color_names().get(i) {
                         f.look.pin(f.source_default_look());
@@ -2883,9 +2933,12 @@ impl App {
                 }
                 self.builtin_looks = builtin;
                 self.look_problems = problems;
-                // Open the first look on the Looks tab.
+                // Open the first look on the Looks tab (dev hook: that one).
                 if self.lib == Default::default() {
-                    if let Some(n) = self.looks.keys().next().cloned() {
+                    let hook = std::env::var("RUSTDECK_UI_LOOK")
+                        .ok()
+                        .filter(|n| self.looks.contains_key(n));
+                    if let Some(n) = hook.or_else(|| self.looks.keys().next().cloned()) {
                         self.lib = crate::looks::LookEditor::open(&n, &self.looks[&n]);
                     }
                 }
@@ -4110,6 +4163,69 @@ impl App {
             Some("Elements and the background use these by name (or a #rrggbb). Tiles can override them, and rules change them by value."),
             colors,
         ));
+        let mut stops = column![].spacing(6);
+        for (i, st) in ed.stops.iter().enumerate() {
+            use crate::looks::StopEdit as S;
+            let mut r = row![
+                text(format!("{}.", i + 1)).width(20),
+                text("When").size(13),
+                text_input("percent", &st.field)
+                    .on_input(move |v| Message::Lib(LibEdit::Stop(i, S::Field(v))))
+                    .width(100),
+                text("from").size(13),
+                text_input("", &st.min)
+                    .on_input(move |v| Message::Lib(LibEdit::Stop(i, S::Min(v))))
+                    .width(55),
+                text("below").size(13),
+                text_input("", &st.max)
+                    .on_input(move |v| Message::Lib(LibEdit::Stop(i, S::Max(v))))
+                    .width(55),
+                text("set").size(13),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            for (j, (name, hex)) in st.colors.iter().enumerate() {
+                r = r
+                    .push(
+                        text_input("name", name)
+                            .on_input(move |v| Message::Lib(LibEdit::Stop(i, S::ColorName(j, v))))
+                            .width(70),
+                    )
+                    .push(picker::field(
+                        "#rrggbb",
+                        hex,
+                        70.0,
+                        move |v| Message::Lib(LibEdit::Stop(i, S::Color(j, v))),
+                        Message::OpenPicker(ColorTarget::StopColor(i, j)),
+                    ));
+                if st.colors.len() > 1 {
+                    r = r.push(
+                        button(text("×").size(12))
+                            .on_press(Message::Lib(LibEdit::Stop(i, S::ColorRemove(j)))),
+                    );
+                }
+            }
+            r = r
+                .push(
+                    button(text("+").size(12))
+                        .on_press(Message::Lib(LibEdit::Stop(i, S::ColorAdd))),
+                )
+                .push(space::horizontal())
+                .push(button(text("↑").size(12)).on_press(Message::Lib(LibEdit::Stop(i, S::Up))))
+                .push(button(text("↓").size(12)).on_press(Message::Lib(LibEdit::Stop(i, S::Down))))
+                .push(
+                    button(text("✕").size(12))
+                        .style(button::danger)
+                        .on_press(Message::Lib(LibEdit::Stop(i, S::Remove))),
+                );
+            stops = stops.push(r);
+        }
+        stops = stops.push(button("+ Threshold").on_press(Message::Lib(LibEdit::StopAdd)));
+        right = right.push(section(
+            "Thresholds",
+            Some("Colours that change with a value, for every key using this look: e.g. accent yellow from 75, red from 90. All that match apply, in order, so a later one wins; a key's rules come after. Try it with \"Try values\" above (percent=95)."),
+            stops,
+        ));
         right = right.push(section(
             "Elements",
             Some("Drawn in order, top to bottom of the list. Positions are percent of the key, text sizes are px on a 72 px key; both scale to every model. Text is a template: {title}, {percent:.0}%."),
@@ -4184,6 +4300,15 @@ impl App {
         let names = crate::looks::names_in(&look);
         if !names.is_empty() {
             c = c.push(text(format!("Shows: {}", names.join(", "))).size(12));
+        }
+        if !look.stops.is_empty() {
+            c = c.push(
+                text(format!(
+                    "Thresholds (edit them on the Looks tab): {}",
+                    crate::looks::describe_stops(&look.stops)
+                ))
+                .size(12),
+            );
         }
         let base = f.look.base(auto).and_then(|b| self.looks.get(b));
         for (i, n) in self.look_color_names().into_iter().enumerate() {

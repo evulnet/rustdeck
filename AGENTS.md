@@ -92,6 +92,7 @@ herdr bridge. The M0 spike is still there:
 - `RUSTDECK_UI_PICKER=bg|label|sim|rule-bg:N|rule-fg:N|rule-tint:N`: open the
   colour picker on that field
 - `RUSTDECK_UI_ICONS` (any value): open the icon library
+- `RUSTDECK_UI_LOOK=<name>`: open that look on the Looks tab
 - `RUSTDECK_UI_SIZE=WxH`: starting window size (default 1180x760), to fit a
   long page
 
