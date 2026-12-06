@@ -4144,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "rustdeck-herdr"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "clap",
  "sd-client",
@@ -4158,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "rustdeck-tray"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "clap",
  "sd-config",
@@ -4359,7 +4359,7 @@ dependencies = [
 
 [[package]]
 name = "sd-cli"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "base64",
  "clap",
@@ -4378,7 +4378,7 @@ dependencies = [
 
 [[package]]
 name = "sd-client"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "sd-proto",
  "serde_json",
@@ -4387,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "sd-config"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "flate2",
  "getrandom 0.4.3",
@@ -4403,7 +4403,7 @@ dependencies = [
 
 [[package]]
 name = "sd-daemon"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "axum",
  "base64",
@@ -4433,7 +4433,7 @@ dependencies = [
 
 [[package]]
 name = "sd-focus"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "sd-proto",
  "windows-sys 0.61.2",
@@ -4442,7 +4442,7 @@ dependencies = [
 
 [[package]]
 name = "sd-gui"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "base64",
  "iced",
@@ -4460,7 +4460,7 @@ dependencies = [
 
 [[package]]
 name = "sd-hw"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "async-hid",
  "futures-lite",
@@ -4469,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "sd-proto"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "regex",
  "schemars",
@@ -4480,7 +4480,7 @@ dependencies = [
 
 [[package]]
 name = "sd-render"
-version = "1.0.0"
+version = "1.0.0-rc1"
 dependencies = [
  "ab_glyph",
  "base64",

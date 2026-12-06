@@ -65,6 +65,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --draft --title "rustdeck $VERSION" \
+          # A tag like v1.0.0-rc1 is a release candidate: a pre-release.
+          pre=; case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $pre --title "rustdeck $VERSION" \
             --notes "Windows: unzip, run rustdeck-tray.exe, right-click the tray icon → Start at login. See install.md. SHA-256 of $ZIP: $SHA" \
             "$ZIP" "rustdeck-$VERSION-winget-manifests.zip"

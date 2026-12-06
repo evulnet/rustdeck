@@ -636,6 +636,20 @@ pub const MAX_SEQUENCE_WAIT_MS: u64 = 300_000;
 /// The longest `Open` target.
 pub const MAX_OPEN_TARGET: usize = 2048;
 
+/// Whether an `Open` target is a URL (`https://…`, `mailto:…`) rather than a
+/// file path. A drive letter (`C:\…`) isn't a scheme.
+pub fn open_target_is_url(t: &str) -> bool {
+    let Some((scheme, rest)) = t.trim().split_once(':') else {
+        return false;
+    };
+    scheme.len() > 1
+        && !rest.is_empty()
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 fn default_timeout() -> u64 {
     10
 }
@@ -772,6 +786,26 @@ impl std::fmt::Display for HttpMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_targets_tell_urls_from_paths() {
+        for url in [
+            "https://example.com",
+            "mailto:a@example.com",
+            "steam://run/1",
+        ] {
+            assert!(open_target_is_url(url), "{url}");
+        }
+        for path in [
+            r"C:\Docs\notes.txt",
+            "/srv/media/notes.txt",
+            "notes.txt",
+            "C:",
+            "x:",
+        ] {
+            assert!(!open_target_is_url(path), "{path}");
+        }
+    }
 
     #[test]
     fn sequences_validate_and_parse() {

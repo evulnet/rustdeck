@@ -4,7 +4,7 @@ A Rust daemon and GUI for driving an Elgato Stream Deck on Windows, Linux and
 macOS, with a token-authenticated LAN API so other machines can put live status
 on keys.
 
-**Status: 1.0.0 (M0–M7 done).** It is proven on a Stream
+**Status: 1.0.0-rc1 (M0–M7 done), a release candidate for 1.0.0.** It is proven on a Stream
 Deck MK.2 under Windows 11. The XL and Mini are supported from protocol notes
 but untested on hardware. Linux and macOS are written for but haven't run on
 real hardware yet.
@@ -312,6 +312,14 @@ another profile on this deck, keeping its brightness), go **back** to the page
 it came from, step the **brightness** up or down, or **open** a URL or file with
 the default app. Pages are just profiles, so make one per page under Settings →
 Profiles and put a Back key on it.
+
+The inspector offers *Open a URL* and *Open a file or folder* (with *Choose
+file…* / *Folder…*); both are `type = "open"` in TOML. A file opens as if
+double-clicked, as the daemon's user: a document in its app, a folder in the
+file manager, and on Windows a program (`.exe`, `.bat`, a shortcut) runs. On
+Linux `xdg-open` usually shows a program in the file manager instead; use
+*Run a command* to run one. File paths must be full paths. Like every press
+action, it runs only on a physical press, never from the LAN API.
 
 A key can run **several actions in order** ("Several actions in order" in
 the inspector, `type = "sequence"` in TOML): up to 16 steps, with `wait`

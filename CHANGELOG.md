@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 1.0.0 (2026-12-06)
+## 1.0.0-rc1 (2026-12-06)
 
 The first release: M0–M7 from [PLAN.md](PLAN.md). A daemon that owns the
 deck, an iced GUI, a CLI, a Windows tray app, and a token-authenticated LAN
@@ -166,6 +166,9 @@ Known limits (see AGENTS.md, *Unverified*):
   built-in `meter` now turns `accent` yellow from 75 % and red from 90 %;
   `disk` from 80 % and 90 % used. A key's rules still apply after them. Dev
   hook `RUSTDECK_UI_LOOK` opens a look on the Looks tab.
+- The inspector splits *Open* into *Open a URL* and *Open a file or folder*,
+  with a file and folder picker (still one `open` action in TOML). A file
+  path must be a full path.
 - Opt-in HTTPS for the LAN API (`lan.tls`; `streamdeck-cli lan --tls on`,
   GUI: Settings → LAN API → HTTPS): a self-signed certificate made once in
   `<config>/tls/` and pinned by clients (the pin, `sha256//…`, is in the

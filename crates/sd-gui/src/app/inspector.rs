@@ -745,19 +745,39 @@ impl App {
                     .into(),
                 ));
             }
-            ActionChoice::Open => {
+            ActionChoice::OpenUrl => {
                 c = c
                     .push(labeled(
-                        "Open",
-                        text_input("https://… or a file path", &a.target)
+                        "URL",
+                        text_input("https://…", &a.target)
                             .on_input(m(ActEdit::Target))
                             .into(),
                     ))
                     .push(
-                        text(
-                            "Opened with this computer's default app for it, as the daemon's user.",
-                        )
-                        .size(12),
+                        text("Opened in this computer's default browser (or the app for its scheme, e.g. mailto:), as the daemon's user.")
+                            .size(12),
+                    );
+            }
+            ActionChoice::OpenFile => {
+                c = c
+                    .push(labeled(
+                        "File",
+                        row![
+                            text_input("a full path", &a.target)
+                                .on_input(m(ActEdit::Target))
+                                .width(Length::Fill),
+                            button("Choose file…")
+                                .on_press(Message::Act(slot, ActEdit::PickTarget { folder: false })),
+                            button("Folder…")
+                                .on_press(Message::Act(slot, ActEdit::PickTarget { folder: true })),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ))
+                    .push(
+                        text("Opened like a double-click, as the daemon's user: a document in its app, a folder in the file manager. A program (.exe, .bat, a shortcut) runs. On Linux a program usually opens in the file manager instead; use \"Run a command\" to run one.")
+                            .size(12),
                     );
             }
             ActionChoice::Sequence => {

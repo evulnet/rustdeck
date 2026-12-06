@@ -669,6 +669,10 @@ pub enum ActEdit {
     Page(ProfileName),
     Step(String),
     Target(String),
+    /// Choose the file (or folder) to open.
+    PickTarget {
+        folder: bool,
+    },
     SeqAdd,
     SeqRemove(usize),
     SeqUp(usize),
@@ -1986,6 +1990,23 @@ impl App {
                     ActEdit::Argv(a) => ed.argv.perform(a),
                     ActEdit::Headers(a) => ed.headers.perform(a),
                     ActEdit::Body(a) => ed.body.perform(a),
+                    ActEdit::PickTarget { folder } => {
+                        return Task::perform(
+                            async move {
+                                let d = rfd::AsyncFileDialog::new();
+                                let picked = if folder {
+                                    d.pick_folder().await
+                                } else {
+                                    d.pick_file().await
+                                };
+                                picked.map(|f| f.path().display().to_string())
+                            },
+                            move |p| match p {
+                                Some(p) => Message::Act(slot, ActEdit::Target(p)),
+                                None => Message::Tick,
+                            },
+                        );
+                    }
                     e => {
                         let a = self.act_mut(slot);
                         match e {
@@ -2052,7 +2073,10 @@ impl App {
                                 }
                             }
                             ActEdit::SeqRemove(_) | ActEdit::SeqUp(_) => {}
-                            ActEdit::Argv(_) | ActEdit::Headers(_) | ActEdit::Body(_) => {}
+                            ActEdit::Argv(_)
+                            | ActEdit::Headers(_)
+                            | ActEdit::Body(_)
+                            | ActEdit::PickTarget { .. } => {}
                         }
                     }
                 }

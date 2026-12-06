@@ -38,19 +38,21 @@ pub enum ActionChoice {
     Page,
     Back,
     Brightness,
-    Open,
+    OpenUrl,
+    OpenFile,
     Sequence,
 }
 
 impl ActionChoice {
-    pub const ALL: [ActionChoice; 8] = [
+    pub const ALL: [ActionChoice; 9] = [
         ActionChoice::None,
         ActionChoice::Command,
         ActionChoice::Http,
         ActionChoice::Page,
         ActionChoice::Back,
         ActionChoice::Brightness,
-        ActionChoice::Open,
+        ActionChoice::OpenUrl,
+        ActionChoice::OpenFile,
         ActionChoice::Sequence,
     ];
 }
@@ -257,7 +259,8 @@ impl std::fmt::Display for ActionChoice {
             ActionChoice::Page => "Go to page (profile)",
             ActionChoice::Back => "Back to the previous page",
             ActionChoice::Brightness => "Brightness up / down",
-            ActionChoice::Open => "Open a URL or file",
+            ActionChoice::OpenUrl => "Open a URL",
+            ActionChoice::OpenFile => "Open a file or folder",
             ActionChoice::Sequence => "Several actions in order",
         })
     }
@@ -785,7 +788,12 @@ impl ActionForm {
                 f.step = step.to_string();
             }
             Some(Action::Open { target }) => {
-                f.choice = ActionChoice::Open;
+                // One action underneath; the inspector shows the right half.
+                f.choice = if sd_proto::profile::open_target_is_url(target) {
+                    ActionChoice::OpenUrl
+                } else {
+                    ActionChoice::OpenFile
+                };
                 f.target = target.clone();
             }
             Some(Action::Sequence { steps }) => {
@@ -842,9 +850,33 @@ impl ActionForm {
                     .parse()
                     .map_err(|_| "brightness step must be a number like 10 or -10".to_string())?,
             },
-            ActionChoice::Open => Action::Open {
-                target: self.target.trim().to_string(),
-            },
+            ActionChoice::OpenUrl => {
+                let t = self.target.trim();
+                if !t.is_empty() && !sd_proto::profile::open_target_is_url(t) {
+                    return Err(format!(
+                        "{t:?} isn't a URL (like https://…); for a file, pick \"Open a file or folder\""
+                    ));
+                }
+                Action::Open {
+                    target: t.to_string(),
+                }
+            }
+            ActionChoice::OpenFile => {
+                let t = self.target.trim();
+                // The daemon opens it, from wherever it was started: a
+                // relative path would mean something else there.
+                if !t.is_empty()
+                    && !sd_proto::profile::open_target_is_url(t)
+                    && !std::path::Path::new(t).is_absolute()
+                {
+                    return Err(format!(
+                        "open: {t:?} needs to be a full path (Choose… gives one)"
+                    ));
+                }
+                Action::Open {
+                    target: t.to_string(),
+                }
+            }
             ActionChoice::Sequence => Action::Sequence {
                 steps: self
                     .steps
@@ -933,6 +965,28 @@ pub fn parse_headers(s: &str) -> Result<BTreeMap<String, String>, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_open_action_shows_as_a_url_or_a_file() {
+        let file = if cfg!(windows) {
+            r"C:\Docs\notes.txt"
+        } else {
+            "/srv/media/notes.txt"
+        };
+        for (target, choice) in [
+            ("https://example.com", ActionChoice::OpenUrl),
+            (file, ActionChoice::OpenFile),
+        ] {
+            let mut t = sd_proto::Tile::visual(0);
+            t.action = Some(Action::Open {
+                target: target.into(),
+            });
+            let f = TileForm::from_tile(Some(&t));
+            assert_eq!(f.action.choice, choice, "{target}");
+            let back = f.to_tile(0).unwrap().unwrap();
+            assert_eq!(back.action, t.action, "{target}");
+        }
+    }
+
     fn round_trip(t: Tile) {
         let f = TileForm::from_tile(Some(&t));
         assert_eq!(f.to_tile(t.key).unwrap(), Some(t));
@@ -957,7 +1011,9 @@ mod tests {
                     size: 20.0,
                     ..Label::new("Mic off")
                 }),
-                action: Some(Action::Open { target: "x".into() }),
+                action: Some(Action::Open {
+                    target: "https://example.com".into(),
+                }),
             })),
             ..Tile::visual(3)
         });
@@ -1223,8 +1279,10 @@ mod tests {
             (ActionChoice::Page, "", "pick the page"),
             (ActionChoice::Brightness, "lots", "step"),
             (ActionChoice::Brightness, "0", "not 0"),
-            (ActionChoice::Open, "", "open"),
-            (ActionChoice::Open, "-rf", "'-'"),
+            (ActionChoice::OpenUrl, "", "open"),
+            (ActionChoice::OpenUrl, "notes.txt", "isn't a URL"),
+            (ActionChoice::OpenFile, "-rf", "full path"),
+            (ActionChoice::OpenFile, "notes.txt", "full path"),
         ] {
             let f = TileForm {
                 kind: KindChoice::Visual,
