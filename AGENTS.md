@@ -46,7 +46,8 @@ crates/sd-daemon/     streamdeckd: device threads, tokio + axum LAN state API,
                       localhost IPC, press actions, live-state persistence
 crates/sd-client/     small LAN API client (push-tile, herdr bridge); no device
                       or image code, so pushers build fast
-crates/sd-gui/        streamdeck-ui: iced
+crates/sd-gui/        streamdeck-ui: iced. app.rs (state, messages, update) and app/:
+                      inspector, looks_tab, settings_tab, reply, tests
 crates/sd-cli/        streamdeck-cli
 crates/rustdeck-tray/ Windows tray app hosting the daemon (win.rs; type-check here with
                       --target x86_64-pc-windows-msvc --no-default-features, since ring won't build)

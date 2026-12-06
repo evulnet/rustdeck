@@ -12,6 +12,9 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   `~/.local/share/rustdeck` on Linux).
 - MIT LICENSE file.
 - CI on Linux and Windows (fmt, clippy, tests).
+- The GUI's app.rs (over 6,000 lines) split into modules under `app/`
+  (inspector, Looks tab, settings tabs, replies, tests), with no change in
+  behaviour.
 
 ### Hardware (`sd-hw`)
 
