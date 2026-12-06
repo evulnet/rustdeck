@@ -3,8 +3,9 @@
 ## Project mode: REAL
 
 GitHub-hosted, **public** (Nick confirmed 2026-12-04), org `evulnet`, repo
-`rustdeck`, default branch `main`. **Until 1.0, commit and push straight to `main`**
-(Nick, 2026-12-04: "it's just us"); switch to branch + PR at 1.0. `gh auth status` must show
+`rustdeck`, default branch `main`. **Until the `v1.0.0` tag, commit and push straight
+to `main`** (Nick, 2026-12-04: "it's just us"); **once it's tagged, work on a branch
+and open a PR** (the version is 1.0.0 in Cargo.toml from 2026-12-06; the tag is Nick's). `gh auth status` must show
 `nkavassalis` before any push. `scripts/gate.sh` (fmt + clippy -D warnings +
 full workspace tests + secret scan) must be green before any push or handoff.
 Browser tier: N/A, there's no web UI. The iced GUI is covered by unit tests (form,

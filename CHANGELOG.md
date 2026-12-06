@@ -2,7 +2,27 @@
 
 ## Unreleased
 
-Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
+## 1.0.0 (2026-12-06)
+
+The first release: M0–M7 from [PLAN.md](PLAN.md). A daemon that owns the
+deck, an iced GUI, a CLI, a Windows tray app, and a token-authenticated LAN
+API for live tiles; looks (with thresholds and graphs), built-in sources
+(CPU, memory, disk, clock, HTTP, commands), profiles by app, and opt-in
+HTTPS.
+
+Known limits (see AGENTS.md, *Unverified*):
+
+- Proven on Windows 11 with a Stream Deck MK.2 only. Linux (hidraw + udev)
+  and macOS are written for but never run on hardware; the XL and Mini are
+  written from protocol notes. Two real decks at once are untested.
+- Not yet tried with a real mouse: dragging keys on the grid and elements on
+  the Looks preview. Command sources on Windows, and the focus watcher on a
+  real desktop (Windows or X11), are untested.
+- Switching profiles by app: Windows and Linux on X11 only (not Wayland or
+  macOS).
+- With HTTPS on, `streamdeck-cli push-tile` and `rustdeck-herdr` push over
+  loopback only (they have no TLS); `sysmon.ps1` needs a certificate
+  Windows trusts.
 
 ### Project
 
