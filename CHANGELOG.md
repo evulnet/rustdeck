@@ -100,6 +100,11 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   other tiles keep the classic layout. Rules can test any value (`field`)
   and set named colours (`colors`), e.g. memory's accent yellow at 75 % and
   red at 95 %.
+- Looks over IPC (`ListLooks`, `PutLook`, `DeleteLook`) and a tile's full
+  live state (`GetLiveState`), for the GUI's look editor. Saving or deleting
+  a look repaints the keys that use it. Backups (format 2) carry the look
+  library, and a profile export carries the looks it names; importing one
+  adds only the looks you don't already have.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).

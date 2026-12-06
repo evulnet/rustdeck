@@ -224,6 +224,15 @@ impl Core {
         })
     }
 
+    /// Read the look library again (after a save, delete or restore).
+    pub fn reload_looks(&mut self) {
+        let (looks, problems) = sd_config::looks::load(&self.paths.looks_dir());
+        for p in problems {
+            eprintln!("looks: {p}");
+        }
+        self.looks = Arc::new(looks);
+    }
+
     /// What the renderer needs to pick each live tile's look.
     pub fn look_lib(&self) -> crate::render::LookLib {
         crate::render::LookLib {
@@ -1273,6 +1282,25 @@ impl Daemon {
                         Err(e) => return err(e),
                     }
                 }
+                // Looks it names that we don't have yet; a look of the same
+                // name here is kept (it may differ from the exporter's).
+                let mut c = c;
+                let mut added_looks = false;
+                for (name, text) in b.looks() {
+                    let path = c.paths.looks_dir().join(format!("{name}.toml"));
+                    if path.exists() {
+                        continue;
+                    }
+                    let write = std::fs::create_dir_all(c.paths.looks_dir())
+                        .and_then(|_| sd_config::atomic::write_atomic(&path, text.as_bytes()));
+                    if let Err(e) = write {
+                        return err(e);
+                    }
+                    added_looks = true;
+                }
+                if added_looks {
+                    c.reload_looks();
+                }
                 let keys = c.keys_for(&profile.name);
                 let imported = profile.name.clone();
                 match self.apply_profile(c, profile, keys) {
@@ -1495,6 +1523,38 @@ impl Daemon {
                     Err(e) => err(e),
                 }
             }
+            IpcRequest::ListLooks => {
+                let c = self.core();
+                let (_, problems) = sd_config::looks::load(&c.paths.looks_dir());
+                IpcResponse::Looks {
+                    looks: (*c.looks).clone(),
+                    builtin: sd_proto::look::builtin_looks().into_keys().collect(),
+                    problems,
+                }
+            }
+            IpcRequest::PutLook { name, look } => {
+                let mut c = self.core();
+                if let Err(e) = sd_config::looks::save(&c.paths.looks_dir(), &name, &look) {
+                    return err(e);
+                }
+                c.reload_looks();
+                drop(c);
+                self.refresh.notify_one();
+                IpcResponse::Ok
+            }
+            IpcRequest::DeleteLook { name } => {
+                let mut c = self.core();
+                if let Err(e) = sd_config::looks::delete(&c.paths.looks_dir(), &name) {
+                    return err(e);
+                }
+                c.reload_looks();
+                drop(c);
+                self.refresh.notify_one();
+                IpcResponse::Ok
+            }
+            IpcRequest::GetLiveState { id } => IpcResponse::LiveState {
+                state: self.core().live.get(&id).cloned(),
+            },
             IpcRequest::GetSettings => IpcResponse::Settings {
                 settings: self.core().settings.clone(),
             },
@@ -1638,6 +1698,7 @@ impl Daemon {
             }
         }
         c.settings = settings;
+        c.reload_looks();
         c.tokens = tokens;
         for (d, p) in c.decks.iter_mut().zip(profiles) {
             d.profile = p;

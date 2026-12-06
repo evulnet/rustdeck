@@ -1522,3 +1522,108 @@ async fn built_in_sources_feed_live_tiles_and_own_them() {
     assert_eq!(r.status(), 409);
     assert_eq!(value("web.n"), Some(StateValue::Number(7.0)));
 }
+
+/// A look saved over IPC draws a live tile; editing it repaints the key,
+/// and deleting it falls back to the classic layout.
+#[tokio::test]
+async fn a_library_look_draws_the_tile_and_edits_repaint_it() {
+    use sd_proto::look::{Element, Look, TileLook};
+    let h = harness().await;
+    let bar = |c: &str| Look {
+        bg: Some("#000000".into()),
+        elements: vec![Element::Bar {
+            value: "load".into(),
+            min: 0.0,
+            max: 100.0,
+            y: 0.0,
+            height: 100.0,
+            color: Some(c.into()),
+            track: Some("#0000ff".into()),
+        }],
+        ..Default::default()
+    };
+    h.ok(Q::PutLook {
+        name: "solid".into(),
+        look: bar("#ff0000"),
+    })
+    .await;
+    let R::Looks { looks, builtin, .. } = h.ipc(Q::ListLooks).await else {
+        panic!()
+    };
+    assert!(looks.contains_key("solid") && looks.contains_key("meter"));
+    assert!(builtin.contains(&"meter".to_string()) && !builtin.contains(&"solid".to_string()));
+    assert!(matches!(
+        h.ipc(Q::PutLook {
+            name: "Bad Name".into(),
+            look: bar("#ff0000"),
+        })
+        .await,
+        R::Error { .. }
+    ));
+
+    let mut p = Profile::new(ProfileName::default());
+    let mut t = live(3, "cpu");
+    if let Content::Live { look, .. } = &mut t.content {
+        *look = Some(TileLook {
+            name: Some("solid".into()),
+            ..Default::default()
+        });
+    }
+    p.set_tile(t);
+    h.ok(Q::PutProfile { profile: p }).await;
+    let mut st = TileState::default();
+    st.fields
+        .insert("load".into(), sd_proto::StateValue::Number(100.0));
+    h.ok(Q::SimulatePush {
+        id: TileId::new("cpu").unwrap(),
+        state: st.clone(),
+    })
+    .await;
+    let R::LiveState { state } = h
+        .ipc(Q::GetLiveState {
+            id: TileId::new("cpu").unwrap(),
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(state.unwrap().fields, st.fields);
+
+    let px = |png_b64: String| {
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(png_b64)
+            .unwrap();
+        image::load_from_memory(&png)
+            .unwrap()
+            .to_rgb8()
+            .get_pixel(36, 36)
+            .0
+    };
+    let wait_px = |want: [u8; 3]| {
+        let h = &h;
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let got = px(h.preview(3).await);
+                if got == want {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "key 3 is {got:?}, want {want:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    wait_px([255, 0, 0]).await;
+    h.ok(Q::PutLook {
+        name: "solid".into(),
+        look: bar("#00ff00"),
+    })
+    .await;
+    wait_px([0, 255, 0]).await;
+    h.ok(Q::DeleteLook {
+        name: "solid".into(),
+    })
+    .await;
+    // Classic layout with no title or value: the middle is background.
+    wait_px([0, 0, 0]).await;
+}

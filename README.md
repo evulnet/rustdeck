@@ -246,8 +246,8 @@ The key still shows its press feedback during a cooldown.
 ## Backup and restore
 
 `streamdeck-cli backup` (or Settings → Back up… in the GUI) writes one zip with
-the settings, every profile, the images they use and the LAN token hashes
-(`--no-tokens` leaves those out). `streamdeck-cli restore <file>` replaces the
+the settings, every profile, your looks, the images they use and the LAN
+token hashes (`--no-tokens` leaves those out). `streamdeck-cli restore <file>` replaces the
 current config with it, after saving the current state to
 `<data>/backups/pre-restore-*.zip` (the newest 10 are kept). Backups are
 checked strictly before anything is written: unknown files, corrupted images
@@ -256,8 +256,9 @@ and profiles that don't load are refused.
 ### Sharing one profile
 
 `streamdeck-cli profile export <name> <file.zip>` (GUI: Settings → Profiles →
-Export…) writes one profile and the images it uses, without settings or
-tokens. `streamdeck-cli profile import <file.zip>` (GUI: Import…) adds it beside
+Export…) writes one profile with the images and looks it uses, without
+settings or tokens. On import, a look whose name you already have keeps
+yours. `streamdeck-cli profile import <file.zip>` (GUI: Import…) adds it beside
 the existing profiles: a name that's taken gets `-2`, `-3`…; `--as <name>`
 picks the name and `--replace` overwrites one. A profile export can't be
 restored as a backup, so it can't wipe the other profiles by mistake.

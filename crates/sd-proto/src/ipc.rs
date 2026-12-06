@@ -80,6 +80,21 @@ pub enum IpcRequest {
     Restore {
         path: std::path::PathBuf,
     },
+    /// Every look in the library (built-ins and `<config>/looks`).
+    ListLooks,
+    /// Save a look to the library (replacing one of that name).
+    PutLook {
+        name: String,
+        look: crate::Look,
+    },
+    /// Delete a library look file (a built-in of that name comes back).
+    DeleteLook {
+        name: String,
+    },
+    /// The full current state of live tile `id`, if anything was pushed.
+    GetLiveState {
+        id: TileId,
+    },
     /// Move key `from`'s tile to key `to` in profile `profile`; whatever was
     /// on `to` goes to `from` (a swap; moving onto an empty key just moves).
     /// A toggle key's current state moves with it.
@@ -199,6 +214,17 @@ pub enum IpcResponse {
     /// A profile was imported under this name.
     Imported {
         name: ProfileName,
+    },
+    Looks {
+        looks: std::collections::BTreeMap<String, crate::Look>,
+        /// Names that are built in (deleting a file of that name restores it).
+        builtin: Vec<String>,
+        /// Look files that didn't load, and why.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        problems: Vec<String>,
+    },
+    LiveState {
+        state: Option<TileState>,
     },
 }
 

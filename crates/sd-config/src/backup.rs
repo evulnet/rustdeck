@@ -7,7 +7,8 @@
 //! manifest.json         what's inside, format version
 //! settings.toml
 //! profiles/<name>.toml  as written on disk (comments kept)
-//! assets/<sha256>.<ext> only the images some profile uses
+//! assets/<sha256>.<ext> only the images some profile (or look) uses
+//! looks/<name>.toml     the look library files (an export: the ones its profile names)
 //! tokens.json           optional: token *hashes* and scopes, never plaintext
 //! ```
 //!
@@ -34,7 +35,8 @@ use crate::atomic::{write_atomic, write_atomic_private};
 use crate::{profiles, settings, tokens, AssetStore, ConfigError, Paths, ProfileStore, Result};
 
 /// Bumped if the layout changes incompatibly.
-pub const FORMAT: u32 = 1;
+/// 2: adds `looks/`.
+pub const FORMAT: u32 = 2;
 const MAX_ENTRIES: usize = 10_000;
 /// Text files (manifest, settings, profiles, tokens).
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
@@ -68,6 +70,8 @@ pub struct Backup {
     profiles: Vec<(Profile, String)>,
     assets: Vec<(AssetId, Vec<u8>)>,
     tokens: Option<Vec<u8>>,
+    /// Look library files, by name, as written.
+    looks: Vec<(String, String)>,
 }
 
 impl Backup {
@@ -84,6 +88,11 @@ impl Backup {
     }
 
     /// The images in the file (each already checked against its name).
+    /// The look files, by name, as written.
+    pub fn looks(&self) -> &[(String, String)] {
+        &self.looks
+    }
+
     pub fn assets(&self) -> &[(AssetId, Vec<u8>)] {
         &self.assets
     }
@@ -124,6 +133,7 @@ fn write_with(
     let asset_store = AssetStore::new(paths.assets_dir());
     let mut profile_files = Vec::new();
     let mut wanted: BTreeMap<String, AssetId> = BTreeMap::new();
+    let mut looks_wanted = std::collections::BTreeSet::new();
     let names = match only {
         Some(n) => {
             if !store.list()?.contains(n) {
@@ -141,7 +151,41 @@ fn write_with(
         for id in p.asset_ids() {
             wanted.insert(id.as_str().to_string(), id);
         }
+        looks_wanted.extend(p.look_names());
         profile_files.push((name, text));
+    }
+    // Look files: all of them for a backup; for an export, the ones its
+    // profile names (built-ins need no file).
+    let mut look_files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(paths.looks_dir()) {
+        let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let Some(name) = path
+                .extension()
+                .filter(|e| *e == "toml")
+                .and_then(|_| path.file_stem())
+                .and_then(|n| n.to_str())
+                .map(String::from)
+            else {
+                continue;
+            };
+            if only.is_some() && !looks_wanted.contains(&name) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            // A look that doesn't load is left out, like the daemon skips it.
+            let Ok(look) = toml::from_str::<sd_proto::Look>(&text) else {
+                continue;
+            };
+            if look.validate().is_err() || sd_proto::look::check_look_name(&name).is_err() {
+                continue;
+            }
+            for id in look.assets() {
+                wanted.insert(id.as_str().to_string(), id.clone());
+            }
+            look_files.push((name, text));
+        }
     }
     let mut asset_files = Vec::new();
     let mut missing = Vec::new();
@@ -206,6 +250,9 @@ fn write_with(
         for (id, bytes) in &asset_files {
             put(&format!("assets/{id}"), bytes)?;
         }
+        for (name, text) in &look_files {
+            put(&format!("looks/{name}.toml"), text.as_bytes())?;
+        }
         if let Some(t) = &tokens {
             put("tokens.json", t)?;
         }
@@ -240,6 +287,7 @@ pub fn read(path: &Path) -> Result<Backup> {
     let mut profile_list: BTreeMap<String, (Profile, String)> = BTreeMap::new();
     let mut assets: BTreeMap<String, (AssetId, Vec<u8>)> = BTreeMap::new();
     let mut tokens = None;
+    let mut looks: BTreeMap<String, String> = BTreeMap::new();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(zip_err)?;
         if entry.is_dir() {
@@ -311,6 +359,15 @@ pub fn read(path: &Path) -> Result<Backup> {
                 tokens::validate_file(&bytes)?;
                 tokens = Some(bytes);
             }
+            Entry::Look(n) => {
+                let t = text(bytes)?;
+                let l: sd_proto::Look =
+                    toml::from_str(&t).map_err(|e| invalid(format!("{name}: {e}")))?;
+                l.validate().map_err(|e| invalid(format!("{name}: {e}")))?;
+                if looks.insert(n, t).is_some() {
+                    return Err(invalid(format!("{name} appears twice")));
+                }
+            }
         }
     }
     let manifest = manifest.ok_or_else(|| invalid("no manifest.json: not a rustdeck backup"))?;
@@ -326,8 +383,19 @@ pub fn read(path: &Path) -> Result<Backup> {
             }
         }
     }
+    for (n, t) in &looks {
+        let l: sd_proto::Look = toml::from_str(t).map_err(|e| invalid(format!("{n}: {e}")))?;
+        for id in l.assets() {
+            if !assets.contains_key(id.as_str()) && !manifest.missing_assets.contains(id) {
+                return Err(invalid(format!(
+                    "look {n} uses image {id}, which isn't in the backup"
+                )));
+            }
+        }
+    }
     let settings = settings_text.as_deref().map(settings::parse).transpose()?;
     Ok(Backup {
+        looks: looks.into_iter().collect(),
         manifest,
         settings_text,
         settings,
@@ -343,6 +411,7 @@ enum Entry {
     Profile(ProfileName),
     Asset(AssetId),
     Tokens,
+    Look(String),
 }
 
 /// Map an entry name to what it is; anything else is refused.
@@ -360,6 +429,12 @@ fn classify(name: &str) -> Result<Entry> {
                 Entry::Profile(ProfileName::new(stem).map_err(|_| bad())?)
             } else if let Some(id) = name.strip_prefix("assets/") {
                 Entry::Asset(AssetId::new(id).map_err(|_| bad())?)
+            } else if let Some(stem) = name
+                .strip_prefix("looks/")
+                .and_then(|r| r.strip_suffix(".toml"))
+            {
+                sd_proto::look::check_look_name(stem).map_err(|_| bad())?;
+                Entry::Look(stem.to_string())
             } else {
                 return Err(bad());
             }
@@ -397,6 +472,23 @@ pub fn restore(paths: &Paths, b: &Backup) -> Result<()> {
     }
     if let Some(t) = &b.settings_text {
         write_atomic(&paths.settings_file(), t.as_bytes())?;
+    }
+    // The look library is replaced too: files not in the backup go.
+    std::fs::create_dir_all(paths.looks_dir())?;
+    for (name, text) in &b.looks {
+        write_atomic(
+            &paths.looks_dir().join(format!("{name}.toml")),
+            text.as_bytes(),
+        )?;
+    }
+    if let Ok(entries) = std::fs::read_dir(paths.looks_dir()) {
+        for path in entries.flatten().map(|e| e.path()) {
+            let stem = path.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+            let is_look = path.extension().is_some_and(|e| e == "toml");
+            if is_look && !b.looks.iter().any(|(n, _)| n == stem) {
+                std::fs::remove_file(&path)?;
+            }
+        }
     }
     if let Some(t) = &b.tokens {
         write_atomic_private(&paths.tokens_file(), t)?;
@@ -484,6 +576,56 @@ mod tests {
         t.create("nas", vec!["nas.*".into()]).unwrap();
         t.flush().unwrap();
         (dir, paths, id)
+    }
+
+    #[test]
+    fn looks_travel_with_backups_and_with_the_profile_that_names_them() {
+        let (src_dir, src, _) = populated();
+        let looks = sd_proto::look::builtin_looks();
+        crate::looks::save(&src.looks_dir(), "mine", &looks["meter"]).unwrap();
+        crate::looks::save(&src.looks_dir(), "other", &looks["clock"]).unwrap();
+        let store = ProfileStore::new(src.profiles_dir());
+        let mut p = Profile::new(ProfileName::new("work").unwrap());
+        p.set_tile(Tile {
+            content: Content::Live {
+                id: sd_proto::TileId::new("ram").unwrap(),
+                icon: None,
+                bg: None,
+                stale_after_secs: None,
+                rules: vec![],
+                look: Some(sd_proto::TileLook {
+                    name: Some("mine".into()),
+                    ..Default::default()
+                }),
+            },
+            ..Tile::visual(2)
+        });
+        store.save(&p).unwrap();
+
+        // A full backup has every look; a restore replaces the library.
+        let out = src_dir.path().join("b.zip");
+        write(&src, &out, false, "0.1.0").unwrap();
+        let b = read(&out).unwrap();
+        let names: Vec<_> = b.looks().iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["mine", "other"]);
+        let dst_dir = tempfile::tempdir().unwrap();
+        let dst = Paths::under(dst_dir.path());
+        crate::looks::save(&dst.looks_dir(), "stale", &looks["clock"]).unwrap();
+        restore(&dst, &b).unwrap();
+        let (got, _) = crate::looks::load(&dst.looks_dir());
+        assert!(got.contains_key("mine") && got.contains_key("other"));
+        assert!(!dst.looks_dir().join("stale.toml").exists());
+
+        // An export of "work" carries only the look it names.
+        let out = src_dir.path().join("work.zip");
+        write_profile(&src, &ProfileName::new("work").unwrap(), &out, "0.1.0").unwrap();
+        let names: Vec<_> = read(&out)
+            .unwrap()
+            .looks()
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+        assert_eq!(names, ["mine"]);
     }
 
     #[test]

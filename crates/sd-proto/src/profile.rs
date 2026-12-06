@@ -114,6 +114,21 @@ impl Profile {
     }
 
     /// Every asset this profile refers to (what a backup must carry).
+    /// The library looks its live tiles name.
+    pub fn look_names(&self) -> Vec<String> {
+        let mut n: Vec<String> = self
+            .tiles
+            .iter()
+            .filter_map(|t| match &t.content {
+                Content::Live { look: Some(l), .. } => l.name.clone(),
+                _ => None,
+            })
+            .collect();
+        n.sort();
+        n.dedup();
+        n
+    }
+
     pub fn asset_ids(&self) -> Vec<AssetId> {
         let mut ids: Vec<AssetId> = self
             .tiles
@@ -122,10 +137,20 @@ impl Profile {
                 Content::Visual {
                     image: Some(id), ..
                 } => vec![id.clone()],
-                Content::Live { icon, rules, .. } => icon
+                Content::Live {
+                    icon, rules, look, ..
+                } => icon
                     .iter()
                     .cloned()
                     .chain(rules.iter().filter_map(|r| r.icon.clone()))
+                    .chain(
+                        look.iter()
+                            .flat_map(|l| l.elements.iter().flatten())
+                            .filter_map(|e| match e {
+                                crate::look::Element::Icon { icon, .. } => icon.clone(),
+                                _ => None,
+                            }),
+                    )
                     .collect(),
                 Content::Visual { .. } => vec![],
             })

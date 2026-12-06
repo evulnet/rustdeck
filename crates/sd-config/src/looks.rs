@@ -42,6 +42,28 @@ pub fn load(dir: &Path) -> (BTreeMap<String, Look>, Vec<String>) {
     (looks, problems)
 }
 
+/// Save `look` as `<dir>/<name>.toml`.
+pub fn save(dir: &Path, name: &str, look: &Look) -> Result<(), crate::ConfigError> {
+    check_look_name(name).map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
+    look.validate()
+        .map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
+    std::fs::create_dir_all(dir)?;
+    let text = toml::to_string(look).map_err(|e| crate::ConfigError::Parse(e.to_string()))?;
+    crate::atomic::write_atomic(&dir.join(format!("{name}.toml")), text.as_bytes())?;
+    Ok(())
+}
+
+/// Delete `<dir>/<name>.toml` (a built-in look of that name comes back).
+pub fn delete(dir: &Path, name: &str) -> Result<(), crate::ConfigError> {
+    check_look_name(name).map_err(|e| crate::ConfigError::Invalid(e.to_string()))?;
+    let path = dir.join(format!("{name}.toml"));
+    if !path.is_file() {
+        return Err(crate::ConfigError::NotFound(format!("no look file {name}")));
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +89,11 @@ mod tests {
             "a file replaces a built-in"
         );
         assert_eq!(problems.len(), 2, "{problems:?}");
+        save(dir.path(), "saved", &looks["meter"]).unwrap();
+        assert_eq!(load(dir.path()).0["saved"], looks["meter"], "round trip");
+        assert!(save(dir.path(), "../x", &looks["meter"]).is_err());
+        delete(dir.path(), "saved").unwrap();
+        assert!(delete(dir.path(), "saved").is_err());
         let (looks, problems) = load(&dir.path().join("missing"));
         assert!(problems.is_empty() && looks.contains_key("meter"));
     }
