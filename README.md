@@ -256,7 +256,10 @@ rule names the value it tests (*When* `percent`) and can set look colours.
 
 The **Looks** tab is the library: every look with a preview, an editor with
 "Try values" (`percent=97, title=RAM`), colours, thresholds, elements, Save, Delete (or *Back to built-in*
-for a changed built-in), and Import/Export of `.toml` files. The files live
+for a changed built-in), and Import/Export of `.toml` files. On its preview
+you can drag an element to move it (up and down; an icon sideways too, and a
+text's side sets its alignment); the one you grab is outlined and its box
+marked in the list. The files live
 in `<config>/looks/<name>.toml` (same shape as `look`, minus `name`; a file
 named like a built-in replaces it, and `classic` is reserved). See the top of
 `crates/sd-proto/src/look.rs` for every element and field, or the JSON

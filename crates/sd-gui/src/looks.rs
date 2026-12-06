@@ -255,6 +255,55 @@ impl ElemForm {
     }
 }
 
+/// Where an element sits on the key, in percent: (left, top, right, bottom).
+/// Text and bars span the key's width.
+pub fn elem_box(e: &ElemForm) -> (f32, f32, f32, f32) {
+    let bottom = |h: f32| (e.y + h).min(100.0);
+    match e.kind {
+        // A text line is about its size tall (px on a 72 px key).
+        ElemKind::Text => (0.0, e.y, 100.0, bottom(e.size / 72.0 * 100.0)),
+        ElemKind::Bar | ElemKind::Graph => (0.0, e.y, 100.0, bottom(e.height)),
+        ElemKind::Icon => (
+            (e.x - e.size / 2.0).max(0.0),
+            e.y,
+            (e.x + e.size / 2.0).min(100.0),
+            bottom(e.size),
+        ),
+    }
+}
+
+/// The element under (`x`, `y`) percent: the one drawn last (on top), with
+/// a little slack so thin bars are easy to catch.
+pub fn hit(els: &[ElemForm], x: f32, y: f32) -> Option<usize> {
+    const SLACK: f32 = 3.0;
+    els.iter().rposition(|e| {
+        let (l, t, r, b) = elem_box(e);
+        x >= l - SLACK && x <= r + SLACK && y >= t - SLACK && y <= b + SLACK
+    })
+}
+
+/// Move `e`, grabbed when it was at (`x0`, `y0`), by (`dx`, `dy`) percent,
+/// to whole percents. An icon moves both ways; a text's horizontal place is
+/// its alignment, by which third of the key the pointer is in (`at_x`).
+pub fn drag_elem(e: &mut ElemForm, (x0, y0): (f32, f32), (dx, dy): (f32, f32), at_x: f32) {
+    let h = (elem_box(e).3 - e.y).max(0.0);
+    // Keep it on the key: its top no lower than its height allows.
+    e.y = (y0 + dy).round().clamp(0.0, (100.0 - h).max(0.0));
+    match e.kind {
+        ElemKind::Icon => e.x = (x0 + dx).round().clamp(0.0, 100.0),
+        ElemKind::Text => {
+            e.align = if at_x < 100.0 / 3.0 {
+                Align::Left
+            } else if at_x > 200.0 / 3.0 {
+                Align::Right
+            } else {
+                Align::Center
+            }
+        }
+        ElemKind::Bar | ElemKind::Graph => {}
+    }
+}
+
 pub fn to_elements(els: &[ElemForm]) -> Result<Vec<Element>, String> {
     els.iter()
         .enumerate()
@@ -712,6 +761,7 @@ pub fn parse_samples(typed: &str) -> Vec<(String, StateValue)> {
 /// buttons, and buttons to add one of each kind.
 pub fn view_elements<'a, M: Clone + 'a>(
     els: &'a [ElemForm],
+    selected: Option<usize>,
     colors: &BTreeMap<String, Color>,
     on: impl Fn(usize, ElemEdit) -> M + Copy + 'a,
     add: impl Fn(ElemKind) -> M + 'a,
@@ -869,7 +919,16 @@ pub fn view_elements<'a, M: Clone + 'a>(
                     .push(paint("Tint", &e.color, "none", ElemEdit::Color, i));
             }
         }
-        c = c.push(container(b).padding(8).style(container::bordered_box));
+        // The one picked on the preview stands out.
+        let picked = selected == Some(i);
+        c = c.push(container(b).padding(8).style(move |t: &iced::Theme| {
+            let st = container::bordered_box(t);
+            if picked {
+                st.border(iced::border::width(2).color(t.extended_palette().primary.base.color))
+            } else {
+                st
+            }
+        }));
     }
     let mut adds = row![text("Add").size(13)]
         .spacing(6)
@@ -884,6 +943,32 @@ pub fn view_elements<'a, M: Clone + 'a>(
 mod tests {
     use super::*;
     use sd_proto::look::builtin_looks;
+
+    #[test]
+    fn the_preview_picks_the_top_element_and_drags_it_on_the_key() {
+        let els: Vec<ElemForm> = builtin_looks()["meter"]
+            .elements
+            .iter()
+            .map(ElemForm::from_element)
+            .collect();
+        let bar = els.iter().position(|e| e.kind == ElemKind::Bar).unwrap();
+        assert_eq!(hit(&els, 50.0, 89.0), Some(bar));
+        assert_eq!(hit(&els, 50.0, 2.0), Some(0), "the title");
+        let mut e = els[bar].clone();
+        // Up by 50: whole percents, and never off the bottom.
+        drag_elem(&mut e, (50.0, 84.0), (3.0, -50.4), 53.0);
+        assert_eq!(e.y, 34.0);
+        drag_elem(&mut e, (50.0, 84.0), (0.0, 40.0), 50.0);
+        assert_eq!(e.y, 100.0 - e.height);
+        // An icon moves sideways too; a text's side is its alignment.
+        let mut icon = ElemForm::new(ElemKind::Icon);
+        drag_elem(&mut icon, (50.0, 10.0), (-20.0, 5.0), 30.0);
+        assert_eq!((icon.x, icon.y), (30.0, 15.0));
+        let mut t = els[0].clone();
+        let ty = t.y;
+        drag_elem(&mut t, (50.0, ty), (0.0, 0.0), 90.0);
+        assert_eq!(t.align, Align::Right);
+    }
 
     #[test]
     fn library_looks_round_trip_through_the_editor() {

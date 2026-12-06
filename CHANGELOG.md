@@ -146,6 +146,9 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   built-in `meter` now turns `accent` yellow from 75 % and red from 90 %;
   `disk` from 80 % and 90 % used. A key's rules still apply after them. Dev
   hook `RUSTDECK_UI_LOOK` opens a look on the Looks tab.
+- Looks tab: drag elements on the preview to move them (the grabbed one is
+  outlined, and marked in the element list); an icon moves both ways, a
+  text's side sets its alignment. Not yet tried with a real mouse.
 - Graphs: a look element `graph` draws a small area chart of a value's
   recent readings (newest on the right; a fixed or automatic range; 2–120
   readings). The daemon keeps the last 120 numbers of each live tile's

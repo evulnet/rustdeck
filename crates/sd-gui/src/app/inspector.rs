@@ -927,6 +927,7 @@ impl App {
                     )
                     .push(crate::looks::view_elements(
                         els,
+                        None,
                         &look.colors,
                         |i, e| Message::TileLook(TileLookEdit::Elem(i, e)),
                         |k| Message::TileLook(TileLookEdit::Add(k)),

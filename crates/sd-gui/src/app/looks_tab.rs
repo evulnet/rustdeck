@@ -13,8 +13,32 @@ impl App {
                 if let Some(l) = self.looks.get(&n) {
                     self.lib = LookEditor::open(&n, l);
                 }
+                self.lib_canvas = Default::default();
             }
+            LibEdit::CanvasMove(p) => {
+                let pct = |v: f32| v / BIG_PX * 100.0;
+                let at = (pct(p.x), pct(p.y));
+                self.lib_canvas.at = Some(at);
+                if let Some(g) = self.lib_canvas.drag {
+                    if let Some(e) = ed.elements.get_mut(g.elem) {
+                        let d = (at.0 - g.from.0, at.1 - g.from.1);
+                        crate::looks::drag_elem(e, g.was, d, at.0);
+                    }
+                }
+            }
+            LibEdit::CanvasDown => {
+                let c = &mut self.lib_canvas;
+                c.selected =
+                    c.at.and_then(|(x, y)| crate::looks::hit(&ed.elements, x, y));
+                c.drag = c.selected.zip(c.at).map(|(i, at)| ElemDrag {
+                    elem: i,
+                    from: at,
+                    was: (ed.elements[i].x, ed.elements[i].y),
+                });
+            }
+            LibEdit::CanvasUp => self.lib_canvas.drag = None,
             LibEdit::New => {
+                self.lib_canvas = Default::default();
                 self.lib = LookEditor {
                     name: "my-look".into(),
                     colors: vec![("accent".into(), "#30c060".into())],
@@ -56,7 +80,14 @@ impl App {
             }
             LibEdit::Bg(v) => ed.bg = v,
             LibEdit::Add(k) => ed.elements.push(ElemForm::new(k)),
-            LibEdit::Elem(i, edit) => apply_elem_edit(&mut ed.elements, i, edit),
+            LibEdit::Elem(i, edit) => {
+                use crate::looks::ElemEdit::{Down, Remove, Up};
+                // The list order changes: what was picked may be elsewhere.
+                if matches!(edit, Up | Down | Remove) {
+                    self.lib_canvas = Default::default();
+                }
+                apply_elem_edit(&mut ed.elements, i, edit)
+            }
             LibEdit::StopAdd => {
                 // Start from the look's first bar value and colour, if any.
                 let field = ed
@@ -263,11 +294,20 @@ impl App {
             list = list.push(text(p.clone()).size(11).style(text::warning));
         }
         let ed = &self.lib;
-        let stamp = format!("{ed:?}|{}|{}", self.lib_sample, self.picker_assets.len());
+        let picked = self.lib_canvas.selected.and_then(|i| ed.elements.get(i));
+        let stamp = format!(
+            "{ed:?}|{}|{}|{picked:?}",
+            self.lib_sample,
+            self.picker_assets.len()
+        );
         let big = {
             let mut cache = self.lib_preview.borrow_mut();
             if cache.as_ref().map(|c| &c.0) != Some(&stamp) {
-                *cache = Some((stamp, to_handle(self.render_lib(ed))));
+                let mut im = self.render_lib(ed);
+                if let Some(e) = picked {
+                    outline(&mut im, crate::looks::elem_box(e));
+                }
+                *cache = Some((stamp, to_handle(im)));
             }
             cache.as_ref().map(|c| c.1.clone())
         };
@@ -306,11 +346,26 @@ impl App {
         }
         let mut top = row![].spacing(12).align_y(Alignment::Center);
         if let Some(h) = big {
+            // Drag an element to move it; a click picks it in the list.
+            let c = self.lib_canvas;
+            let over =
+                c.at.and_then(|(x, y)| crate::looks::hit(&ed.elements, x, y));
             top = top.push(
-                img(h)
-                    .width(BIG_PX)
-                    .height(BIG_PX)
-                    .filter_method(img::FilterMethod::Nearest),
+                mouse_area(
+                    img(h)
+                        .width(BIG_PX)
+                        .height(BIG_PX)
+                        .filter_method(img::FilterMethod::Nearest),
+                )
+                .on_move(|p| Message::Lib(LibEdit::CanvasMove(p)))
+                .on_press(Message::Lib(LibEdit::CanvasDown))
+                .on_release(Message::Lib(LibEdit::CanvasUp))
+                .on_exit(Message::Lib(LibEdit::CanvasUp))
+                .interaction(match (c.drag, over) {
+                    (Some(_), _) => iced::mouse::Interaction::Grabbing,
+                    (None, Some(_)) => iced::mouse::Interaction::Grab,
+                    _ => iced::mouse::Interaction::Idle,
+                }),
             );
         }
         right = right.push(top.push(side));
@@ -413,9 +468,10 @@ impl App {
         ));
         right = right.push(section(
             "Elements",
-            Some("Drawn in order, top to bottom of the list. Positions are percent of the key, text sizes are px on a 72 px key; both scale to every model. Text is a template: {title}, {percent:.0}%."),
+            Some("Drawn in order, top to bottom of the list; drag one on the preview to move it. Positions are percent of the key, text sizes are px on a 72 px key; both scale to every model. Text is a template: {title}, {percent:.0}%."),
             column![crate::looks::view_elements(
                 &ed.elements,
+                self.lib_canvas.selected,
                 &ed.to_look().map(|l| l.colors).unwrap_or_default(),
                 |i, e| Message::Lib(LibEdit::Elem(i, e)),
                 |k| Message::Lib(LibEdit::Add(k)),
@@ -447,5 +503,27 @@ impl App {
         ]
         .spacing(16)
         .into()
+    }
+}
+
+/// A thin outline round `b` (percent of the key) on the preview, to show
+/// the picked element. Only on the GUI's preview, never on the key.
+fn outline(im: &mut image::RgbImage, (l, t, r, b): (f32, f32, f32, f32)) {
+    let (w, h) = (im.width(), im.height());
+    let px = |v: f32, n: u32| ((v / 100.0 * n as f32).round() as u32).min(n.saturating_sub(1));
+    let (x0, y0, x1, y1) = (px(l, w), px(t, h), px(r, w), px(b, h));
+    let c = image::Rgb([0xff, 0xc8, 0x00]);
+    for x in x0..=x1 {
+        // Dashed, so it reads on any background.
+        if x % 4 < 2 {
+            im.put_pixel(x, y0, c);
+            im.put_pixel(x, y1, c);
+        }
+    }
+    for y in y0..=y1 {
+        if y % 4 < 2 {
+            im.put_pixel(x0, y, c);
+            im.put_pixel(x1, y, c);
+        }
     }
 }

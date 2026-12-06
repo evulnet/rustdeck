@@ -177,6 +177,34 @@ fn typing_an_id_shows_a_matching_source_only_while_it_matches() {
 }
 
 #[test]
+fn dragging_on_the_looks_preview_moves_the_element_under_the_pointer() {
+    let mut a = app_with_source();
+    let _ = a.update(Message::Lib(LibEdit::Open("meter".into())));
+    let bar = a
+        .lib
+        .elements
+        .iter()
+        .position(|e| e.kind == crate::looks::ElemKind::Bar)
+        .unwrap();
+    let at = |y_pct: f32| {
+        Message::Lib(LibEdit::CanvasMove(iced::Point::new(
+            BIG_PX / 2.0,
+            y_pct / 100.0 * BIG_PX,
+        )))
+    };
+    let _ = a.update(at(89.0));
+    let _ = a.update(Message::Lib(LibEdit::CanvasDown));
+    assert_eq!(a.lib_canvas.selected, Some(bar));
+    let _ = a.update(at(59.0));
+    let _ = a.update(Message::Lib(LibEdit::CanvasUp));
+    assert_eq!(a.lib.elements[bar].y, 54.0);
+    // Released: moving no longer drags.
+    let _ = a.update(at(20.0));
+    assert_eq!(a.lib.elements[bar].y, 54.0);
+    assert!(a.lib.to_look().is_ok());
+}
+
+#[test]
 fn recolouring_the_automatic_look_pins_it_and_rules_set_named_colours() {
     use crate::looks::LookPick;
     let mut a = app_with_source();

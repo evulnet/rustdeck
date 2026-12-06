@@ -201,6 +201,8 @@ pub struct App {
     look_thumbs: std::cell::RefCell<Option<(u64, Thumbs)>>,
     /// The Looks tab's big preview and what it was drawn from.
     lib_preview: std::cell::RefCell<Option<(String, img::Handle)>>,
+    /// Dragging elements on the Looks tab's preview.
+    lib_canvas: Canvas,
     /// The settings as the daemon last sent them, so source edits don't also
     /// save half-edited LAN settings.
     settings_saved: Option<DaemonSettings>,
@@ -314,12 +316,35 @@ pub enum LibEdit {
     StopAdd,
     Stop(usize, crate::looks::StopEdit),
     Sample(String),
+    /// The pointer on the preview, in px from its top-left.
+    CanvasMove(iced::Point),
+    CanvasDown,
+    CanvasUp,
     Save,
     Delete,
     Export,
     ExportTo(Option<PathBuf>),
     Import,
     ImportFrom(Option<PathBuf>),
+}
+
+/// The look preview as a canvas: which element is picked, and a drag.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Canvas {
+    /// The pointer, in percent of the key (`None`: off the preview).
+    pub at: Option<(f32, f32)>,
+    pub selected: Option<usize>,
+    pub drag: Option<ElemDrag>,
+}
+
+/// An element being dragged on the preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ElemDrag {
+    pub elem: usize,
+    /// Where the pointer grabbed it, percent of the key.
+    pub from: (f32, f32),
+    /// Its place then (x, y).
+    pub was: (f32, f32),
 }
 
 /// An edit to one live-tile rule in the inspector.
@@ -737,6 +762,7 @@ impl App {
             lib_sample: String::new(),
             look_thumbs: Default::default(),
             lib_preview: Default::default(),
+            lib_canvas: Canvas::default(),
             settings_saved: None,
             icons_for: None,
             icon_previews: Vec::new(),

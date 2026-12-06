@@ -412,9 +412,10 @@ what you see is what the daemon has.
      then red); a `graph` element charts a value's recent readings, from a
      history of the last 120 numbers per live tile that the daemon keeps in
      memory (not saved). Built-in look `graph`.
-- **Before 1.0** (Nick, 2026-12-06): tidy-up and review of M7, a drag canvas
-  for the look editor, profiles that switch on app focus, opt-in TLS for the
-  LAN API; then cut v1.0.
+- **Before 1.0** (Nick, 2026-12-06): tidy-up and review of M7 (done: review
+  fixes, app.rs split into modules), a drag canvas for the look editor (done:
+  on the Looks tab's preview), profiles that switch on app focus, opt-in TLS
+  for the LAN API; then cut v1.0.
 
 ## 9. Non-goals (v1)
 
