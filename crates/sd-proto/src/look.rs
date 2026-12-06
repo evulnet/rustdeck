@@ -41,30 +41,44 @@ pub const MIN_TEXT_SIZE: f32 = 6.0;
 
 /// A look: drawn bottom to top, background first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Look {
     /// Named colours the elements and `bg` refer to; rules can change them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend(
+            "maxProperties" = 16,
+            "propertyNames" = { "pattern": "^[a-z0-9_]{1,32}$" }
+        ))
+    )]
     pub colors: BTreeMap<String, Color>,
     /// `#rrggbb` or a colour name. Default: the tile's resting background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<String>,
+    /// Drawn in order, background first. At most 12.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(length(max = 12)))]
     pub elements: Vec<Element>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Element {
     /// Text from a template: `{name}` is a value, `{name:.1}` a number with
     /// one decimal. Shrinks (to 60 %) and then elides to fit the width.
     Text {
+        #[cfg_attr(feature = "schema", schemars(length(max = 128)))]
         text: String,
         /// Top edge, percent of the key's height.
         #[serde(default)]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
         y: f32,
         /// Pixels on a 72 px key.
         #[serde(default = "default_size")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 6, max = 64)))]
         size: f32,
         /// `#rrggbb` or a colour name. Default: the text colour (`fg`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,8 +96,10 @@ pub enum Element {
         max: f64,
         /// Top edge and height, percent of the key.
         #[serde(default = "bar_y")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
         y: f32,
         #[serde(default = "bar_height")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
         height: f32,
         /// The filled part. Default: the text colour.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,10 +115,13 @@ pub enum Element {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<AssetId>,
         #[serde(default = "fifty")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
         x: f32,
         #[serde(default)]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
         y: f32,
         #[serde(default = "fifty")]
+        #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 100)))]
         size: f32,
         /// Recolour it (see rule tint). A colour name works here too.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +130,7 @@ pub enum Element {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Align {
     Left,
@@ -151,6 +171,7 @@ fn fifty() -> f32 {
 
 /// A tile's choice of look: a library look by name, with parts replaced.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TileLook {
     /// A look from the library. None: start from an empty look.

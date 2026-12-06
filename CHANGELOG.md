@@ -132,6 +132,12 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   Cron, systemd timer and Task Scheduler recipes in its README. The shell
   script is tested against a real daemon; the PowerShell one hasn't run on
   Windows yet.
+- Published JSON Schemas (M7 step 5): `docs/schema/push.schema.json` (the
+  LAN push body) and `docs/schema/look.schema.json` (a look), generated from
+  the `sd-proto` types (`schema` feature, schemars) with limits and
+  descriptions; a test fails while the committed files are stale, and checks
+  the integration template's example push. The template links the push
+  schema.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).

@@ -9,18 +9,28 @@ pub const MAX_LINES: usize = 4;
 /// Base64 image cap (≈1.5 MiB decoded); the HTTP body cap is 2 MiB.
 pub const MAX_IMAGE_B64: usize = 2_000_000;
 
+/// A live tile's state: the body of `POST /api/v1/tiles/<id>/state`. Every
+/// field is optional; unknown fields are rejected. Each push replaces the
+/// tile's state.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TileState {
     /// Base64 PNG/JPEG/GIF (first frame used), fitted with cover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 2_000_000)))]
     pub image: Option<String>,
+    /// Big text at the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
     pub title: Option<String>,
+    /// Lines under the title; two short ones read best.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 4)))]
     pub lines: Vec<Line>,
     /// 0.0..=1.0, drawn as a bar along the bottom.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 0.0, max = 1.0)))]
     pub progress: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<Color>,
@@ -34,15 +44,25 @@ pub struct TileState {
     /// `{"percent": 61, "used": "9.8 GB"}`. Names: lowercase letters, digits
     /// and `_`. At most 16.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend(
+            "maxProperties" = 16,
+            "propertyNames" = { "pattern": "^[a-z][a-z0-9_]{0,31}$" }
+        ))
+    )]
     pub fields: std::collections::BTreeMap<String, crate::StateValue>,
 }
 
 /// At most this many `fields`.
 pub const MAX_FIELDS: usize = 16;
 
+/// One line of text, optionally coloured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Line {
+    #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,

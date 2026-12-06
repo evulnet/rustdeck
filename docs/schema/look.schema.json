@@ -1,0 +1,217 @@
+{
+  "$id": "https://raw.githubusercontent.com/evulnet/rustdeck/main/docs/schema/look.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Look",
+  "description": "A look: drawn bottom to top, background first.",
+  "type": "object",
+  "properties": {
+    "bg": {
+      "description": "`#rrggbb` or a colour name. Default: the tile's resting background.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "colors": {
+      "description": "Named colours the elements and `bg` refer to; rules can change them.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Color"
+      },
+      "maxProperties": 16,
+      "propertyNames": {
+        "pattern": "^[a-z0-9_]{1,32}$"
+      }
+    },
+    "elements": {
+      "description": "Drawn in order, background first. At most 12.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Element"
+      },
+      "maxItems": 12
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Align": {
+      "type": "string",
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ]
+    },
+    "AssetId": {
+      "description": "An image in the deck's asset store: its SHA-256 and extension.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}\\.(png|jpg|gif|svg)$"
+    },
+    "Color": {
+      "description": "A colour, #rrggbb.",
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "Element": {
+      "oneOf": [
+        {
+          "description": "Text from a template: `{name}` is a value, `{name:.1}` a number with\none decimal. Shrinks (to 60 %) and then elides to fit the width.",
+          "type": "object",
+          "properties": {
+            "align": {
+              "$ref": "#/$defs/Align",
+              "default": "center"
+            },
+            "color": {
+              "description": "`#rrggbb` or a colour name. Default: the text colour (`fg`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Pixels on a 72 px key.",
+              "type": "number",
+              "format": "float",
+              "default": 14.0,
+              "maximum": 64,
+              "minimum": 6
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            },
+            "y": {
+              "description": "Top edge, percent of the key's height.",
+              "type": "number",
+              "format": "float",
+              "default": 0.0,
+              "maximum": 100,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "A horizontal bar filled by `value` between `min` and `max`.",
+          "type": "object",
+          "properties": {
+            "color": {
+              "description": "The filled part. Default: the text colour.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height": {
+              "type": "number",
+              "format": "float",
+              "default": 11.0,
+              "maximum": 100,
+              "minimum": 0
+            },
+            "max": {
+              "type": "number",
+              "format": "double",
+              "default": 100.0
+            },
+            "min": {
+              "type": "number",
+              "format": "double",
+              "default": 0.0
+            },
+            "track": {
+              "description": "The empty part. Default: dark grey.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "bar"
+            },
+            "value": {
+              "description": "The value's name, e.g. `percent`.",
+              "type": "string"
+            },
+            "y": {
+              "description": "Top edge and height, percent of the key.",
+              "type": "number",
+              "format": "float",
+              "default": 84.0,
+              "maximum": 100,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "A picture: `icon`, or with none, the tile's own (a rule's icon, the\npushed image, or the resting icon). Square, `size` percent of the key,\ncentred on `x`, top at `y`.",
+          "type": "object",
+          "properties": {
+            "icon": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AssetId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "size": {
+              "type": "number",
+              "format": "float",
+              "default": 50.0,
+              "maximum": 100,
+              "minimum": 0
+            },
+            "tint": {
+              "description": "Recolour it (see rule tint). A colour name works here too.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "icon"
+            },
+            "x": {
+              "type": "number",
+              "format": "float",
+              "default": 50.0,
+              "maximum": 100,
+              "minimum": 0
+            },
+            "y": {
+              "type": "number",
+              "format": "float",
+              "default": 0.0,
+              "maximum": 100,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    }
+  }
+}

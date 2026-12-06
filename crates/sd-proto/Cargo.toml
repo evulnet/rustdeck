@@ -11,6 +11,11 @@ path = "src/lib.rs"
 serde.workspace = true
 # Live-tile rules (src/rules.rs). Linear-time matching: safe on pushed values.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+# JSON Schemas of the push body and of looks (docs/schema), generated in tests.
+schemars = { version = "1", optional = true }
+
+[features]
+schema = ["dep:schemars"]
 
 [dev-dependencies]
 serde_json.workspace = true

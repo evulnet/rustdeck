@@ -28,10 +28,11 @@ const REGEX_SIZE_LIMIT: usize = 256 * 1024;
 
 /// A pushed value: a number or a short string.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum StateValue {
     Number(f64),
-    Text(String),
+    Text(#[cfg_attr(feature = "schema", schemars(length(max = 64)))] String),
 }
 
 impl StateValue {

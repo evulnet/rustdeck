@@ -57,7 +57,8 @@ integrations/sysmon/  sysmon.sh / sysmon.ps1: push another machine's CPU/memory/
 integrations/template/ AGENTS.md brief + examples for other projects' integrations
                       (an API contract: keep it in step with sd-proto and lan.rs)
 udev/                 70-streamdeck.rules (uaccess; must sort before 73-seat-late)
-docs/                 protocol notes (MK.2, XL/Mini), install guide, example profile
+docs/                 protocol notes (MK.2, XL/Mini), install guide, example profile;
+                      docs/schema: JSON Schemas of the push body and of looks (generated)
 packaging/winget/     winget manifest templates used by the release workflow
 scripts/              gate.sh, secret-scan.sh
 ```
@@ -127,7 +128,9 @@ Any change to behaviour, config, CLI, GUI, the LAN API or integrations updates
 README / CHANGELOG / AGENTS.md (and the relevant integrations/*/README.md or
 docs/*.md) in the same commit. A LAN API change also updates
 `integrations/template/AGENTS.md` and `examples/fake_rustdeck.py`, which other
-projects' agents build against. Never put real hostnames, private-range IPs,
+projects' agents build against, and `docs/schema/` (push body, look):
+regenerate with `UPDATE_SCHEMAS=1 cargo test -p sd-daemon --test schema`; the
+test fails while they're stale. Never put real hostnames, private-range IPs,
 usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
 
 ## Design decisions (and why — don't undo casually)

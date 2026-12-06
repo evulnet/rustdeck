@@ -218,7 +218,10 @@ The **Looks** tab is the library: every look with a preview, an editor with
 for a changed built-in), and Import/Export of `.toml` files. The files live
 in `<config>/looks/<name>.toml` (same shape as `look`, minus `name`; a file
 named like a built-in replaces it, and `classic` is reserved). See the top of
-`crates/sd-proto/src/look.rs` for every element and field.
+`crates/sd-proto/src/look.rs` for every element and field, or the JSON
+Schema in [docs/schema/look.schema.json](docs/schema/look.schema.json) (a
+look file is the same shape in TOML). The push body has one too:
+[docs/schema/push.schema.json](docs/schema/push.schema.json).
 
 ## Several decks
 

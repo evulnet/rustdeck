@@ -48,6 +48,11 @@ Body (every field optional; **unknown fields are rejected**):
 | `bg`, `fg` | `"#rrggbb"` | background and text colour (exactly 6 hex digits) |
 | `image` | base64 string | ≤ 2,000,000 chars; drawn to fill the key (first frame of a GIF). Usually leave it out: the owner can pick an icon on the deck |
 
+The body's JSON Schema (draft 2020-12, generated from the daemon's own types
+and checked by its tests) is
+[`docs/schema/push.schema.json`](https://raw.githubusercontent.com/evulnet/rustdeck/main/docs/schema/push.schema.json):
+validate against it in your tests if your language has a validator.
+
 Each push **replaces** the tile's state (it doesn't merge), so send every
 field you want shown, every time.
 

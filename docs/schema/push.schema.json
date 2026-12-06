@@ -1,0 +1,130 @@
+{
+  "$id": "https://raw.githubusercontent.com/evulnet/rustdeck/main/docs/schema/push.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TileState",
+  "description": "A live tile's state: the body of `POST /api/v1/tiles/<id>/state`. Every\nfield is optional; unknown fields are rejected. Each push replaces the\ntile's state.",
+  "type": "object",
+  "properties": {
+    "bg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Color"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "fg": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Color"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "fields": {
+      "description": "More named values for the tile's look and rules, e.g.\n`{\"percent\": 61, \"used\": \"9.8 GB\"}`. Names: lowercase letters, digits\nand `_`. At most 16.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/StateValue"
+      },
+      "maxProperties": 16,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      }
+    },
+    "image": {
+      "description": "Base64 PNG/JPEG/GIF (first frame used), fitted with cover.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 2000000
+    },
+    "lines": {
+      "description": "Lines under the title; two short ones read best.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Line"
+      },
+      "maxItems": 4
+    },
+    "progress": {
+      "description": "0.0..=1.0, drawn as a bar along the bottom.",
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "float",
+      "maximum": 1.0,
+      "minimum": 0.0
+    },
+    "title": {
+      "description": "Big text at the top.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "value": {
+      "description": "The raw value the tile's rules look at (a number or short string),\ne.g. `87` or `\"degraded\"`. Without it, rules look at `title`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StateValue"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Color": {
+      "description": "A colour, #rrggbb.",
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "Line": {
+      "description": "One line of text, optionally coloured.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ]
+    },
+    "StateValue": {
+      "description": "A pushed value: a number or a short string.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string",
+          "maxLength": 64
+        }
+      ]
+    }
+  }
+}

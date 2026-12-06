@@ -21,6 +21,8 @@ pub use profile::{
     Toggle, SCHEMA_VERSION,
 };
 pub use rules::{Rule, StateValue};
+#[cfg(feature = "schema")]
+pub use schemars;
 pub use source::{Source, SourceKind};
 pub use state::{Line, TileState};
 

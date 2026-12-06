@@ -404,7 +404,7 @@ what you see is what the daemon has.
      that push the same field names the built-in CPU/memory/disk sources use,
      so the same looks and rules style them; run from cron, a systemd timer
      or Task Scheduler with a token scoped to `sys.<host>.*`.
-  5. **Published schemas**: JSON Schema for the push body and for looks in
+  5. **Published schemas** (done 2026-12-06): JSON Schema for the push body and for looks in
      `docs/schema/`, generated from the `sd-proto` types with a test that the
      committed files match; the integration template points at them.
 

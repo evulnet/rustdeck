@@ -40,6 +40,20 @@ impl<'de> Deserialize<'de> for Color {
     }
 }
 
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for Color {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Color".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "A colour, #rrggbb.",
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

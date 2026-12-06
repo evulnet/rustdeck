@@ -112,6 +112,20 @@ id_type!(
     }
 );
 
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for AssetId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AssetId".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}\\.(png|jpg|gif|svg)$",
+            "description": "An image in the deck's asset store: its SHA-256 and extension.",
+        })
+    }
+}
+
 impl AssetId {
     pub fn extension(&self) -> &str {
         self.0.rsplit('.').next().unwrap_or("")
