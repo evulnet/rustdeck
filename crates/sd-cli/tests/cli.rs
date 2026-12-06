@@ -33,6 +33,7 @@ async fn token_push_status_profile_asset() {
     p.set_tile(Tile {
         key: 4,
         content: Content::Live {
+            look: None,
             id: TileId::new("nas.disk").unwrap(),
             icon: None,
             bg: None,

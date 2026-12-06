@@ -31,7 +31,7 @@ impl RenderedTile {
     }
 }
 
-fn rgb(c: Color) -> Rgb<u8> {
+pub(crate) fn rgb(c: Color) -> Rgb<u8> {
     Rgb(c.0)
 }
 
@@ -79,9 +79,9 @@ pub fn fit_image(src: &RgbaImage, px: u32, fit: Fit, bg: Color, crop: Option<Cro
     out
 }
 
-const MARGIN: f32 = 3.0;
+pub(crate) const MARGIN: f32 = 3.0;
 
-fn draw_label(img: &mut RgbImage, label: &Label) {
+pub(crate) fn draw_label(img: &mut RgbImage, label: &Label) {
     let lines: Vec<&str> = label
         .text
         .lines()

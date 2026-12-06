@@ -190,6 +190,7 @@ pub fn summarize(agents: &[Agent]) -> TileState {
         progress: None,
         image: None,
         value: Some(StateValue::Text(lvl.value().into())),
+        fields: Default::default(),
     }
 }
 
@@ -213,6 +214,7 @@ pub fn offline(reason: &str) -> TileState {
         progress: None,
         image: None,
         value: Some(StateValue::Text(Level::Offline.value().into())),
+        fields: Default::default(),
     }
 }
 

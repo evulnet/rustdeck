@@ -30,6 +30,7 @@ Body (every field optional; **unknown fields are rejected**):
   "title": "RSS",
   "lines": [{ "text": "12 unread" }, { "text": "3 feeds failing", "color": "#ff8080" }],
   "value": 12,
+  "fields": { "unread": 12, "failing": 3, "newest": "Rust 1.99 released" },
   "progress": 0.4,
   "bg": "#202830",
   "fg": "#ffffff",
@@ -42,6 +43,7 @@ Body (every field optional; **unknown fields are rejected**):
 | `title` | string | ≤ 64 chars; big text at the top |
 | `lines` | array of `{text, color?}` | ≤ 4 lines, each ≤ 64 chars; keys are small: 2 short lines read best |
 | `value` | number or string | ≤ 64 chars if a string. **The machine-readable state.** The deck owner's colour rules match on it (exact value, regex, or a number range such as 50 or more → red). Always send it. |
+| `fields` | object of name → number or string | ≤ 16 entries; names are lowercase letters, digits and `_`, starting with a letter; strings ≤ 64 chars. **More named values** for the deck owner's *look* (layout) and rules, e.g. `{value} unread` or a bar from `percent`. Send the numbers raw (`61`, not `"61%"`): the look formats them. For a CPU/memory/disk-like tile use the built-in names (`percent`, `used`, `total`, `free`, `detail`) so the built-in looks fit |
 | `progress` | number | 0.0–1.0, a bar along the bottom |
 | `bg`, `fg` | `"#rrggbb"` | background and text colour (exactly 6 hex digits) |
 | `image` | base64 string | ≤ 2,000,000 chars; drawn to fill the key (first frame of a GIF). Usually leave it out: the owner can pick an icon on the deck |

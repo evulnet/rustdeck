@@ -372,7 +372,41 @@ what you see is what the daemon has.
   (onto a used key: swap), or `streamdeck-cli profile move-key`. One IPC
   request (`MoveKey`), so the daemon moves a toggle key's current state with
   the tile. Not yet tried with a real mouse on Windows.
-- **Roadmap:** everything asked for so far is done.
+- **Next: M7, live data and looks** (agreed with Nick 2026-12-06). One kind
+  of live tile, *data source + look*, replacing "pushed tiles render the
+  sender's text; built-ins render their own". Decisions: looks live in a
+  library and tiles can override parts; LAN pushers send values only (the
+  deck owner picks the look); the first editor is an element list with live
+  preview (a drag canvas maybe later). Steps:
+  1. **Fields and looks.** A state carries named `fields` (numbers or short
+     strings) as well as `value`; built-in sources fill them (memory:
+     `percent`, `used`, `total`, `free`; disk: `free_percent`, `free`,
+     `total`; cpu: `percent`; clock: `time`, `date`), and a LAN push may send
+     `fields` too (additive to the v1 API; title/lines/progress stay and are
+     readable as fields). A **look** is a small layout: named `colors`, a
+     background, and elements (text from a template such as
+     `{used:.1} of {total:.0} GB`, a bar from a field and max, an icon), each
+     with size, colour (a hex value or a named colour) and position. Built-in
+     looks ship with the daemon (`classic` = today's layout, `big-number`,
+     `meter`); a tile names one and may override parts. Rules gain `field`
+     (which value they test, default `value`) and `colors` (set named
+     colours), so "memory yellow at 75 %, red at 95 %" is two rules setting
+     `accent`. Looks are drawn in `sd-render` as pure functions with goldens.
+  2. **One inspector.** "Live data" with a Source picker (pushed over the
+     LAN, URL, command, clock, CPU, memory, disk) configured in place; a Look
+     section (pick a library look, Customize → element list, live preview with
+     current or sample values); a Looks tab for the library (export/import
+     `.toml`).
+  3. **Command source**: argv every N s, no shell unless asked, timeout,
+     output cap, JSON or text extraction like HTTP. Local config only.
+  4. **Remote system monitors** (`integrations/sysmon`): small scripts for
+     other machines (Linux shell over `/proc` and `df`, Windows PowerShell)
+     that push the same field names the built-in CPU/memory/disk sources use,
+     so the same looks and rules style them; run from cron, a systemd timer
+     or Task Scheduler with a token scoped to `sys.<host>.*`.
+  5. **Published schemas**: JSON Schema for the push body and for looks in
+     `docs/schema/`, generated from the `sd-proto` types with a test that the
+     committed files match; the integration template points at them.
 
 ## 9. Non-goals (v1)
 

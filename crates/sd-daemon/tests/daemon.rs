@@ -140,6 +140,7 @@ fn live(key: u8, id: &str) -> Tile {
     Tile {
         key,
         content: Content::Live {
+            look: None,
             id: TileId::new(id).unwrap(),
             icon: None,
             bg: None,
@@ -1234,6 +1235,7 @@ async fn live_tile_rules_follow_the_pushed_value() {
     let mut p = Profile::new(ProfileName::default());
     p.set_tile(Tile {
         content: Content::Live {
+            look: None,
             id: TileId::new("svc").unwrap(),
             icon: None,
             bg: None,
@@ -1465,6 +1467,7 @@ async fn built_in_sources_feed_live_tiles_and_own_them() {
                 headers: Default::default(),
                 line: None,
                 max: None,
+                fields: [("n".to_string(), "/data/n".to_string())].into(),
             },
         ),
         source("sys.cpu", SourceKind::Cpu),
@@ -1497,6 +1500,15 @@ async fn built_in_sources_feed_live_tiles_and_own_them() {
         "sources to push",
     )
     .await;
+    let field = |id: &str, f: &str| {
+        daemon
+            .core()
+            .live
+            .get(&TileId::new(id).unwrap())
+            .and_then(|st| st.fields.get(f).cloned())
+    };
+    assert_eq!(field("web.n", "n"), Some(StateValue::Number(7.0)));
+    assert!(field("sys.cpu", "percent").is_some());
 
     // A LAN client can't overwrite a tile a source feeds.
     let tok = h.token("any", &["*"]).await;

@@ -91,6 +91,18 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   template, progress max; every ≥ 5 s), the clock (strftime), CPU, memory or
   a disk's free space. Readings are the tile's `value`, so rules apply; a
   failed fetch has value `"error"`. Local settings only.
+- Looks (M7 step 1): a live tile can lay out its values with a look (named
+  colours, background, text from templates such as `{percent:.0}%`, bars,
+  icons; positions in percent of the key). Built-in looks `meter`, `disk`,
+  `clock` and `big-number`, plus `<config>/looks/*.toml`; a tile names one
+  and overrides parts (`look = { name = "meter", colors = {…} }`). Tiles fed
+  by a built-in source use its look by default (bigger, readable numbers);
+  other tiles keep the classic layout. Rules can test any value (`field`)
+  and set named colours (`colors`), e.g. memory's accent yellow at 75 % and
+  red at 95 %.
+- Live states carry named `fields`; built-in sources fill them (memory
+  `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
+  source maps more by JSON pointer (`--field name=/ptr`).
 - Profile export/import: one profile and its images in a zip. Imports never
   overwrite unless asked (a taken name gets `-2`); restoring an export as a
   backup is refused.
@@ -105,6 +117,8 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
 - Allow list: `lan.allow` (addresses or CIDR ranges), checked before the token;
   loopback is always allowed.
 - A push to a tile a built-in source feeds is refused with `409`.
+- A push may carry `fields` (≤ 16 named numbers or short strings) for the
+  deck owner's look and rules. Additive: old pushes are unchanged.
 
 ### GUI (`streamdeck-ui`)
 

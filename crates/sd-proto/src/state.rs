@@ -30,7 +30,15 @@ pub struct TileState {
     /// e.g. `87` or `"degraded"`. Without it, rules look at `title`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<crate::StateValue>,
+    /// More named values for the tile's look and rules, e.g.
+    /// `{"percent": 61, "used": "9.8 GB"}`. Names: lowercase letters, digits
+    /// and `_`. At most 16.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fields: std::collections::BTreeMap<String, crate::StateValue>,
 }
+
+/// At most this many `fields`.
+pub const MAX_FIELDS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +84,42 @@ impl TileState {
             }
             _ => {}
         }
+        if self.fields.len() > MAX_FIELDS {
+            return invalid(format!("at most {MAX_FIELDS} fields"));
+        }
+        for (k, v) in &self.fields {
+            crate::look::check_field_name(k)?;
+            match v {
+                crate::StateValue::Text(t) if t.chars().count() > MAX_TEXT_CHARS => {
+                    return invalid(format!("field {k} longer than {MAX_TEXT_CHARS} characters"));
+                }
+                crate::StateValue::Number(n) if !n.is_finite() => {
+                    return invalid(format!("field {k} must be a finite number"));
+                }
+                _ => {}
+            }
+        }
         Ok(())
+    }
+
+    /// A named value for looks and rules: `fields` first, then `value`,
+    /// `title`, `line1`…`line4` and `progress` (0..1).
+    pub fn lookup(&self, name: &str) -> Option<crate::StateValue> {
+        use crate::StateValue as V;
+        if let Some(v) = self.fields.get(name) {
+            return Some(v.clone());
+        }
+        match name {
+            "value" => self.value.clone(),
+            "title" => self.title.clone().map(V::Text),
+            "progress" => self.progress.map(|p| V::Number(f64::from(p))),
+            _ => {
+                let n: usize = name.strip_prefix("line")?.parse().ok()?;
+                self.lines
+                    .get(n.checked_sub(1)?)
+                    .map(|l| V::Text(l.text.clone()))
+            }
+        }
     }
 
     /// What the tile's rules match against: `value`, else the title.

@@ -9,6 +9,7 @@ pub mod device;
 pub mod geometry;
 pub mod gif;
 pub mod icons;
+pub mod look;
 pub mod press;
 pub mod svg;
 pub mod text;
@@ -17,6 +18,7 @@ pub mod tile;
 pub use decode::{decode, Decoded, Frame};
 pub use device::{encode_for_device, encode_png};
 pub use geometry::{crop_rect, fit_plan, FitPlan, Rect};
+pub use look::{render_look, LookInput};
 pub use press::{press_frame, press_tile};
 pub use tile::{
     fit_image, grey_out, render_live, render_live_tile, render_visual, LiveLook, RenderedTile,

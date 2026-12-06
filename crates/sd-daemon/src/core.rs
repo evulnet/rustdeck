@@ -150,6 +150,8 @@ pub struct Core {
     pub paths: Paths,
     pub profiles: ProfileStore,
     pub assets: Arc<AssetStore>,
+    /// The look library (built-ins plus `<config>/looks`).
+    pub looks: Arc<std::collections::BTreeMap<String, sd_proto::Look>>,
     pub tokens: TokenStore,
     pub settings: DaemonSettings,
     /// Never empty: every known deck sorted by hardware id (or just the
@@ -200,8 +202,13 @@ impl Core {
             live.insert(id.clone(), state);
             live_seen.insert(id, seen);
         }
+        let (looks, problems) = sd_config::looks::load(&paths.looks_dir());
+        for p in problems {
+            eprintln!("looks: {p}");
+        }
         Ok(Core {
             assets: Arc::new(AssetStore::new(paths.assets_dir())),
+            looks: Arc::new(looks),
             profiles,
             tokens,
             settings,
@@ -215,6 +222,19 @@ impl Core {
             started: Instant::now(),
             paths,
         })
+    }
+
+    /// What the renderer needs to pick each live tile's look.
+    pub fn look_lib(&self) -> crate::render::LookLib {
+        crate::render::LookLib {
+            looks: self.looks.clone(),
+            defaults: self
+                .settings
+                .sources
+                .iter()
+                .filter_map(|s| Some((s.tile.clone(), crate::sources::default_look(&s.kind)?)))
+                .collect(),
+        }
     }
 
     pub fn uptime(&self) -> Duration {
@@ -834,7 +854,11 @@ impl Daemon {
                         (d.id.clone(), d.kind, d.profile.clone(), stale, toggled)
                     })
                     .collect();
-                (jobs, c.live.clone(), c.assets.clone())
+                let ctx = crate::render::RenderCtx {
+                    assets: c.assets.clone(),
+                    lib: c.look_lib(),
+                };
+                (jobs, c.live.clone(), ctx)
             };
             let d = self.clone();
             let rendered = tokio::task::spawn_blocking(move || {
@@ -1442,7 +1466,10 @@ impl Daemon {
                         d.profile.clone(),
                         c.live.clone(),
                         (stale, c.toggled_keys(d)),
-                        c.assets.clone(),
+                        crate::render::RenderCtx {
+                            assets: c.assets.clone(),
+                            lib: c.look_lib(),
+                        },
                     )
                 };
                 if key >= kind.key_count() {

@@ -404,6 +404,10 @@ pub enum Content {
         /// How pushed values look; the first matching rule applies.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rules: Vec<crate::Rule>,
+        /// How the values are laid out. None: the classic layout (title,
+        /// lines, bar), or the default look of the source feeding it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<crate::look::TileLook>,
     },
 }
 
@@ -893,6 +897,7 @@ action = { type = "command", argv = ["notify-send", "hi"] }
         p.tiles.push(Tile {
             key: 5,
             content: Content::Live {
+                look: None,
                 id: TileId::new("nas.disk").unwrap(),
                 icon: None,
                 bg: None,

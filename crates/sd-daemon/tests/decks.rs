@@ -142,6 +142,7 @@ fn live(key: u8, id: &str) -> Tile {
     Tile {
         key,
         content: Content::Live {
+            look: None,
             id: TileId::new(id).unwrap(),
             icon: None,
             bg: None,

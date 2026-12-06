@@ -150,7 +150,45 @@ catches a full disk), a clock is the formatted time, and HTTP is the JSON at
 "Authorization: Bearer …"`); the clock uses strftime formats (`--time %H:%M:%S`).
 
 Sources live in `settings.toml` as `[[sources]]` and can only be set up
-locally. A LAN client pushing to a tile a source feeds gets `409`.
+locally. A LAN client pushing to a tile a source feeds gets `409`. An HTTP
+source can also pick out named values for the look (`--field
+users=/stats/users`).
+
+## Looks
+
+A **look** decides how a live tile lays out its values: named colours, a
+background and a few elements (text from a template, a bar, an icon), placed
+in percent of the key so one look fits every model. Built-in sources come with
+one: CPU and memory use `meter`, a disk `disk`, the clock `clock`; there's
+also `big-number`. Tiles with no look (and pushed tiles, by default) keep the
+classic layout: title, lines, bar.
+
+Values come from the source or the push: `value`, `title`, `line1`…`line4`,
+`progress`, plus named `fields` (memory: `percent`, `used`, `total`, `free`,
+`detail`; disk: `free`, `total`, `used`, `free_percent`, `used_percent`,
+`detail`; CPU: `percent`; clock: `time`, `date`). A pusher sends its own in
+`"fields": {…}`. Templates write them as `{used}` or `{percent:.0}%`
+(decimal places).
+
+A tile picks a look and can override parts of it; rules can test any value
+(`field`) and set the look's named colours:
+
+```toml
+[[tiles]]
+key = 6
+kind = "live"
+id = "ram"
+look = { name = "meter", colors = { accent = "#4090ff" } }
+rules = [
+  { field = "percent", min = 95, colors = { accent = "#e03030" } },
+  { field = "percent", min = 75, colors = { accent = "#e0c000" } },
+]
+```
+
+Your own looks go in `<config>/looks/<name>.toml` (same shape as `look`, minus
+`name`; a file named like a built-in replaces it). See the top of
+`crates/sd-proto/src/look.rs` for every element and field. A GUI editor for
+looks is next on the roadmap (PLAN.md, M7).
 
 ## Several decks
 

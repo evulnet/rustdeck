@@ -39,6 +39,20 @@ rules = [
   { bg = "#103010" },
 ]
 
+# A live tile with a look: the built-in "meter" with its accent colour
+# changed by rules on the `percent` value (fed by e.g.
+# `streamdeck-cli source add ram --memory`). Looks: meter, disk, clock,
+# big-number, or your own in <config>/looks/<name>.toml.
+[[tiles]]
+key = 6
+kind = "live"
+id = "ram"
+look = { name = "meter", colors = { accent = "#4090ff" } }
+rules = [
+  { field = "percent", min = 95, colors = { accent = "#e03030" } },
+  { field = "percent", min = 75, colors = { accent = "#e0c000" } },
+]
+
 # A command action: argv, no shell unless shell = true.
 [[tiles]]
 key = 14

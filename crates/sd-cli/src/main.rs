@@ -196,6 +196,10 @@ enum SourceCmd {
         /// HTTP: draw a progress bar of value / MAX.
         #[arg(long)]
         max: Option<f64>,
+        /// HTTP: another named value for the tile's look, `name=/json/pointer`
+        /// (repeatable), e.g. `--field users=/stats/users`.
+        #[arg(long = "field")]
+        fields: Vec<String>,
         /// Clock: strftime format for the time (default %H:%M).
         #[arg(long)]
         time: Option<String>,
@@ -668,6 +672,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 None => None,
             };
             let state = TileState {
+                fields: Default::default(),
                 image,
                 title,
                 lines: lines.iter().map(|l| parse_line(l)).collect(),
@@ -1062,6 +1067,7 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
             headers,
             line,
             max,
+            fields,
             time,
             date,
             title,
@@ -1082,6 +1088,7 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
                     headers: h,
                     line,
                     max,
+                    fields: field_map(&fields)?,
                 }
             } else if clock {
                 SourceKind::Clock { time, date }
@@ -1111,4 +1118,16 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `name=/pointer` pairs from `--field`.
+fn field_map(pairs: &[String]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    pairs
+        .iter()
+        .map(|p| {
+            p.split_once('=')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                .ok_or_else(|| format!("--field {p:?}: want name=/json/pointer"))
+        })
+        .collect()
 }

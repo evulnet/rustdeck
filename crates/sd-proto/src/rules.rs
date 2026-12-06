@@ -74,6 +74,10 @@ pub struct Rule {
     /// Inclusive upper bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+    /// Which value the condition tests (e.g. `percent`). Default: `value`
+    /// (or the title when nothing sends a value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
     // --- effect
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<Color>,
@@ -90,6 +94,9 @@ pub struct Rule {
     /// image, its brightness in this colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<Color>,
+    /// Set the look's named colours, e.g. `{ accent = "#e0c000" }`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub colors: std::collections::BTreeMap<String, Color>,
 }
 
 /// What a rule's condition is, for editors.
@@ -149,6 +156,19 @@ impl Rule {
                 return invalid("rule text too long");
             }
         }
+        if let Some(f) = &self.field {
+            crate::look::check_field_name(f)?;
+        }
+        if self.colors.len() > crate::look::MAX_COLORS {
+            return invalid("too many rule colours");
+        }
+        for n in self.colors.keys() {
+            crate::look::check_field_name(n).map_err(|_| {
+                Invalid(format!(
+                    "colour name {n:?}: use lowercase letters, digits or _"
+                ))
+            })?;
+        }
         Ok(())
     }
 
@@ -194,9 +214,24 @@ fn compile(r: &str) -> Result<regex::Regex, regex::Error> {
         .build()
 }
 
-/// The first rule matching `value`, if any.
+/// The first rule matching `value`, if any (every rule tests `value`, even
+/// one with a `field`: for "try a value" previews).
 pub fn first_match<'a>(rules: &'a [Rule], value: Option<&StateValue>) -> Option<&'a Rule> {
     rules.iter().find(|r| r.matches(value))
+}
+
+/// The first rule matching `state`: each rule tests its own `field`.
+pub fn first_match_state<'a>(
+    rules: &'a [Rule],
+    state: Option<&crate::TileState>,
+) -> Option<&'a Rule> {
+    rules.iter().find(|r| {
+        let v = state.and_then(|s| match &r.field {
+            Some(f) => s.lookup(f),
+            None => s.rule_value(),
+        });
+        r.matches(v.as_ref())
+    })
 }
 
 pub fn validate_rules(rules: &[Rule]) -> Result<(), Invalid> {

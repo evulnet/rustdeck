@@ -125,6 +125,7 @@ fn visual_bg_only_two_line_label() {
 #[test]
 fn live_full() {
     let s = TileState {
+        fields: Default::default(),
         title: Some("NAS".into()),
         lines: vec![
             Line {
@@ -279,4 +280,67 @@ fn press_feedback_variants() {
     ] {
         golden(name, &sd_render::press_frame(t.first(), fb).unwrap());
     }
+}
+
+/// The built-in looks with typical values, side by side in one image:
+/// meter (memory at 61 %), meter with a "red at 95 %" rule, disk, clock,
+/// big-number.
+#[test]
+fn builtin_looks() {
+    use sd_proto::look::builtin_looks;
+    use sd_proto::{Rule, StateValue};
+    use sd_render::{render_look, LiveLook, LookInput};
+    use std::collections::{BTreeMap, HashMap};
+    let lib = builtin_looks();
+    let st = |title: &str, fields: &[(&str, StateValue)]| TileState {
+        title: Some(title.into()),
+        value: Some(StateValue::Number(42.0)),
+        fields: fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+        ..Default::default()
+    };
+    let n = StateValue::Number;
+    let t = |s: &str| StateValue::Text(s.into());
+    let mem = |p: f64| st("RAM", &[("percent", n(p)), ("detail", t("9.8 of 16.0 GB"))]);
+    let red = Rule {
+        field: Some("percent".into()),
+        min: Some(95.0),
+        colors: BTreeMap::from([("accent".to_string(), Color([0xe0, 0x30, 0x30]))]),
+        ..Default::default()
+    };
+    let cases: Vec<(&str, TileState, Option<&Rule>)> = vec![
+        ("meter", mem(61.0), None),
+        ("meter", mem(97.0), Some(&red)),
+        (
+            "disk",
+            st("SSD", &[("free", t("120 GB")), ("used_percent", n(70.0))]),
+            None,
+        ),
+        (
+            "clock",
+            st("", &[("time", t("09:07")), ("date", t("Sat 5 Dec"))]),
+            None,
+        ),
+        ("big-number", st("Users", &[]), None),
+    ];
+    let icons = HashMap::new();
+    let mut sheet = RgbImage::new(PX * cases.len() as u32, PX);
+    for (i, (name, state, rule)) in cases.iter().enumerate() {
+        let r = render_look(
+            PX,
+            &LookInput {
+                look: &lib[*name],
+                state: Some(state),
+                state_image: None,
+                rule: *rule,
+                rule_icon: None,
+                icons: &icons,
+                tile: LiveLook::default(),
+            },
+        );
+        image::imageops::replace(&mut sheet, r.first(), i64::from(PX) * i as i64, 0);
+    }
+    golden("builtin_looks", &sheet);
 }

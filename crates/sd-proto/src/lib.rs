@@ -6,6 +6,7 @@ pub mod api;
 pub mod color;
 pub mod ids;
 pub mod ipc;
+pub mod look;
 pub mod profile;
 pub mod rules;
 pub mod source;
@@ -13,6 +14,7 @@ pub mod state;
 
 pub use color::Color;
 pub use ids::{AssetId, IdError, ProfileName, TileId};
+pub use look::{Look, TileLook};
 pub use profile::{
     Action, Content, Crop, Fit, HttpMethod, Label, LabelPosition, PressFeedback, Profile, Tile,
     Toggle, SCHEMA_VERSION,

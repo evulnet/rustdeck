@@ -22,7 +22,9 @@ MAX_IMAGE_B64 = 2_000_000
 RATE_PER_SEC, RATE_BURST = 4.0, 8.0
 TILE_ID = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$")
 COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
-FIELDS = {"image", "title", "lines", "progress", "bg", "fg", "value"}
+FIELDS = {"image", "title", "lines", "progress", "bg", "fg", "value", "fields"}
+MAX_FIELDS = 16
+FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 ARGS = None
 BUCKETS = {}  # tile id -> (tokens, last time)
@@ -70,6 +72,16 @@ def check_state(s):
             return "value must be a number or a string"
         if isinstance(v, str) and len(v) > MAX_TEXT:
             return f"value longer than {MAX_TEXT} characters"
+    fields = s.get("fields", {})
+    if not isinstance(fields, dict) or len(fields) > MAX_FIELDS:
+        return f"fields: an object with at most {MAX_FIELDS} entries"
+    for k, fv in fields.items():
+        if not FIELD_NAME.match(k):
+            return f"value name {k!r}: use lowercase letters, digits or _, starting with a letter"
+        if isinstance(fv, bool) or not isinstance(fv, (int, float, str)):
+            return f"field {k} must be a number or a string"
+        if isinstance(fv, str) and len(fv) > MAX_TEXT:
+            return f"field {k} longer than {MAX_TEXT} characters"
     img = s.get("image")
     if img is not None and (not isinstance(img, str) or len(img) > MAX_IMAGE_B64):
         return "image must be base64, at most 2,000,000 characters"

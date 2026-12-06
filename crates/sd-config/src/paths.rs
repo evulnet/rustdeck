@@ -82,6 +82,11 @@ impl Paths {
         self.config.join("profiles")
     }
 
+    /// The look library: one `<name>.toml` per look.
+    pub fn looks_dir(&self) -> PathBuf {
+        self.config.join("looks")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.toml")
     }

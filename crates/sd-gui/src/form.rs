@@ -341,6 +341,8 @@ pub struct TileForm {
     pub bg: String,
     pub crop: Option<Crop>,
     pub live_id: String,
+    /// A live tile's look (kept as loaded until the Look editor changes it).
+    pub look: Option<sd_proto::TileLook>,
     pub label_text: String,
     pub label_size: f32,
     pub label_color: String,
@@ -392,6 +394,7 @@ impl Default for TileForm {
             press: PressChoice(None),
             cooldown: String::new(),
             stale_after: String::new(),
+            look: None,
             rules: Vec::new(),
         }
     }
@@ -439,6 +442,10 @@ pub struct RuleForm {
     pub text: String,
     pub icon: Option<AssetId>,
     pub tint: String,
+    /// Which value it tests; empty = `value`.
+    pub field: String,
+    /// Named colours it sets (kept as loaded).
+    pub colors: std::collections::BTreeMap<String, Color>,
 }
 
 impl Default for RuleForm {
@@ -453,6 +460,8 @@ impl Default for RuleForm {
             text: String::new(),
             icon: None,
             tint: String::new(),
+            field: String::new(),
+            colors: Default::default(),
         }
     }
 }
@@ -483,6 +492,8 @@ impl RuleForm {
             text: r.text.clone().unwrap_or_default(),
             icon: r.icon.clone(),
             tint: c(r.tint),
+            field: r.field.clone().unwrap_or_default(),
+            colors: r.colors.clone(),
         }
     }
 
@@ -512,6 +523,8 @@ impl RuleForm {
             text: (!self.text.is_empty()).then(|| self.text.clone()),
             icon: self.icon.clone(),
             tint: opt_color(&self.tint, "tint")?,
+            field: Some(self.field.trim().to_string()).filter(|f| !f.is_empty()),
+            colors: self.colors.clone(),
             ..Rule::default()
         };
         match self.cond {
@@ -569,8 +582,10 @@ impl TileForm {
                 bg,
                 stale_after_secs,
                 rules,
+                look,
             } => {
                 f.kind = KindChoice::Live;
+                f.look = look.clone();
                 f.stale_after = stale_after_secs.map(format_duration).unwrap_or_default();
                 f.live_id = id.to_string();
                 f.image = icon.clone();
@@ -619,6 +634,7 @@ impl TileForm {
                 bg: opt_color(&self.bg, "background")?,
                 stale_after_secs: parse_duration(&self.stale_after)?,
                 rules: self.live_rules()?,
+                look: self.look.clone(),
             },
         };
         let label = (!self.label_text.trim().is_empty()).then(|| -> Result<Label, String> {
@@ -1058,6 +1074,7 @@ mod tests {
                 bg: None,
                 stale_after_secs: None,
                 rules: vec![],
+                look: None,
             },
             label: None,
             action: Some(Action::Http {
@@ -1079,6 +1096,7 @@ mod tests {
         round_trip(Tile {
             key: 3,
             content: Content::Live {
+                look: None,
                 id: TileId::new("svc").unwrap(),
                 icon: Some(AssetId::new(format!("{}.jpg", "c".repeat(64))).unwrap()),
                 bg: Some(Color([1, 2, 3])),
@@ -1279,6 +1297,8 @@ pub struct SourceForm {
     pub every: String,
     /// Headers beyond the first, kept from an edited source (CLI-made).
     pub more_headers: std::collections::BTreeMap<String, String>,
+    /// HTTP: named values by JSON pointer (kept as loaded for now).
+    pub fields: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for SourceForm {
@@ -1297,6 +1317,7 @@ impl Default for SourceForm {
             title: String::new(),
             every: String::new(),
             more_headers: Default::default(),
+            fields: Default::default(),
         }
     }
 }
@@ -1317,8 +1338,10 @@ impl SourceForm {
                 headers,
                 line,
                 max,
+                fields,
             } => {
                 f.choice = SourceChoice::Http;
+                f.fields = fields.clone();
                 f.url = url.clone();
                 f.value = value.clone().unwrap_or_default();
                 let mut h = headers.clone();
@@ -1370,6 +1393,7 @@ impl SourceForm {
                     headers,
                     line: opt(&self.line),
                     max,
+                    fields: self.fields.clone(),
                 }
             }
             SourceChoice::Clock => K::Clock {

@@ -26,6 +26,39 @@ pub struct RenderedKey {
     pub preview_png_b64: String,
 }
 
+/// Which look each live tile gets, besides its own choice.
+#[derive(Clone, Default)]
+pub struct LookLib {
+    pub looks: Arc<std::collections::BTreeMap<String, sd_proto::Look>>,
+    /// The default look of each tile a built-in source feeds.
+    pub defaults: HashMap<TileId, &'static str>,
+}
+
+impl LookLib {
+    /// The look `tile` is drawn with: its own choice (on top of the named
+    /// library look), else its source's default; `None` = the classic layout.
+    pub fn resolve(&self, tile: &Tile) -> Option<sd_proto::Look> {
+        let Content::Live { id, look, .. } = &tile.content else {
+            return None;
+        };
+        match look {
+            Some(tl) => Some(tl.resolve(tl.name.as_ref().and_then(|n| self.looks.get(n)))),
+            None => self
+                .defaults
+                .get(id)
+                .and_then(|n| self.looks.get(*n))
+                .cloned(),
+        }
+    }
+}
+
+/// What rendering reads besides the profile and live states.
+#[derive(Clone)]
+pub struct RenderCtx {
+    pub assets: Arc<AssetStore>,
+    pub lib: LookLib,
+}
+
 #[derive(Default)]
 pub struct RenderCache {
     by_hash: HashMap<u64, Arc<RenderedKey>>,
@@ -37,9 +70,13 @@ fn key_hash(
     state: Option<&TileState>,
     stale: bool,
     feedback: PressFeedback,
+    look: Option<&sd_proto::Look>,
 ) -> u64 {
     let mut h = DefaultHasher::new();
     stale.hash(&mut h);
+    serde_json::to_string(&look)
+        .unwrap_or_default()
+        .hash(&mut h);
     format!("{kind:?}").hash(&mut h);
     feedback.hash(&mut h);
     serde_json::to_string(&tile)
@@ -64,7 +101,7 @@ impl RenderCache {
         live: &HashMap<TileId, TileState>,
         stale: &HashSet<TileId>,
         toggled: &HashSet<u8>,
-        assets: &AssetStore,
+        ctx: &RenderCtx,
     ) -> Vec<Arc<RenderedKey>> {
         let mut next = HashMap::new();
         let out = (0..kind.key_count())
@@ -76,12 +113,22 @@ impl RenderCache {
                     _ => (None, false),
                 };
                 let feedback = profile.press_feedback_for(key);
-                let hash = key_hash(kind, tile, state, is_stale, feedback);
+                let look = tile.and_then(|t| ctx.lib.resolve(t));
+                let hash = key_hash(kind, tile, state, is_stale, feedback, look.as_ref());
                 let r = match self.by_hash.get(&hash) {
                     Some(r) => r.clone(),
-                    None => Arc::new(render_key(
-                        kind, tile, state, is_stale, feedback, assets, hash,
-                    )),
+                    None => Arc::new(RenderedKey {
+                        hash,
+                        ..render_key(
+                            kind,
+                            tile,
+                            state,
+                            is_stale,
+                            feedback,
+                            look.as_ref(),
+                            &ctx.assets,
+                        )
+                    }),
                 };
                 next.insert(hash, r.clone());
                 r
@@ -111,7 +158,7 @@ pub fn preview_frames(
     live: &HashMap<TileId, TileState>,
     stale: &HashSet<TileId>,
     toggled: &HashSet<u8>,
-    assets: &AssetStore,
+    ctx: &RenderCtx,
     key: u8,
 ) -> Vec<(Vec<u8>, std::time::Duration)> {
     let flipped = shown(profile, toggled, key);
@@ -120,7 +167,8 @@ pub fn preview_frames(
         Some(Content::Live { id, .. }) => (live.get(id), stale.contains(id)),
         _ => (None, false),
     };
-    render_tile(kind, tile, state, is_stale, assets)
+    let look = tile.and_then(|t| ctx.lib.resolve(t));
+    render_tile(kind, tile, state, is_stale, look.as_ref(), &ctx.assets)
         .frames
         .iter()
         .map(|(img, d)| (encode_png(img), *d))
@@ -133,10 +181,10 @@ fn render_key(
     state: Option<&TileState>,
     stale: bool,
     feedback: PressFeedback,
+    look: Option<&sd_proto::Look>,
     assets: &AssetStore,
-    hash: u64,
 ) -> RenderedKey {
-    let rendered = render_tile(kind, tile, state, stale, assets);
+    let rendered = render_tile(kind, tile, state, stale, look, assets);
     let preview = base64::engine::general_purpose::STANDARD.encode(encode_png(rendered.first()));
     let encode = |t: &RenderedTile| -> KeyFrames {
         Arc::new(
@@ -147,7 +195,7 @@ fn render_key(
         )
     };
     RenderedKey {
-        hash,
+        hash: 0, // set by the caller
         frames: encode(&rendered),
         pressed: press_tile(&rendered, feedback).map(|p| encode(&p)),
         preview_png_b64: preview,
@@ -159,6 +207,7 @@ fn render_tile(
     tile: Option<&Tile>,
     state: Option<&TileState>,
     stale: bool,
+    look: Option<&sd_proto::Look>,
     assets: &AssetStore,
 ) -> RenderedTile {
     let px = kind.key_px();
@@ -189,8 +238,7 @@ fn render_tile(
                     .and_then(|s| s.image.as_ref())
                     .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
                     .and_then(|b| decode_capped(&b));
-                let value = state.and_then(|s| s.rule_value());
-                let rule = sd_proto::rules::first_match(rules, value.as_ref());
+                let rule = sd_proto::rules::first_match_state(rules, state);
                 let load = |id: &sd_proto::AssetId, what: &str| match assets.get(id) {
                     Ok(b) => decode_capped(&b),
                     Err(e) => {
@@ -202,20 +250,43 @@ fn render_tile(
                     .and_then(|r| r.icon.as_ref())
                     .and_then(|id| load(id, "rule icon"));
                 let resting = icon.as_ref().and_then(|id| load(id, "icon"));
-                render_live_tile(
-                    px,
-                    id.as_str(),
-                    sd_render::LiveLook {
-                        icon: resting.as_ref(),
-                        bg: *bg,
-                        label: t.label.as_ref(),
-                        stale,
-                    },
-                    state,
-                    decoded.as_ref(),
-                    rule,
-                    rule_icon.as_ref(),
-                )
+                let tile_look = sd_render::LiveLook {
+                    icon: resting.as_ref(),
+                    bg: *bg,
+                    label: t.label.as_ref(),
+                    stale,
+                };
+                match (look, state) {
+                    // A look needs values; until the first push the classic
+                    // layout shows the tile's id in grey.
+                    (Some(look), Some(_)) => {
+                        let icons = look
+                            .assets()
+                            .filter_map(|a| Some((a.clone(), load(a, "look icon")?)))
+                            .collect();
+                        sd_render::render_look(
+                            px,
+                            &sd_render::LookInput {
+                                look,
+                                state,
+                                state_image: decoded.as_ref(),
+                                rule,
+                                rule_icon: rule_icon.as_ref(),
+                                icons: &icons,
+                                tile: tile_look,
+                            },
+                        )
+                    }
+                    _ => render_live_tile(
+                        px,
+                        id.as_str(),
+                        tile_look,
+                        state,
+                        decoded.as_ref(),
+                        rule,
+                        rule_icon.as_ref(),
+                    ),
+                }
             }
         },
     }

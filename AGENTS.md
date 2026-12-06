@@ -37,7 +37,7 @@ crates/sd-proto/      shared serde types: Profile, Tile, Action, Rule, TileState
 crates/sd-config/     paths, TOML profiles (with schema migration), settings,
                       atomic writes, content-addressed asset store, hashed tokens,
                       IPC endpoint + client, backup zip, autostart entries
-crates/sd-render/     fit/crop, text, live-tile layout, rules/tint, GIFs, SVG,
+crates/sd-render/     fit/crop, text, live-tile layout and looks, rules/tint, GIFs, SVG,
                       built-in icons, press variants, device encode (JPEG/BMP).
                       Golden tests live here
 crates/sd-hw/         HID transport (async-hid) + report codec + model detection

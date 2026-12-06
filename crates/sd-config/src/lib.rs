@@ -8,6 +8,7 @@ pub mod atomic;
 pub mod autostart;
 pub mod backup;
 pub mod ipc;
+pub mod looks;
 pub mod paths;
 pub mod profiles;
 pub mod settings;

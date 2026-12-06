@@ -174,6 +174,7 @@ fn setup(
         profile.set_tile(sd_proto::Tile {
             key,
             content: Content::Live {
+                look: None,
                 id: tile.clone(),
                 icon: None,
                 bg: None,

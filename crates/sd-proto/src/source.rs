@@ -54,6 +54,10 @@ pub enum SourceKind {
         /// Draw a progress bar of value / max.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
+        /// More named values for the tile's look: name → JSON pointer, e.g.
+        /// `{ users = "/stats/users" }`.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        fields: BTreeMap<String, String>,
     },
     /// Local time. `time` and `date` are strftime formats (default `%H:%M`
     /// and `%a %-d %b`); the value is the formatted time.
@@ -149,7 +153,19 @@ impl Source {
                 headers,
                 line,
                 max,
+                fields,
             } => {
+                if fields.len() > crate::state::MAX_FIELDS {
+                    return invalid(format!("at most {} fields", crate::state::MAX_FIELDS));
+                }
+                for (k, p) in fields {
+                    crate::look::check_field_name(k)?;
+                    if !p.starts_with('/') || p.chars().count() > MAX_SOURCE_TEXT {
+                        return invalid(format!(
+                            "field {k}: {p:?} must be a JSON pointer starting with /"
+                        ));
+                    }
+                }
                 let lower = url.to_ascii_lowercase();
                 if !(lower.starts_with("http://") || lower.starts_with("https://"))
                     || url.len() < 10
@@ -281,6 +297,7 @@ mod tests {
                 headers: BTreeMap::new(),
                 line: None,
                 max: None,
+                fields: BTreeMap::new(),
             },
             title: None,
             every_secs: None,

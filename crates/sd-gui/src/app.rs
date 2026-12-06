@@ -910,6 +910,7 @@ impl App {
             fg: None,
             value: parse_value(&self.sim.value),
             image: None,
+            fields: Default::default(),
         }
     }
 
@@ -4379,6 +4380,7 @@ mod tests {
                 bg: None,
                 stale_after_secs: None,
                 rules: vec![],
+                look: None,
             },
             label: None,
             action: None,

@@ -143,9 +143,18 @@ async fn fetch(
 /// The tile for an HTTP reply: the value (at `pointer`, or the whole body),
 /// shown as the title unless the source has one, then it's the line.
 pub fn http_state(s: &Source, pointer: Option<&str>, reply: Reply) -> TileState {
+    let mut fields = std::collections::BTreeMap::new();
     let value = reply.and_then(|(status, body)| {
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}"));
+        }
+        if let SourceKind::Http { fields: map, .. } = &s.kind {
+            // A field the reply lacks is just missing (its text shows `–`).
+            for (name, p) in map {
+                if let Ok(v) = extract(&body, Some(p)) {
+                    fields.insert(name.clone(), v);
+                }
+            }
         }
         extract(&body, pointer)
     });
@@ -163,7 +172,9 @@ pub fn http_state(s: &Source, pointer: Option<&str>, reply: Reply) -> TileState 
             let progress = max
                 .zip(v.as_number())
                 .map(|(m, n)| (n / m).clamp(0.0, 1.0) as f32);
-            shown(s.title.clone(), text, Some(v), progress)
+            let mut st = shown(s.title.clone(), text, Some(v), progress);
+            st.fields = fields;
+            st
         }
     }
 }
@@ -243,6 +254,16 @@ fn error_state(s: &Source, why: &str) -> TileState {
     }
 }
 
+/// The library look a tile fed by `kind` gets unless it picks one.
+pub fn default_look(kind: &SourceKind) -> Option<&'static str> {
+    match kind {
+        SourceKind::Cpu | SourceKind::Memory => Some("meter"),
+        SourceKind::Disk { .. } => Some("disk"),
+        SourceKind::Clock { .. } => Some("clock"),
+        SourceKind::Http { .. } => None,
+    }
+}
+
 pub const DEFAULT_TIME: &str = "%H:%M";
 pub const DEFAULT_DATE: &str = "%a %-d %b";
 
@@ -267,12 +288,16 @@ pub fn clock_state(s: &Source, now: &jiff::ZonedDateTime, time: &str, date: &str
         None => t.clone(),
     };
     if !dt.is_empty() {
-        lines.push(line(dt));
+        lines.push(line(dt.clone()));
     }
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert("time".to_string(), StateValue::Text(t.clone()));
+    fields.insert("date".to_string(), StateValue::Text(dt.clone()));
     TileState {
         title: Some(title),
         lines,
         value: Some(StateValue::Text(t)),
+        fields,
         ..Default::default()
     }
 }
@@ -366,29 +391,54 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
     };
     let title = Some(clip(s.title.as_deref().unwrap_or(default_title)));
     let pct = |part: u64, total: u64| part as f64 * 100.0 / total.max(1) as f64;
-    let (value, lines, progress) = match r {
+    let num = |n: f64| StateValue::Number(n);
+    let txt = |t: String| StateValue::Text(t);
+    let (value, lines, progress, fields) = match r {
         Reading::Failed(why) => return error_state(s, &why),
         Reading::Cpu { percent } => {
             let p = f64::from(percent).clamp(0.0, 100.0).round();
-            (p, vec![format!("{p}%")], p / 100.0)
+            (
+                p,
+                vec![format!("{p}%")],
+                p / 100.0,
+                vec![("percent", num(p))],
+            )
         }
         Reading::Memory { used, total } => {
             let p = pct(used, total).clamp(0.0, 100.0).round();
+            let detail = format!("{} of {}", bytes(used), bytes(total));
             (
                 p,
-                vec![
-                    format!("{p}%"),
-                    format!("{} of {}", bytes(used), bytes(total)),
-                ],
+                vec![format!("{p}%"), detail.clone()],
                 p / 100.0,
+                vec![
+                    ("percent", num(p)),
+                    ("used", txt(bytes(used))),
+                    ("total", txt(bytes(total))),
+                    ("free", txt(bytes(total.saturating_sub(used)))),
+                    ("detail", txt(detail)),
+                ],
             )
         }
         Reading::Disk { free, total } => {
             let free_pct = pct(free, total).clamp(0.0, 100.0).round();
+            let used_pct = (100.0 - pct(free, total)).clamp(0.0, 100.0);
             (
                 free_pct,
                 vec![format!("{} free", bytes(free)), format!("{free_pct}% free")],
-                1.0 - pct(free, total).clamp(0.0, 100.0) / 100.0,
+                used_pct / 100.0,
+                vec![
+                    ("free", txt(bytes(free))),
+                    ("total", txt(bytes(total))),
+                    ("used", txt(bytes(total.saturating_sub(free)))),
+                    ("free_percent", num(free_pct)),
+                    ("used_percent", num(used_pct.round())),
+                    ("percent", num(used_pct.round())),
+                    (
+                        "detail",
+                        txt(format!("{} of {}", bytes(free), bytes(total))),
+                    ),
+                ],
             )
         }
     };
@@ -397,6 +447,10 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
         lines: lines.into_iter().map(line).collect(),
         value: Some(StateValue::Number(value)),
         progress: Some(progress as f32),
+        fields: fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
         ..Default::default()
     }
 }
@@ -439,6 +493,7 @@ mod tests {
             headers: Default::default(),
             line: line.map(Into::into),
             max,
+            fields: Default::default(),
         }
     }
 
