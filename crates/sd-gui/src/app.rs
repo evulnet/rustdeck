@@ -404,6 +404,9 @@ pub enum RuleEdit {
     Remove,
 }
 
+// A daemon reply is the big variant; messages live for one update, so
+// boxing it would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
@@ -479,6 +482,7 @@ pub enum Message {
     BrightnessRelease,
     LanEnabled(bool),
     LanListen(String),
+    LanTls(bool),
     LanAllow(String),
     IdleAfter(String),
     IdleTo(u8),
@@ -2357,6 +2361,11 @@ impl App {
                     },
                     Reply::Saved("brightness saved"),
                 )
+            }
+            Message::LanTls(b) => {
+                if let Some(s) = &mut self.settings {
+                    s.lan.tls = b;
+                }
             }
             Message::LanEnabled(b) => {
                 if let Some(s) = &mut self.settings {

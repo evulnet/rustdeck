@@ -837,6 +837,102 @@ async fn lan_rate_limit_and_body_cap() {
     assert!(reply.starts_with("HTTP/1.1 413"), "{reply}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_https_with_a_self_signed_certificate() {
+    let h = harness().await;
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(live(4, "nas.disk"));
+    h.ok(Q::PutProfile { profile: p }).await;
+    let tok = h.token("nas", &["nas.*"]).await;
+    let R::Settings { mut settings } = h.ipc(Q::GetSettings).await else {
+        panic!()
+    };
+    settings.lan.tls = true;
+    h.ok(Q::PutSettings { settings }).await;
+    let status = || async {
+        match h.ipc(Q::Status).await {
+            R::Status { status } => status,
+            r => panic!("{r:?}"),
+        }
+    };
+    let mut st = status().await;
+    for _ in 0..100 {
+        if st.lan_tls {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        st = status().await;
+    }
+    assert!(st.lan_tls, "HTTPS never came up");
+    let pin = st.lan_tls_pin.expect("a self-signed pin");
+    assert!(pin.starts_with("sha256//") && pin.len() == 52, "{pin}");
+    let crt = std::fs::read(h.paths.tls_dir().join("tls.crt")).unwrap();
+    let addr = st.lan_listen.unwrap();
+    let body = r#"{"title":"NAS"}"#;
+
+    // HTTPS, trusting the certificate.
+    let _ = sd_daemon::actions::http_client(); // installs the ring provider
+    let c = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(&crt).unwrap())
+        .build()
+        .unwrap();
+    let r = c
+        .post(format!("https://{addr}/api/v1/tiles/nas.disk/state"))
+        .bearer_auth(&tok)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    // Plain HTTP still works from this machine (the CLI has no TLS).
+    let r = reqwest::Client::new()
+        .post(format!("http://{addr}/api/v1/tiles/nas.disk/state"))
+        .bearer_auth(&tok)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    // sysmon.sh over HTTPS: curl checks the key by the pin we report.
+    #[cfg(unix)]
+    {
+        let tok = h.token("sysmon", &["sys.tls.*"]).await;
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../integrations/sysmon/sysmon.sh");
+        let run = |pin: &str| {
+            tokio::process::Command::new("sh")
+                .arg(&script)
+                .env("RUSTDECK_URL", format!("https://{addr}"))
+                .env("RUSTDECK_TOKEN", &tok)
+                .env("RUSTDECK_PIN", pin)
+                .env("SYSMON_PREFIX", "sys.tls")
+                .output()
+        };
+        let out = run(&pin).await.unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let wrong = format!("sha256//{}", "A".repeat(43) + "=");
+        assert!(!run(&wrong).await.unwrap().status.success(), "a wrong pin");
+    }
+    // The certificate is kept: the same pin after the listener restarts.
+    let R::Settings { mut settings } = h.ipc(Q::GetSettings).await else {
+        panic!()
+    };
+    settings.lan.allow = vec!["192.0.2.1".into()];
+    h.ok(Q::PutSettings { settings }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status().await.lan_tls_pin.as_deref(), Some(pin.as_str()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::metadata(h.paths.tls_dir().join("tls.key")).unwrap();
+        assert_eq!(m.permissions().mode() & 0o077, 0, "the key is private");
+    }
+}
+
 /// The security invariant: nothing on the LAN listener can trigger an action
 /// or touch config, with or without a valid token.
 #[tokio::test]

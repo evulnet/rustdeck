@@ -163,6 +163,19 @@ enum Cmd {
         enable: bool,
         #[arg(long)]
         disable: bool,
+        /// Serve HTTPS (`on`) or plain HTTP (`off`). With HTTPS, other
+        /// machines must use it; this machine may still use plain HTTP.
+        #[arg(long, value_parser = ["on", "off"])]
+        tls: Option<String>,
+        /// Use your own certificate chain and key (PEM files) for HTTPS,
+        /// instead of the self-signed one.
+        #[arg(long, requires = "tls_key")]
+        tls_cert: Option<PathBuf>,
+        #[arg(long, requires = "tls_cert")]
+        tls_key: Option<PathBuf>,
+        /// Go back to the self-signed certificate.
+        #[arg(long, conflicts_with_all = ["tls_cert", "tls_key"])]
+        tls_self_signed: bool,
     },
 }
 
@@ -513,12 +526,34 @@ fn run(cli: Cli) -> Result<(), String> {
             allow_any,
             enable,
             disable,
+            tls,
+            tls_cert,
+            tls_key,
+            tls_self_signed,
         } => {
             let mut s = match daemon(IpcRequest::GetSettings)? {
                 IpcResponse::Settings { settings } => settings,
                 r => return Err(format!("unexpected reply {r:?}")),
             };
-            let change = listen.is_some() || !allow.is_empty() || allow_any || enable || disable;
+            let change = listen.is_some()
+                || !allow.is_empty()
+                || allow_any
+                || enable
+                || disable
+                || tls.is_some()
+                || tls_cert.is_some()
+                || tls_self_signed;
+            if let Some(t) = &tls {
+                s.lan.tls = t == "on";
+            }
+            if let (Some(c), Some(k)) = (tls_cert, tls_key) {
+                s.lan.tls_cert = Some(absolute(&c)?);
+                s.lan.tls_key = Some(absolute(&k)?);
+            }
+            if tls_self_signed {
+                s.lan.tls_cert = None;
+                s.lan.tls_key = None;
+            }
             if let Some(l) = listen {
                 s.lan.listen = l;
             }
@@ -537,10 +572,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 })?;
             }
             println!(
-                "LAN API {} on {}",
+                "LAN API {} on {}{}",
                 if s.lan.enabled { "on" } else { "off" },
-                s.lan.listen
+                s.lan.listen,
+                if s.lan.tls { " (HTTPS)" } else { "" }
             );
+            if s.lan.tls {
+                match &s.lan.tls_cert {
+                    Some(c) => println!("certificate: {}", c.display()),
+                    None => {
+                        // The pin, once the listener is up with the new settings.
+                        std::thread::sleep(std::time::Duration::from_millis(if change {
+                            500
+                        } else {
+                            0
+                        }));
+                        if let Ok(IpcResponse::Status { status }) = daemon(IpcRequest::Status) {
+                            if let Some(p) = status.lan_tls_pin {
+                                println!("self-signed certificate, pin: {p}");
+                                println!("  e.g. curl -k --pinnedpubkey '{p}' https://…");
+                            }
+                        }
+                    }
+                }
+            }
             if s.lan.allow.is_empty() {
                 println!("allowed from: anywhere that can reach it (token still required)");
             } else {

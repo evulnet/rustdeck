@@ -17,7 +17,13 @@ the deck are configured by the deck's owner, not by you.
 ## The API
 
 Base URL: `http://<deck-host>:20520` (default port; configurable). Plain HTTP
-with a bearer token. No TLS in v1, so it's for a trusted LAN.
+with a bearer token, for a trusted LAN; or `https://` when the deck owner
+turned HTTPS on (`streamdeck-cli lan --tls on`). Then every machine but the
+deck's own must use HTTPS. Its certificate is usually self-signed: check it
+by the pin the owner gives you (`sha256//…`, a SHA-256 of the public key, as
+curl's `--pinnedpubkey` takes it), not by a CA, and never by turning checks
+off. Take the URL (and the pin, if any) from config; don't hard-code the
+scheme.
 
 ### Push: `POST /api/v1/tiles/<tile-id>/state`
 

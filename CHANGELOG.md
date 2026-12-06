@@ -146,6 +146,12 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   built-in `meter` now turns `accent` yellow from 75 % and red from 90 %;
   `disk` from 80 % and 90 % used. A key's rules still apply after them. Dev
   hook `RUSTDECK_UI_LOOK` opens a look on the Looks tab.
+- Opt-in HTTPS for the LAN API (`lan.tls`; `streamdeck-cli lan --tls on`,
+  GUI: Settings → LAN API → HTTPS): a self-signed certificate made once in
+  `<config>/tls/` and pinned by clients (the pin, `sha256//…`, is in the
+  status, the GUI and `streamdeck-cli lan`), or your own PEM files
+  (`--tls-cert`/`--tls-key`). Same port; plain HTTP is still answered from
+  loopback only. `sysmon.sh` takes `RUSTDECK_PIN`.
 - Switching profiles by app (`[focus]` in settings): rules from the focused
   app's program name to a profile, per deck or for all, and a fallback.
   The daemon checks once a second (new crate `sd-focus`: Win32 on Windows,

@@ -12,6 +12,9 @@
 #   RUSTDECK_URL         the deck's LAN API, e.g. http://192.0.2.10:20520 (required)
 #   RUSTDECK_TOKEN_FILE  a file holding the token (preferred: keep it mode 600)
 #   RUSTDECK_TOKEN       or the token itself
+#   RUSTDECK_PIN         with an https:// URL and the deck's self-signed
+#                        certificate: its pin (sha256//…, from
+#                        `streamdeck-cli lan`); curl checks the key against it
 #   SYSMON_PREFIX        tile id prefix (default: sys.<short hostname>)
 #   SYSMON_DISKS         paths whose disks to report (default: "/"); the first
 #                        is <prefix>.disk, the others <prefix>.disk-<name>
@@ -76,8 +79,11 @@ push() {
     printf '%s' "$2" > "$body"
     # The token goes in through stdin (curl -K -), not the command line,
     # so other users can't read it in the process list.
+    # A self-signed certificate is checked by its pin instead of a CA.
+    set --
+    if [ -n "${RUSTDECK_PIN:-}" ]; then set -- -k --pinnedpubkey "$RUSTDECK_PIN"; fi
     out=$(printf 'header = "Authorization: Bearer %s"\n' "$bearer" |
-        curl -sS -m 10 -K - -o /dev/null -w '%{http_code}' \
+        curl -sS -m 10 -K - "$@" -o /dev/null -w '%{http_code}' \
             -H 'Content-Type: application/json' --data-binary "@$body" \
             "${RUSTDECK_URL%/}/api/v1/tiles/$id/state" 2>&1)
     rc=$?

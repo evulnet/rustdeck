@@ -441,6 +441,11 @@ what you see is what the daemon has.
 5. **LAN TLS**: **resolved — plain HTTP + bearer token on the house LAN for v1**
    (Nick, 2025-12); rustls/self-signed post-MVP. Token scopes + rate limits are
    the mitigation; the invariant in §1 keeps blast radius to tile spam.
+   **Opt-in HTTPS done before 1.0** (Nick asked, 2026-12-06): `lan.tls`, rustls
+   on ring in the daemon, a self-signed certificate (rcgen) made once and
+   pinned by clients, or your own PEM files. One port: a TLS handshake gets
+   TLS, plain HTTP only from loopback. The CLI and sd-client stay plain HTTP
+   (pure Rust), so they push over loopback only while HTTPS is on.
 6. **Mode**: REAL, org `evulnet`, repo `rustdeck` (Nick, 2025-12). **Visibility:
    resolved: public** (Nick confirmed 2026-12-04). Never commit host details,
    keys or device serials.

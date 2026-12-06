@@ -377,6 +377,13 @@ pub struct DaemonStatus {
     pub uptime_secs: u64,
     /// Where the LAN API is listening, if enabled.
     pub lan_listen: Option<String>,
+    /// It serves HTTPS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lan_tls: bool,
+    /// The self-signed certificate's public key pin, as curl's
+    /// `--pinnedpubkey` takes it (`sha256//…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_tls_pin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -518,6 +525,16 @@ pub struct LanSettings {
     /// listener. Loopback is always allowed. Checked before the token.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    /// Serve HTTPS. Plain HTTP is still answered from this machine (the
+    /// CLI), never from others. Without `tls_cert`/`tls_key`, a self-signed
+    /// certificate is made on first use; clients pin it (`tls_pin`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tls: bool,
+    /// Your own certificate chain and key (PEM files), instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cert: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_key: Option<std::path::PathBuf>,
 }
 
 impl LanSettings {
@@ -599,6 +616,9 @@ impl Default for LanSettings {
             enabled: true,
             listen: default_listen(),
             allow: Vec::new(),
+            tls: false,
+            tls_cert: None,
+            tls_key: None,
         }
     }
 }

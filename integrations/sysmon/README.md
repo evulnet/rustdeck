@@ -128,6 +128,7 @@ Register-ScheduledTask -TaskName 'rustdeck sysmon' -Action $a -Trigger $t
 |---|---|---|
 | `RUSTDECK_URL` | `-Url` | required |
 | `RUSTDECK_TOKEN_FILE` / `RUSTDECK_TOKEN` | `-TokenFile` / `-Token` | required |
+| `RUSTDECK_PIN` (HTTPS, self-signed: the pin) | none: HTTPS only with a certificate Windows trusts | none |
 | `SYSMON_PREFIX` | `-Prefix` | `sys.<host>` |
 | `SYSMON_DISKS="/ /srv"` | `-Disks C:,D:` | `/` / `C:` |
 | `SYSMON_NAME=nas` (titles "nas CPU", …) | `-Name nas` | none |
@@ -136,6 +137,12 @@ Register-ScheduledTask -TaskName 'rustdeck sysmon' -Action $a -Trigger $t
 
 On Linux the token goes to `curl` on its standard input, so other users can't
 see it in the process list.
+
+If the deck serves HTTPS (`streamdeck-cli lan --tls on`), use an `https://`
+URL. With its self-signed certificate, give `sysmon.sh` the pin that
+`streamdeck-cli lan` prints (`RUSTDECK_PIN='sha256//…'`); curl then checks the
+key against it. `sysmon.ps1` can't check a pin, so on Windows HTTPS works
+only with your own certificate that Windows trusts (`--tls-cert`).
 
 Status: `sysmon.sh` is tested against a real daemon in the test suite
 (`the_sysmon_script_pushes_what_the_builtin_sources_do`); `sysmon.ps1`'s

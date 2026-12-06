@@ -244,10 +244,39 @@ impl App {
                         .width(340)
                         .into(),
                 ))
-                .push(text("Addresses or ranges that may call the API, checked before the token. Empty: anyone who can reach it. This machine always may.").size(12));
-            if wide {
+                .push(text("Addresses or ranges that may call the API, checked before the token. Empty: anyone who can reach it. This machine always may.").size(12))
+                .push(
+                    toggler(s.lan.tls)
+                        .label("HTTPS")
+                        .on_toggle(Message::LanTls),
+                )
+                .push(text(match (&s.lan.tls_cert, s.lan.tls) {
+                    (_, false) => "Plain HTTP. With HTTPS on, other machines must use it (this one may still use plain HTTP, for the CLI).".to_string(),
+                    (Some(c), true) => format!("Your certificate: {}.", c.display()),
+                    (None, true) => "A self-signed certificate, made the first time. Pushers check it by its pin (curl -k --pinnedpubkey …).".to_string(),
+                }).size(12));
+            let running_pin = self
+                .status
+                .as_ref()
+                .filter(|st| st.lan_tls)
+                .and_then(|st| st.lan_tls_pin.clone());
+            if let (true, Some(pin)) = (s.lan.tls, running_pin) {
+                c = c.push(
+                    row![
+                        text("Pin").size(13).width(70),
+                        text_input("", &pin).width(470).font(iced::Font::MONOSPACE),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            if wide && !s.lan.tls {
                 c = c.push(
                     text("⚠ Not loopback: other machines can reach the API. It's plain HTTP; tokens limit it to pushing tile state.").size(13),
+                );
+            } else if wide {
+                c = c.push(
+                    text("Not loopback: other machines can reach the API, over HTTPS; tokens limit it to pushing tile state.").size(13),
                 );
             }
             c = c.push(button("Save LAN settings").on_press(Message::SaveSettings));

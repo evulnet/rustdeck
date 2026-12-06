@@ -99,6 +99,12 @@ impl Paths {
         self.data.join("assets")
     }
 
+    /// The LAN API's self-signed certificate and its key (`tls.crt`,
+    /// `tls.key`), made when HTTPS is first turned on.
+    pub fn tls_dir(&self) -> PathBuf {
+        self.config.join("tls")
+    }
+
     /// The daemon's last live states, kept across restarts.
     pub fn live_state_file(&self) -> PathBuf {
         self.data.join("live-state.json")

@@ -113,7 +113,7 @@ replug the deck. Linux hasn't been run on a real deck yet.
 
 ## LAN API
 
-Three routes, plain HTTP, on port 20520 by default:
+Three routes, plain HTTP (or HTTPS, below), on port 20520 by default:
 
 - `POST /api/v1/tiles/<tile-id>/state`: push a tile's state (JSON: `title`,
   `lines`, `value`, `progress`, `bg`, `fg`, `image`). Token in
@@ -127,6 +127,29 @@ Bodies are capped at 2 MiB, and each tile takes 4 pushes a second (bursts of
 (else `http://127.0.0.1:20520`); without `--token`, `push-tile` uses
 `STREAMDECK_TOKEN`. The full contract (limits, status codes, what a pusher
 should do) is in [integrations/template/AGENTS.md](integrations/template/AGENTS.md).
+
+### HTTPS
+
+Off by default. `streamdeck-cli lan --tls on` (GUI: Settings → LAN API →
+HTTPS) serves HTTPS on the same port, with a self-signed certificate made the
+first time (`<config>/tls/`, the key readable by you only) and kept, so its
+pin stays the same:
+
+```bash
+streamdeck-cli lan --tls on
+# LAN API on on 0.0.0.0:20520 (HTTPS)
+# self-signed certificate, pin: sha256//…
+curl -k --pinnedpubkey 'sha256//…' -H "Authorization: Bearer sd1_…" \
+  -d '{"title":"NAS"}' https://192.0.2.5:20520/api/v1/tiles/nas.disk/state
+```
+
+`-k` skips the CA check and the pin checks the key instead. Or bring your
+own certificate (`--tls-cert chain.pem --tls-key key.pem`; `--tls-self-signed`
+goes back). With HTTPS on, other machines must use it; plain HTTP is still
+answered from this machine, because `streamdeck-cli push-tile` and
+`rustdeck-herdr` have no TLS (they stay pure Rust). `sysmon.sh` takes the pin
+in `RUSTDECK_PIN`; `sysmon.ps1` does HTTPS only with a certificate Windows
+trusts.
 
 ## Built-in sources
 

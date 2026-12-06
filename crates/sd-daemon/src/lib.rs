@@ -10,6 +10,7 @@ pub mod lan;
 pub mod render;
 pub mod saved;
 pub mod sources;
+pub mod tls;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -157,8 +158,22 @@ const LAN_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 /// Runs the LAN listener per settings; rebinds when `lan_restart` fires.
 async fn lan_supervisor(d: Arc<Daemon>) {
     loop {
-        let lan = d.core().settings.lan.clone();
+        let (lan, tls_dir) = {
+            let c = d.core();
+            (c.settings.lan.clone(), c.paths.tls_dir())
+        };
         let mut server = None;
+        // HTTPS asked for but not to be had: nothing is served, rather than
+        // plain HTTP the user turned off.
+        let tls = match lan.tls.then(|| tls::load(&lan, &tls_dir)) {
+            Some(Err(e)) => {
+                eprintln!("lan: HTTPS: {e}; LAN API off");
+                d.lan_restart.notified().await;
+                continue;
+            }
+            Some(Ok(t)) => Some(t),
+            None => None,
+        };
         if lan.enabled {
             match lan.listen.parse::<SocketAddr>() {
                 Err(_) => eprintln!("lan: bad listen address {:?}; LAN API off", lan.listen),
@@ -185,14 +200,24 @@ async fn lan_supervisor(d: Arc<Daemon>) {
                     }
                     Ok(l) => {
                         let bound = l.local_addr().ok();
+                        let scheme = if tls.is_some() { "https" } else { "http" };
                         if let Some(b) = bound {
                             if b.ip().is_loopback() {
-                                eprintln!("lan: http://{b}/api/v1 (loopback only)");
+                                eprintln!("lan: {scheme}://{b}/api/v1 (loopback only)");
+                            } else if tls.is_some() {
+                                eprintln!("lan: https://{b}/api/v1, reachable from the network (TLS, token auth; plain HTTP from this machine only)");
                             } else {
                                 eprintln!("lan: http://{b}/api/v1, reachable from the network (plain HTTP, token auth)");
                             }
                         }
-                        d.core().lan_bound = bound;
+                        if let Some(p) = tls.as_ref().and_then(|t| t.pin.as_deref()) {
+                            eprintln!("lan: certificate pin {p}");
+                        }
+                        {
+                            let mut c = d.core();
+                            c.lan_bound = bound;
+                            c.lan_tls = tls.as_ref().map(|t| t.pin.clone());
+                        }
                         // Validated when saved; a hand-edited bad entry fails closed.
                         let allow = match lan.allow_nets() {
                             Ok(a) => a,
@@ -204,13 +229,19 @@ async fn lan_supervisor(d: Arc<Daemon>) {
                         if !allow.is_empty() {
                             eprintln!("lan: allowed from {}", lan.allow.join(", "));
                         }
-                        let app = lan::router(d.clone(), allow)
-                            .into_make_service_with_connect_info::<SocketAddr>();
-                        server = Some(tokio::spawn(async move {
-                            if let Err(e) = axum::serve(l, app).await {
-                                eprintln!("lan: server error: {e}");
+                        let router = lan::router(d.clone(), allow);
+                        server = Some(match tls {
+                            Some(t) => tokio::spawn(tls::serve(l, router, t.config)),
+                            None => {
+                                let app =
+                                    router.into_make_service_with_connect_info::<SocketAddr>();
+                                tokio::spawn(async move {
+                                    if let Err(e) = axum::serve(l, app).await {
+                                        eprintln!("lan: server error: {e}");
+                                    }
+                                })
                             }
-                        }));
+                        });
                     }
                 },
             }
@@ -221,6 +252,8 @@ async fn lan_supervisor(d: Arc<Daemon>) {
         if let Some(s) = server {
             s.abort();
         }
-        d.core().lan_bound = None;
+        let mut c = d.core();
+        c.lan_bound = None;
+        c.lan_tls = None;
     }
 }

@@ -163,8 +163,11 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   would need the deck rebound to WinUSB (Zadig), and the `hid` crate is a hidapi
   wrapper. Image bytes arrive pre-encoded; `sd-hw` only frames them. No `hidapi`
   C fallback without Nick's sign-off (PLAN.md §2).
-- **The one non-pure-Rust dependency** is `ring` (C/asm), under rustls, for
-  HTTPS press actions in the daemon only. The HID path and the CLI stay pure Rust.
+- **The one non-pure-Rust dependency** is `ring` (C/asm), under rustls, in the
+  daemon only: HTTPS press actions, and the LAN API's opt-in HTTPS
+  (`lan.tls`; rcgen makes the self-signed certificate). The HID path and the
+  CLI stay pure Rust, so the CLI's `push-tile` has no TLS: with HTTPS on, the
+  daemon still answers plain HTTP from loopback (never from other machines).
 - **opendeck is GPL** — read it for protocol facts, never copy code. Protocol
   findings must be re-derived into `docs/` as our own notes.
 - **GUI is iced** (Nick's pick). Pin the version; expect breaking changes between

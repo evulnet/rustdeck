@@ -170,6 +170,9 @@ pub struct Core {
     /// Toggle keys in their second state: (deck id, profile, key).
     pub toggled: HashSet<(String, String, u8)>,
     pub lan_bound: Option<SocketAddr>,
+    /// Serving HTTPS: `Some(pin)` (the self-signed key's pin, `None` for
+    /// your own certificate).
+    pub lan_tls: Option<Option<String>>,
     pub rate: crate::lan::RateLimiter,
     started: Instant,
 }
@@ -225,6 +228,7 @@ impl Core {
             live_dirty: false,
             toggled,
             lan_bound: None,
+            lan_tls: None,
             rate: Default::default(),
             started: Instant::now(),
             paths,
@@ -355,6 +359,8 @@ impl Core {
             active_profile: d.profile.name.clone(),
             uptime_secs: self.uptime().as_secs(),
             lan_listen: self.lan_bound.map(|a| a.to_string()),
+            lan_tls: self.lan_bound.is_some() && self.lan_tls.is_some(),
+            lan_tls_pin: self.lan_bound.and(self.lan_tls.clone()).flatten(),
         }
     }
 
