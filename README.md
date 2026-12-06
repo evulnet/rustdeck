@@ -128,8 +128,8 @@ should do) is in [integrations/template/AGENTS.md](integrations/template/AGENTS.
 
 For things the deck's own machine can read, no pusher is needed: the daemon
 feeds a live tile itself. In the GUI: pick a key, Shows → **Live data**,
-then **Comes from** (pushed by another machine, a URL, the clock, CPU,
-memory or disk) and fill in its fields there; Settings → Sources lists them
+then **Comes from** (pushed by another machine, a URL, a command, the
+clock, CPU, memory or disk) and fill in its fields there; Settings → Sources lists them
 all. Or from the CLI:
 
 ```bash
@@ -139,6 +139,9 @@ streamdeck-cli source add ram --memory                  # memory in use, %
 streamdeck-cli source add ssd --disk --title SSD        # free space (default: system drive, or /)
 streamdeck-cli source add web.count --http https://example.com/stats.json \
     --value /data/count --line "{value} online" --max 100 --every 30
+streamdeck-cli source add box.temp --command "sensors -j" \
+    --value /coretemp-isa-0000/Package_id_0/temp1_input --line "{value} °C"
+streamdeck-cli source add root.use --shell --command "df --output=pcent / | tail -1"
 streamdeck-cli source list
 streamdeck-cli source remove clock
 ```
@@ -152,9 +155,19 @@ catches a full disk), a clock is the formatted time, and HTTP is the JSON at
 5 s, wait 10 s, read at most 1 MiB, and can send headers (`--header
 "Authorization: Bearer …"`); the clock uses strftime formats (`--time %H:%M:%S`).
 
+A **command** source runs a program every `--every` seconds (default 60, at
+least 2) as the daemon's user, and reads its output like an HTTP reply: the
+JSON at `--value`, else the first line (a number if it reads as one). Double
+quotes group words in `--command`; the program runs directly, not through a
+shell, unless `--shell` (`sh -c`, or `cmd /C` on Windows) for pipes and the
+like. It's killed after `--timeout` seconds (default 10, at most 60), at
+most 64 KiB of output is read, and on Windows it gets no console window. A
+non-zero exit shows value `"error"` and the first line of stderr
+("exit 2: no such sensor").
+
 Sources live in `settings.toml` as `[[sources]]` and can only be set up
 locally. A LAN client pushing to a tile a source feeds gets `409`. An HTTP
-source can also pick out named values for the look (`--field
+or command source can also pick out named values for the look (`--field
 users=/stats/users`).
 
 ## Looks

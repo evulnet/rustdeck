@@ -286,3 +286,62 @@ async fn decks_are_listed_named_and_addressed() {
     .unwrap();
     running.shutdown();
 }
+
+/// `source add --command`: the daemon runs it and its output reaches the tile.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_source_feeds_its_tile() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let paths = Paths::under(&home);
+    let mut s = sd_proto::ipc::DaemonSettings::default();
+    s.lan.listen = "127.0.0.1:0".into();
+    sd_config::settings::save(&paths.settings_file(), &s).unwrap();
+    let running = start(Options {
+        paths,
+        mock: vec![Default::default()],
+        mock_dump: None,
+        ipc: IpcMode::platform_default(),
+    })
+    .await
+    .unwrap();
+    let h = home.clone();
+    let (ok, out, err) = tokio::task::spawn_blocking(move || {
+        cli(
+            &h,
+            &[
+                "source",
+                "add",
+                "box.temp",
+                "--command",
+                r#"echo "{\"temp\": 41.5}""#,
+                "--value",
+                "/temp",
+                "--every",
+                "60",
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    assert!(ok, "{err}");
+    assert!(out.contains("run echo"), "{out}");
+    let d = running.daemon.clone();
+    let id = TileId::new("box.temp").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let v = d.core().live.get(&id).and_then(|s| s.value.clone());
+        if v == Some(sd_proto::StateValue::Number(41.5)) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "no value yet: {v:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // --shell and --timeout belong to --command.
+    let h = home.clone();
+    let (ok, _, _) =
+        tokio::task::spawn_blocking(move || cli(&h, &["source", "add", "x", "--cpu", "--shell"]))
+            .await
+            .unwrap();
+    assert!(!ok);
+}

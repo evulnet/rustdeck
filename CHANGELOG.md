@@ -117,6 +117,14 @@ Everything so far: M0–M5 and most of M6 from [PLAN.md](PLAN.md).
   Settings → Sources is now a list (go to the key, put it on a key, remove).
   "Live (network state)" is now "Live data". A tile can ask for the classic
   layout by the reserved look name `classic`.
+- Command sources (M7 step 3): `source add TILE --command "prog args"`
+  (or the inspector's *Run a command*) runs a program every N seconds (default
+  60, at least 2) and reads its output like an HTTP reply: the JSON at
+  `--value`, or the first line. No shell unless `--shell`; killed after
+  `--timeout` (default 10 s, at most 60); 64 KiB of output; no console window
+  on Windows. A non-zero exit shows `"error"` and the first stderr line.
+  Local config only, like every source. The first line of a non-JSON HTTP
+  reply is now a number when it reads as one.
 - Live states carry named `fields`; built-in sources fill them (memory
   `percent`/`used`/`total`/`free`/`detail`, disk, CPU, clock), and an HTTP
   source maps more by JSON pointer (`--field name=/ptr`).

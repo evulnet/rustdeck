@@ -411,6 +411,8 @@ pub enum Message {
     DataFrom(crate::form::DataChoice),
     /// A field of the selected tile's built-in source.
     SrcField(SrcField, String),
+    /// Run the source's command through a shell.
+    SrcShell(bool),
     SrcRemove(usize),
     /// The inspector's Look section.
     TileLook(TileLookEdit),
@@ -2571,9 +2573,16 @@ impl App {
                     SrcField::Time => &mut f.time,
                     SrcField::Date => &mut f.date,
                     SrcField::Path => &mut f.path,
+                    SrcField::Command => &mut f.command,
+                    SrcField::Timeout => &mut f.timeout,
                     SrcField::Title => &mut f.title,
                     SrcField::Every => &mut f.every,
                 } = v;
+            }
+            Message::SrcShell(on) => {
+                if let Some(f) = self.form.source.as_mut() {
+                    f.shell = on;
+                }
             }
             Message::DataFrom(d) => {
                 use crate::form::DataChoice;
@@ -2589,6 +2598,7 @@ impl App {
                                 "sys.{}",
                                 match c {
                                     crate::form::SourceChoice::Http => "web",
+                                    crate::form::SourceChoice::Command => "cmd",
                                     crate::form::SourceChoice::Clock => "clock",
                                     crate::form::SourceChoice::Cpu => "cpu",
                                     crate::form::SourceChoice::Memory => "memory",
@@ -4884,6 +4894,8 @@ fn section<'a>(
 /// A field of Settings → Sources' form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SrcField {
+    Command,
+    Timeout,
     Url,
     Value,
     Header,
@@ -4998,6 +5010,73 @@ fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column<'_, Messag
                 );
             }
         }
+        C::Command => {
+            form = form
+                .push(labeled(
+                    "Command",
+                    input(
+                        if f.shell {
+                            "df -h / | tail -1"
+                        } else {
+                            "sensors -j"
+                        },
+                        &f.command,
+                        SrcField::Command,
+                        320.0,
+                    )
+                    .into(),
+                ))
+                .push(labeled(
+                    "",
+                    row![
+                        checkbox(f.shell)
+                            .label(if cfg!(windows) {
+                                "Through cmd /C (pipes, built-ins)"
+                            } else {
+                                "Through sh -c (pipes, $VARS)"
+                            })
+                            .on_toggle(Message::SrcShell),
+                        text("Kill after").size(12),
+                        input("10", &f.timeout, SrcField::Timeout, 50.0),
+                        text("s").size(12),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ))
+                .push(labeled(
+                    "Value at",
+                    row![
+                        input("/temp", &f.value, SrcField::Value, 160.0),
+                        text("JSON pointer; empty = the first line of output").size(12),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ))
+                .push(labeled(
+                    "Line",
+                    row![
+                        input("{value} °C", &f.line, SrcField::Line, 160.0),
+                        text("bar of value /").size(12),
+                        input("max", &f.max, SrcField::Max, 70.0),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ));
+            if !f.fields.is_empty() {
+                let names: Vec<String> =
+                    f.fields.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                form = form.push(
+                    text(format!(
+                        "Named values (set with the CLI): {}",
+                        names.join(", ")
+                    ))
+                    .size(12),
+                );
+            }
+        }
         C::Clock => {
             form = form.push(labeled(
                 "Format",
@@ -5027,6 +5106,7 @@ fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column<'_, Messag
     }
     let every_hint = match f.choice {
         C::Http => "default 60 s, at least 5",
+        C::Command => "default 60 s, at least 2",
         C::Clock => "a clock ticks every second",
         C::Cpu => "default 2 s",
         C::Memory => "default 5 s",
@@ -5040,7 +5120,7 @@ fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column<'_, Messag
                 C::Memory => "RAM",
                 C::Disk => "Disk",
                 C::Clock => "none",
-                C::Http => "none: the value is the title",
+                C::Http | C::Command => "none: the value is the title",
             },
             &f.title,
             SrcField::Title,
@@ -5061,6 +5141,7 @@ fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column<'_, Messag
     .push(
         text(match f.choice {
             C::Http => "The value goes to the rules, like a pushed one. A failed fetch shows value \"error\" and why.",
+            C::Command => "Runs on this machine as you, every few seconds: the program itself, not a shell, unless ticked. A non-zero exit shows value \"error\" and the first line it printed to stderr.",
             C::Disk => "Values: free, used, total, free_percent, used_percent (the rules' value is the % free).",
             C::Clock => "Values: time, date.",
             C::Memory => "Values: percent, used, total, free, detail.",

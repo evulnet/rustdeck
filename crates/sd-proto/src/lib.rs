@@ -3,6 +3,7 @@
 //! validation; no I/O.
 
 pub mod api;
+pub mod cmdline;
 pub mod color;
 pub mod ids;
 pub mod ipc;

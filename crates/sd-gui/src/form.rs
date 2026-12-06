@@ -246,56 +246,7 @@ impl StepForm {
     }
 }
 
-/// Split a command line on spaces; double quotes group words (`\"` is a quote).
-pub fn split_command_line(s: &str) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let (mut quoted, mut any) = (false, false);
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' if quoted => match chars.next() {
-                Some(n) => cur.push(n),
-                None => cur.push('\\'),
-            },
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if any || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                    any = false;
-                }
-            }
-            c => cur.push(c),
-        }
-    }
-    if quoted {
-        return Err("unclosed quote".into());
-    }
-    if any || !cur.is_empty() {
-        out.push(cur);
-    }
-    if out.is_empty() {
-        return Err("type the program to run".into());
-    }
-    Ok(out)
-}
-
-/// The inverse of `split_command_line`: quote words that need it.
-pub fn join_command_line(argv: &[String]) -> String {
-    argv.iter()
-        .map(|a| {
-            if !a.is_empty() && !a.chars().any(|c| c.is_whitespace() || c == '"') {
-                a.clone()
-            } else {
-                format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+pub use sd_proto::cmdline::{join_command_line, split_command_line};
 
 impl std::fmt::Display for ActionChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -595,7 +546,7 @@ impl TileForm {
     /// The library look this tile's source gets by default.
     pub fn source_default_look(&self) -> Option<&'static str> {
         let kind = match self.source.as_ref()?.choice {
-            SourceChoice::Http => return None,
+            SourceChoice::Http | SourceChoice::Command => return None,
             SourceChoice::Clock => sd_proto::SourceKind::Clock {
                 time: None,
                 date: None,
@@ -1296,6 +1247,7 @@ mod tests {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceChoice {
     Http,
+    Command,
     Clock,
     Cpu,
     Memory,
@@ -1303,8 +1255,9 @@ pub enum SourceChoice {
 }
 
 impl SourceChoice {
-    pub const ALL: [SourceChoice; 5] = [
+    pub const ALL: [SourceChoice; 6] = [
         SourceChoice::Http,
+        SourceChoice::Command,
         SourceChoice::Clock,
         SourceChoice::Cpu,
         SourceChoice::Memory,
@@ -1316,6 +1269,7 @@ impl std::fmt::Display for SourceChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             SourceChoice::Http => "Fetch a URL (JSON or text)",
+            SourceChoice::Command => "Run a command",
             SourceChoice::Clock => "Clock",
             SourceChoice::Cpu => "CPU use",
             SourceChoice::Memory => "Memory use",
@@ -1365,6 +1319,11 @@ pub struct SourceForm {
     pub time: String,
     pub date: String,
     pub path: String,
+    /// Command: the command line (double quotes group words).
+    pub command: String,
+    pub shell: bool,
+    /// Command: seconds before it's killed; empty = the default.
+    pub timeout: String,
     pub title: String,
     /// Seconds, or a duration like `5m`; empty = the default.
     pub every: String,
@@ -1387,6 +1346,9 @@ impl Default for SourceForm {
             time: String::new(),
             date: String::new(),
             path: String::new(),
+            command: String::new(),
+            shell: false,
+            timeout: String::new(),
             title: String::new(),
             every: String::new(),
             more_headers: Default::default(),
@@ -1425,6 +1387,28 @@ impl SourceForm {
                 f.line = line.clone().unwrap_or_default();
                 f.max = max.map(|m| m.to_string()).unwrap_or_default();
             }
+            K::Command {
+                argv,
+                shell,
+                value,
+                line,
+                max,
+                fields,
+                timeout_secs,
+            } => {
+                f.choice = SourceChoice::Command;
+                f.command = if *shell {
+                    argv.join(" ")
+                } else {
+                    join_command_line(argv)
+                };
+                f.shell = *shell;
+                f.value = value.clone().unwrap_or_default();
+                f.line = line.clone().unwrap_or_default();
+                f.max = max.map(|m| m.to_string()).unwrap_or_default();
+                f.fields = fields.clone();
+                f.timeout = timeout_secs.map(|t| t.to_string()).unwrap_or_default();
+            }
             K::Clock { time, date } => {
                 f.choice = SourceChoice::Clock;
                 f.time = time.clone().unwrap_or_default();
@@ -1444,7 +1428,33 @@ impl SourceForm {
         use sd_proto::SourceKind as K;
         let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
         let tile = sd_proto::TileId::new(self.tile.trim()).map_err(|e| format!("tile id: {e}"))?;
+        let max = match opt(&self.max) {
+            None => None,
+            Some(m) => Some(
+                m.parse::<f64>()
+                    .map_err(|_| format!("max {m:?} isn't a number"))?,
+            ),
+        };
         let kind = match self.choice {
+            SourceChoice::Command => K::Command {
+                argv: if self.shell {
+                    vec![self.command.trim().to_string()]
+                } else {
+                    split_command_line(&self.command)?
+                },
+                shell: self.shell,
+                value: opt(&self.value),
+                line: opt(&self.line),
+                max,
+                fields: self.fields.clone(),
+                timeout_secs: match opt(&self.timeout) {
+                    None => None,
+                    Some(t) => Some(
+                        t.parse::<u32>()
+                            .map_err(|_| format!("timeout {t:?}: whole seconds"))?,
+                    ),
+                },
+            },
             SourceChoice::Http => {
                 let mut headers = self.more_headers.clone();
                 if let Some(h) = opt(&self.header) {
@@ -1453,13 +1463,6 @@ impl SourceForm {
                         .ok_or_else(|| format!("header {h:?}: want `Name: value`"))?;
                     headers.insert(k.trim().to_string(), v.trim().to_string());
                 }
-                let max = match opt(&self.max) {
-                    None => None,
-                    Some(m) => Some(
-                        m.parse::<f64>()
-                            .map_err(|_| format!("max {m:?} isn't a number"))?,
-                    ),
-                };
                 K::Http {
                     url: self.url.trim().to_string(),
                     value: opt(&self.value),
@@ -1520,6 +1523,31 @@ mod source_tests {
             if url == "https://example.com/stats" && headers["Authorization"] == "Bearer x" && *m == 100.0)
         );
         assert_eq!(SourceForm::from_source(&s).to_source().unwrap(), s);
+
+        let cmd = SourceForm {
+            tile: "box.temp".into(),
+            choice: SourceChoice::Command,
+            command: r#"sensors -j "my chip""#.into(),
+            value: "/temp".into(),
+            timeout: "5".into(),
+            ..Default::default()
+        };
+        let s = cmd.to_source().unwrap();
+        assert!(
+            matches!(&s.kind, sd_proto::SourceKind::Command { argv, timeout_secs: Some(5), .. }
+            if argv == &["sensors", "-j", "my chip"])
+        );
+        assert_eq!(SourceForm::from_source(&s).to_source().unwrap(), s);
+        let piped = SourceForm {
+            shell: true,
+            command: "df -h / | tail -1".into(),
+            ..cmd.clone()
+        };
+        let s = piped.to_source().unwrap();
+        assert!(
+            matches!(&s.kind, sd_proto::SourceKind::Command { argv, shell: true, .. } if argv.len() == 1)
+        );
+        assert_eq!(SourceForm::from_source(&s), piped);
 
         let cpu = SourceForm {
             tile: "sys.cpu".into(),

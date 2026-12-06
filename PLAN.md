@@ -397,7 +397,7 @@ what you see is what the daemon has.
      section (pick a library look, Customize → element list, live preview with
      current or sample values); a Looks tab for the library (export/import
      `.toml`).
-  3. **Command source**: argv every N s, no shell unless asked, timeout,
+  3. **Command source** (done 2026-12-06): argv every N s, no shell unless asked, timeout,
      output cap, JSON or text extraction like HTTP. Local config only.
   4. **Remote system monitors** (`integrations/sysmon`): small scripts for
      other machines (Linux shell over `/proc` and `df`, Windows PowerShell)

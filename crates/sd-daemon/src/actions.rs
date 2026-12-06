@@ -140,65 +140,10 @@ async fn run_command(
     env: &std::collections::BTreeMap<String, String>,
     timeout: Duration,
 ) -> ActionOutcome {
-    let mut cmd = if shell {
-        let line = argv.join(" ");
-        if cfg!(windows) {
-            let mut c = tokio::process::Command::new("cmd");
-            c.arg("/C").arg(line);
-            c
-        } else {
-            let mut c = tokio::process::Command::new("sh");
-            c.arg("-c").arg(line);
-            c
-        }
-    } else {
-        let Some((prog, args)) = argv.split_first() else {
-            return fail("empty argv");
-        };
-        let mut c = tokio::process::Command::new(prog);
-        c.args(args);
-        c
-    };
-    if let Some(d) = cwd {
-        cmd.current_dir(d);
-    }
-    cmd.envs(env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            return fail(format!(
-                "could not start {:?}: {e}",
-                argv.first().map(String::as_str).unwrap_or("")
-            ))
-        }
-    };
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let collect = async {
-        let mut a = Vec::new();
-        let mut b = Vec::new();
-        let ra = async {
-            if let Some(s) = stdout.as_mut() {
-                let _ = s.take(OUTPUT_CAP as u64 * 4).read_to_end(&mut a).await;
-            }
-        };
-        let rb = async {
-            if let Some(s) = stderr.as_mut() {
-                let _ = s.take(OUTPUT_CAP as u64 * 4).read_to_end(&mut b).await;
-            }
-        };
-        tokio::join!(ra, rb);
-        let status = child.wait().await;
-        (status, a, b)
-    };
-    match tokio::time::timeout(timeout, collect).await {
-        Err(_) => fail(format!("timed out after {}s (killed)", timeout.as_secs())),
-        Ok((Err(e), _, _)) => fail(format!("wait failed: {e}")),
-        Ok((Ok(status), out, err)) => {
+    let cap_bytes = OUTPUT_CAP * 4;
+    match spawn_captured(argv, shell, cwd, env, timeout, cap_bytes, false).await {
+        Err(e) => fail(e),
+        Ok((status, out, err)) => {
             let mut output = String::from_utf8_lossy(&out).into_owned();
             if !err.is_empty() {
                 output.push_str(&String::from_utf8_lossy(&err));
@@ -212,6 +157,85 @@ async fn run_command(
                 duration_ms: 0,
             }
         }
+    }
+}
+
+/// Run `argv` (through `sh -c` / `cmd /C` when `shell`), reading at most
+/// `cap_bytes` of stdout and of stderr; killed after `timeout`.
+/// `hide_console`: on Windows, give a console program no window (sources
+/// run every few seconds from the tray, which has no console to share).
+pub async fn spawn_captured(
+    argv: &[String],
+    shell: bool,
+    cwd: Option<&std::path::Path>,
+    env: &std::collections::BTreeMap<String, String>,
+    timeout: Duration,
+    cap_bytes: usize,
+    hide_console: bool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let mut cmd = if shell {
+        let line = argv.join(" ");
+        if cfg!(windows) {
+            let mut c = tokio::process::Command::new("cmd");
+            c.arg("/C").arg(line);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.arg("-c").arg(line);
+            c
+        }
+    } else {
+        let Some((prog, args)) = argv.split_first() else {
+            return Err("empty argv".into());
+        };
+        let mut c = tokio::process::Command::new(prog);
+        c.args(args);
+        c
+    };
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    #[cfg(windows)]
+    if hide_console {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = hide_console;
+    cmd.envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "could not start {:?}: {e}",
+            argv.first().map(String::as_str).unwrap_or("")
+        )
+    })?;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let collect = async {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        let ra = async {
+            if let Some(s) = stdout.as_mut() {
+                let _ = s.take(cap_bytes as u64).read_to_end(&mut a).await;
+            }
+        };
+        let rb = async {
+            if let Some(s) = stderr.as_mut() {
+                let _ = s.take(cap_bytes as u64).read_to_end(&mut b).await;
+            }
+        };
+        tokio::join!(ra, rb);
+        let status = child.wait().await;
+        (status, a, b)
+    };
+    match tokio::time::timeout(timeout, collect).await {
+        Err(_) => Err(format!("timed out after {}s (killed)", timeout.as_secs())),
+        Ok((Err(e), _, _)) => Err(format!("wait failed: {e}")),
+        Ok((Ok(status), out, err)) => Ok((status, out, err)),
     }
 }
 

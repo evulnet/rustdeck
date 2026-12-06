@@ -183,21 +183,34 @@ enum SourceCmd {
         /// system drive, or /).
         #[arg(long, group = "kind", value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
         disk: Option<String>,
-        /// HTTP: the JSON pointer to the value, e.g. /data/count. Default: the
-        /// whole reply.
+        /// Run this command line every `--every` seconds (default 60, at least
+        /// 2), e.g. `--command "sensors -j"`; its output is the value. Double
+        /// quotes group words. Runs the program directly, no shell, unless
+        /// `--shell`.
+        #[arg(long, group = "kind", value_name = "COMMAND LINE")]
+        command: Option<String>,
+        /// Command: run it through `sh -c` (Windows: `cmd /C`), for pipes and
+        /// the like.
+        #[arg(long)]
+        shell: bool,
+        /// Command: kill it after this many seconds (default 10, at most 60).
+        #[arg(long)]
+        timeout: Option<u32>,
+        /// HTTP or command: the JSON pointer to the value, e.g. /data/count.
+        /// Default: the whole output (its first line, unless it's JSON).
         #[arg(long)]
         value: Option<String>,
         /// HTTP: a request header, `Name: value` (repeatable).
         #[arg(long = "header")]
         headers: Vec<String>,
-        /// HTTP: the line under the title; `{value}` is replaced.
+        /// HTTP or command: the line under the title; `{value}` is replaced.
         #[arg(long)]
         line: Option<String>,
-        /// HTTP: draw a progress bar of value / MAX.
+        /// HTTP or command: draw a progress bar of value / MAX.
         #[arg(long)]
         max: Option<f64>,
-        /// HTTP: another named value for the tile's look, `name=/json/pointer`
-        /// (repeatable), e.g. `--field users=/stats/users`.
+        /// HTTP or command: another named value for the tile's look,
+        /// `name=/json/pointer` (repeatable), e.g. `--field users=/stats/users`.
         #[arg(long = "field")]
         fields: Vec<String>,
         /// Clock: strftime format for the time (default %H:%M).
@@ -1063,6 +1076,9 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
             cpu,
             memory,
             disk,
+            command,
+            shell,
+            timeout,
             value,
             headers,
             line,
@@ -1074,6 +1090,10 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
             every,
         } => {
             let tile = TileId::new(tile).map_err(|e| e.to_string())?;
+            // (clap's `requires` doesn't hold for an argument in a group.)
+            if command.is_none() && (shell || timeout.is_some()) {
+                return Err("--shell and --timeout go with --command".into());
+            }
             let kind = if let Some(url) = http {
                 let mut h = std::collections::BTreeMap::new();
                 for x in headers {
@@ -1089,6 +1109,21 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
                     line,
                     max,
                     fields: field_map(&fields)?,
+                }
+            } else if let Some(cmdline) = command {
+                SourceKind::Command {
+                    argv: if shell {
+                        // One string for the shell to read.
+                        vec![cmdline]
+                    } else {
+                        sd_proto::cmdline::split_command_line(&cmdline)?
+                    },
+                    shell,
+                    value,
+                    line,
+                    max,
+                    fields: field_map(&fields)?,
+                    timeout_secs: timeout,
                 }
             } else if clock {
                 SourceKind::Clock { time, date }

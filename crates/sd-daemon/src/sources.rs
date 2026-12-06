@@ -16,6 +16,8 @@ const MAX_REPLY: usize = 1 << 20;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest text a tile field takes (TileState's limit).
 const MAX_TEXT: usize = 64;
+/// Most of a command's stdout read (bytes).
+const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
 
 /// Runs one task per configured source; restarts them all when
 /// `sources_restart` fires (settings changed or restored).
@@ -47,6 +49,30 @@ async fn run(d: Arc<Daemon>, s: Source) {
             push(&d, &s, http_state(&s, value.as_deref(), reply), &label);
             tokio::time::sleep(every).await;
         },
+        SourceKind::Command {
+            argv,
+            shell,
+            timeout_secs,
+            ..
+        } => {
+            let timeout = Duration::from_secs(u64::from(
+                timeout_secs.unwrap_or(sd_proto::source::DEFAULT_COMMAND_TIMEOUT_SECS),
+            ));
+            loop {
+                let out = crate::actions::spawn_captured(
+                    argv,
+                    *shell,
+                    None,
+                    &Default::default(),
+                    timeout,
+                    MAX_COMMAND_OUTPUT,
+                    true,
+                )
+                .await;
+                push(&d, &s, command_state(&s, out), &label);
+                tokio::time::sleep(every).await;
+            }
+        }
         SourceKind::Clock { time, date } => {
             let (time, date) = (
                 time.clone().unwrap_or_else(|| DEFAULT_TIME.into()),
@@ -143,25 +169,56 @@ async fn fetch(
 /// The tile for an HTTP reply: the value (at `pointer`, or the whole body),
 /// shown as the title unless the source has one, then it's the line.
 pub fn http_state(s: &Source, pointer: Option<&str>, reply: Reply) -> TileState {
-    let mut fields = std::collections::BTreeMap::new();
-    let value = reply.and_then(|(status, body)| {
-        if !(200..300).contains(&status) {
-            return Err(format!("HTTP {status}"));
+    let body = reply.and_then(|(status, body)| {
+        if (200..300).contains(&status) {
+            Ok(body)
+        } else {
+            Err(format!("HTTP {status}"))
         }
-        if let SourceKind::Http { fields: map, .. } = &s.kind {
-            // A field the reply lacks is just missing (its text shows `–`).
-            for (name, p) in map {
-                if let Ok(v) = extract(&body, Some(p)) {
-                    fields.insert(name.clone(), v);
-                }
+    });
+    output_state(s, pointer, body)
+}
+
+/// What running a command got: exit status, stdout, stderr.
+type Ran = Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String>;
+
+/// The tile for a command's run: its stdout like an HTTP reply; a failed run
+/// shows why (the exit code and the first line of stderr).
+pub fn command_state(s: &Source, ran: Ran) -> TileState {
+    let pointer = s.kind.extraction().and_then(|x| x.value);
+    let body = ran.and_then(|(status, out, err)| {
+        if status.success() {
+            return Ok(out);
+        }
+        let err = String::from_utf8_lossy(&err);
+        let first = err.lines().map(str::trim).find(|l| !l.is_empty());
+        let code = match status.code() {
+            Some(c) => format!("exit {c}"),
+            None => "killed".to_string(),
+        };
+        Err(match first {
+            Some(l) => format!("{code}: {l}"),
+            None => code,
+        })
+    });
+    output_state(s, pointer, body)
+}
+
+/// The tile for an output (an HTTP body, a command's stdout) or the reason
+/// there's none.
+fn output_state(s: &Source, pointer: Option<&str>, body: Result<Vec<u8>, String>) -> TileState {
+    let mut fields = std::collections::BTreeMap::new();
+    let x = s.kind.extraction();
+    let value = body.and_then(|body| {
+        // A field the output lacks is just missing (its text shows `–`).
+        for (name, p) in x.iter().flat_map(|x| x.fields) {
+            if let Ok(v) = extract(&body, Some(p)) {
+                fields.insert(name.clone(), v);
             }
         }
         extract(&body, pointer)
     });
-    let (line, max) = match &s.kind {
-        SourceKind::Http { line, max, .. } => (line.as_deref(), *max),
-        _ => (None, None),
-    };
+    let (line, max) = x.map(|x| (x.line, x.max)).unwrap_or_default();
     match value {
         Err(e) => error_state(s, &e),
         Ok(v) => {
@@ -184,8 +241,8 @@ pub fn extract(body: &[u8], pointer: Option<&str>) -> Result<StateValue, String>
     match pointer.filter(|p| !p.is_empty()) {
         Some(p) => {
             let json: serde_json::Value =
-                serde_json::from_slice(body).map_err(|_| "reply isn't JSON".to_string())?;
-            let v = json.pointer(p).ok_or_else(|| format!("no {p} in reply"))?;
+                serde_json::from_slice(body).map_err(|_| "not JSON".to_string())?;
+            let v = json.pointer(p).ok_or_else(|| format!("no {p} in it"))?;
             Ok(json_value(v))
         }
         None => {
@@ -195,7 +252,14 @@ pub fn extract(body: &[u8], pointer: Option<&str>) -> Result<StateValue, String>
                 Ok(v @ (serde_json::Value::Number(_) | serde_json::Value::String(_))) => {
                     json_value(&v)
                 }
-                _ => StateValue::Text(clip(text.lines().next().unwrap_or(""))),
+                _ => {
+                    // Not JSON: the first line, a number if it reads as one.
+                    let first = text.lines().next().unwrap_or("").trim();
+                    match first.parse::<f64>() {
+                        Ok(n) if n.is_finite() => StateValue::Number(n),
+                        _ => StateValue::Text(clip(first)),
+                    }
+                }
             })
         }
     }
@@ -503,14 +567,8 @@ mod tests {
             extract(body, Some("/data/list/1")),
             Ok(StateValue::Number(2.0))
         );
-        assert_eq!(
-            extract(body, Some("/nope")),
-            Err("no /nope in reply".into())
-        );
-        assert_eq!(
-            extract(b"<html>", Some("/a")),
-            Err("reply isn't JSON".into())
-        );
+        assert_eq!(extract(body, Some("/nope")), Err("no /nope in it".into()));
+        assert_eq!(extract(b"<html>", Some("/a")), Err("not JSON".into()));
         assert_eq!(extract(b" 17.5\n", None), Ok(StateValue::Number(17.5)));
         assert_eq!(
             extract(b"\"degraded\"", None),
@@ -665,5 +723,76 @@ mod tests {
             read_system(&SourceKind::Disk { path: None }, &mut sys),
             Reading::Disk { .. }
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_feeds_its_json_or_first_line_and_a_failure_says_why() {
+        let src = |argv: &[&str], value: Option<&str>, timeout: Option<u32>| Source {
+            tile: sd_proto::TileId::new("cmd").unwrap(),
+            kind: SourceKind::Command {
+                argv: argv.iter().map(|a| a.to_string()).collect(),
+                shell: false,
+                value: value.map(Into::into),
+                line: Some("{value} °C".into()),
+                max: Some(100.0),
+                fields: [("load".to_string(), "/load".to_string())].into(),
+                timeout_secs: timeout,
+            },
+            title: Some("CPU temp".into()),
+            every_secs: None,
+        };
+        let run = |s: &Source| {
+            let SourceKind::Command {
+                argv, timeout_secs, ..
+            } = &s.kind
+            else {
+                unreachable!()
+            };
+            let (argv, t) = (argv.clone(), timeout_secs.unwrap_or(10));
+            async move {
+                crate::actions::spawn_captured(
+                    &argv,
+                    false,
+                    None,
+                    &Default::default(),
+                    Duration::from_secs(u64::from(t)),
+                    MAX_COMMAND_OUTPUT,
+                    true,
+                )
+                .await
+            }
+        };
+        let json = src(
+            &["echo", r#"{"temp": 41.5, "load": 0.7}"#],
+            Some("/temp"),
+            None,
+        );
+        let st = command_state(&json, run(&json).await);
+        assert_eq!(st.value, Some(StateValue::Number(41.5)));
+        assert_eq!(st.fields["load"], StateValue::Number(0.7));
+        assert_eq!(st.lines[0].text, "41.5 °C");
+        assert_eq!(st.progress, Some(0.415));
+
+        let text = src(&["printf", "17\nsecond line\n"], None, None);
+        let st = command_state(&text, run(&text).await);
+        assert_eq!(st.value, Some(StateValue::Number(17.0)));
+
+        let bad = src(&["sh", "-c", "echo oops >&2; exit 3"], None, None);
+        let st = command_state(&bad, run(&bad).await);
+        assert_eq!(st.value, Some(StateValue::Text("error".into())));
+        assert_eq!(st.lines[0].text, "exit 3: oops");
+
+        let slow = src(&["sleep", "5"], None, Some(1));
+        let st = command_state(&slow, run(&slow).await);
+        assert!(st.lines[0].text.contains("timed out"), "{:?}", st.lines);
+
+        let missing = src(&["no-such-program-here"], None, None);
+        let st = command_state(&missing, run(&missing).await);
+        assert!(
+            st.lines[0].text.contains("could not start"),
+            "{:?}",
+            st.lines
+        );
     }
 }
