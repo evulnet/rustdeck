@@ -1,7 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 PackageIdentifier: evulnet.rustdeck
 PackageVersion: {{VERSION}}
-# packaging/windows/rustdeck.iss: per-user, no admin prompt.
 InstallerType: inno
 Scope: user
 InstallModes:

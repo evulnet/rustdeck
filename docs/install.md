@@ -49,6 +49,14 @@ after that, rustdeck starts quietly in the notification area, and the
 Start-menu entry (or a left-click on the icon) opens the window. Run a newer
 installer to upgrade: it quits rustdeck first and keeps your config.
 
+The installed copy uses the standard folders (below). If you ran rustdeck
+before with `--home DIR` or `RUSTDECK_HOME=DIR` (a build of your own, say), it
+won't find that config and starts with a blank deck. Move it over once: quit
+rustdeck, copy `DIR\config\*` into `%APPDATA%\rustdeck` and `DIR\data\*` into
+`%LOCALAPPDATA%\rustdeck` (set aside anything already there), then start it
+again. Or make a backup in *Settings → Backup* with the old setup and restore
+it in the new one.
+
 Uninstall from *Settings → Apps → Installed apps*. That removes the programs,
 the Start-menu entry, the start-at-login entry and the PATH entry, and leaves
 your config (below).

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Install guide: moving a config kept with `--home` or `RUSTDECK_HOME` to the
+  installed copy (which uses the standard folders, so it otherwise starts
+  blank).
+- winget description: says the installer starts rustdeck at sign-in, instead
+  of telling you to tick Start at login yourself.
+
 ## 1.0.0 (2026-12-07)
 
 - Quitting the daemon (or the tray) just as it starts now still resets the
