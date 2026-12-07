@@ -338,11 +338,19 @@ impl App {
             cache.as_ref().map(|c| c.1.clone())
         };
         let problem = ed.to_look().err();
-        let mut right = column![text(match &ed.loaded {
-            Some(n) => format!("Look: {n}"),
-            None => "New look".into(),
-        })
-        .size(18),]
+        let mut right = column![row![
+            text(match &ed.loaded {
+                Some(n) => format!("Look: {n}"),
+                None => "New look".into(),
+            })
+            .size(18),
+            button("Duplicate")
+                .on_press(Message::Lib(LibEdit::Duplicate))
+                .style(button::secondary),
+            text("a copy to change, leaving this one as it is").size(12),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),]
         .spacing(10);
         let mut side = column![
             labeled(
@@ -503,12 +511,9 @@ impl App {
                 |k| Message::Lib(LibEdit::Add(k)),
             )],
         ));
-        let mut actions = row![
-            button("Save")
-                .on_press(Message::Lib(LibEdit::Save))
-                .style(button::primary),
-            button("Duplicate").on_press(Message::Lib(LibEdit::Duplicate)),
-        ]
+        let mut actions = row![button("Save")
+            .on_press(Message::Lib(LibEdit::Save))
+            .style(button::primary),]
         .spacing(8);
         if let Some(n) = &ed.loaded {
             let builtin = self.builtin_looks.contains(n);
