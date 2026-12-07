@@ -2,7 +2,7 @@
 .SYNOPSIS
 rustdeck sysmon: push this Windows machine's CPU, memory and disk use to a
 rustdeck deck, as the same values the deck's built-in CPU/memory/disk sources
-show (fields percent, used, total, free, detail, ...), so the same looks and
+show (fields percent, used, total, free, detail, used_gb, ...), so the same looks and
 rules style them. Run it from Task Scheduler; see README.md.
 
 .EXAMPLE
@@ -54,6 +54,9 @@ function Human([double]$n) {
     if ($v -ge 100) { $v.ToString('0', $inv) + " $u" } else { $v.ToString('0.0', $inv) + " $u" }
 }
 
+# Bytes as a number of GB (3 decimals): the built-in sources' *_gb fields.
+function Gbn([double]$n) { [math]::Round($n / 1e9, 3) }
+
 function Push([string]$suffix, [hashtable]$state) {
     $id = "$Prefix.$suffix"
     $json = $state | ConvertTo-Json -Depth 4 -Compress
@@ -99,7 +102,8 @@ function Once {
     $ok = (Push 'mem' @{
         title = (Title 'RAM'); value = $pct; lines = @(@{ text = "$pct%" }, @{ text = "$u of $t" })
         progress = $pct / 100
-        fields = @{ percent = $pct; used = $u; total = $t; free = (Human $free); detail = "$u of $t" }
+        fields = @{ percent = $pct; used = $u; total = $t; free = (Human $free); detail = "$u of $t"
+            used_gb = (Gbn $used); total_gb = (Gbn $total); free_gb = (Gbn $free) }
     }) -and $ok
 
     $first = $true
@@ -123,6 +127,7 @@ function Once {
             fields = @{
                 free = $fh; total = $th; used = (Human ($total - $free))
                 free_percent = $fp; used_percent = $up; percent = $up; detail = "$fh of $th"
+                free_gb = (Gbn $free); total_gb = (Gbn $total); used_gb = (Gbn ($total - $free))
             }
         }) -and $ok
     }

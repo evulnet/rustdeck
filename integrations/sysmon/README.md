@@ -16,8 +16,8 @@ Each run pushes three tiles (more with extra disks), then exits:
 | tile id | title | `value` | fields |
 |---|---|---|---|
 | `sys.<host>.cpu` | CPU | % busy | `percent` |
-| `sys.<host>.mem` | RAM | % in use | `percent`, `used`, `total`, `free`, `detail` ("9.8 GB of 16.0 GB") |
-| `sys.<host>.disk` | Disk | **% free** | `free`, `total`, `used`, `free_percent`, `used_percent`, `percent` (= used), `detail` |
+| `sys.<host>.mem` | RAM | % in use | `percent`, `used`, `total`, `free`, `detail` ("9.8 GB of 16.0 GB"), `used_gb`, `total_gb`, `free_gb` (numbers) |
+| `sys.<host>.disk` | Disk | **% free** | `free`, `total`, `used`, `free_percent`, `used_percent`, `percent` (= used), `detail`, `free_gb`, `total_gb`, `used_gb` (numbers) |
 | `sys.<host>.disk-<name>` | the mount / drive | % free | as above, for each extra disk |
 
 `<host>` is the machine's short name in lowercase. The scripts only read

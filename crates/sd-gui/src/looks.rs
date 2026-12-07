@@ -472,6 +472,23 @@ impl TileLookForm {
     }
 }
 
+/// A free name for a copy of look `base`: `meter-copy`, `meter-copy-2`, …,
+/// kept within the 32 characters a look name may have.
+pub fn copy_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..)
+        .map(|n| {
+            let tail = if n == 1 {
+                "-copy".to_string()
+            } else {
+                format!("-copy-{n}")
+            };
+            let keep = base.len().min(32 - tail.len());
+            format!("{}{tail}", base[..keep].trim_end_matches('-'))
+        })
+        .find(|c| !taken(c))
+        .expect("some number is free")
+}
+
 /// A library look as edited on the Looks tab.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LookEditor {
@@ -942,6 +959,18 @@ pub fn view_elements<'a, M: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_get_a_free_name_that_fits() {
+        assert_eq!(copy_name("meter", |_| false), "meter-copy");
+        let taken = ["meter-copy", "meter-copy-2"];
+        assert_eq!(copy_name("meter", |n| taken.contains(&n)), "meter-copy-3");
+        let long = "a-very-long-look-name-of-32-char";
+        assert_eq!(long.len(), 32);
+        let c = copy_name(long, |_| false);
+        assert!(c.len() <= 32 && c.ends_with("-copy"), "{c}");
+        sd_proto::look::check_look_name(&c).unwrap();
+    }
     use sd_proto::look::builtin_looks;
 
     #[test]

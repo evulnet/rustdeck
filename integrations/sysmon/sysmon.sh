@@ -1,7 +1,7 @@
 #!/bin/sh
 # rustdeck sysmon: push this Linux machine's CPU, memory and disk use to a
 # rustdeck deck, as the same values the deck's built-in CPU/memory/disk
-# sources show (fields percent, used, total, free, detail, …), so the same
+# sources show (fields percent, used, total, free, detail, used_gb, …), so the same
 # looks and rules style them. Run it from cron or a systemd timer; see
 # README.md. Needs only sh, awk, df and curl.
 #
@@ -68,6 +68,12 @@ human() {
     }'
 }
 
+# Bytes ($1, less $2 if given) as a number of GB with 3 decimals: the
+# built-in sources' used_gb / total_gb / free_gb.
+gbn() {
+    awk -v a="$1" -v b="${2:-0}" 'BEGIN { printf "%.3f", (a - b) / 1e9 }'
+}
+
 # Push (or print) one tile's state. $1: tile id suffix, $2: JSON body.
 push() {
     id="$prefix.$1"
@@ -115,7 +121,7 @@ once() {
     total=$1 used=$2
     pct=$(awk -v u="$used" -v t="$total" 'BEGIN { p = t > 0 ? 100 * u / t : 0; printf "%.0f", p }')
     u=$(human "$used") t=$(human "$total") f=$(human "$(awk -v u="$used" -v t="$total" 'BEGIN{printf "%.0f", t - u}')")
-    push mem "{\"title\":\"$(esc "$(title RAM)")\",\"value\":$pct,\"lines\":[{\"text\":\"$pct%\"},{\"text\":\"$u of $t\"}],\"progress\":$(awk -v p="$pct" 'BEGIN{printf "%.2f", p/100}'),\"fields\":{\"percent\":$pct,\"used\":\"$u\",\"total\":\"$t\",\"free\":\"$f\",\"detail\":\"$u of $t\"}}" || failed=1
+    push mem "{\"title\":\"$(esc "$(title RAM)")\",\"value\":$pct,\"lines\":[{\"text\":\"$pct%\"},{\"text\":\"$u of $t\"}],\"progress\":$(awk -v p="$pct" 'BEGIN{printf "%.2f", p/100}'),\"fields\":{\"percent\":$pct,\"used\":\"$u\",\"total\":\"$t\",\"free\":\"$f\",\"detail\":\"$u of $t\",\"used_gb\":$(gbn "$used"),\"total_gb\":$(gbn "$total"),\"free_gb\":$(gbn "$total" "$used")}}" || failed=1
 
     # Disks: free = what's available to users, as the built-in source reads it.
     first=1
@@ -135,7 +141,7 @@ once() {
         fp=$(awk -v f="$free" -v t="$total" 'BEGIN { p = t > 0 ? 100 * f / t : 0; printf "%.0f", p }')
         up=$(awk -v f="$free" -v t="$total" 'BEGIN { p = t > 0 ? 100 - 100 * f / t : 0; printf "%.0f", p }')
         fh=$(human "$free") th=$(human "$total") uh=$(human "$(awk -v f="$free" -v t="$total" 'BEGIN{printf "%.0f", t - f}')")
-        push "$suffix" "{\"title\":\"$(esc "$(title "$label")")\",\"value\":$fp,\"lines\":[{\"text\":\"$fh free\"},{\"text\":\"$fp% free\"}],\"progress\":$(awk -v p="$up" 'BEGIN{printf "%.2f", p/100}'),\"fields\":{\"free\":\"$fh\",\"total\":\"$th\",\"used\":\"$uh\",\"free_percent\":$fp,\"used_percent\":$up,\"percent\":$up,\"detail\":\"$fh of $th\"}}" || failed=1
+        push "$suffix" "{\"title\":\"$(esc "$(title "$label")")\",\"value\":$fp,\"lines\":[{\"text\":\"$fh free\"},{\"text\":\"$fp% free\"}],\"progress\":$(awk -v p="$up" 'BEGIN{printf "%.2f", p/100}'),\"fields\":{\"free\":\"$fh\",\"total\":\"$th\",\"used\":\"$uh\",\"free_percent\":$fp,\"used_percent\":$up,\"percent\":$up,\"detail\":\"$fh of $th\",\"free_gb\":$(gbn "$free"),\"total_gb\":$(gbn "$total"),\"used_gb\":$(gbn "$total" "$free")}}" || failed=1
     done
     return $failed
 }

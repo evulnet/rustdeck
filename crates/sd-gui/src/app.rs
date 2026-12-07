@@ -339,6 +339,8 @@ pub enum LibEdit {
     CanvasDown,
     CanvasUp,
     Save,
+    /// Save what's in the editor as a new look, `<name>-copy`, and open it.
+    Duplicate,
     Delete,
     Export,
     ExportTo(Option<PathBuf>),

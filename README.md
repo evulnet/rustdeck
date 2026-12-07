@@ -236,9 +236,16 @@ classic layout: title, lines, bar.
 Values come from the source or the push: `value`, `title`, `line1`…`line4`,
 `progress`, plus named `fields` (memory: `percent`, `used`, `total`, `free`,
 `detail`; disk: `free`, `total`, `used`, `free_percent`, `used_percent`,
-`detail`; CPU: `percent`; clock: `time`, `date`). A pusher sends its own in
-`"fields": {…}`. Templates write them as `{used}` or `{percent:.0}%`
-(decimal places).
+`detail`; CPU and GPU: `percent`; GPU memory: memory's, plus `name`; clock:
+`time`, `date`). A pusher sends its own in `"fields": {…}`. Templates write
+them as `{used}` or `{percent:.0}%` (decimal places).
+
+`used`, `total` and `free` are text ("9.8 GB"). To round them your own way,
+use the numbers next to them: memory, GPU memory and disk also send
+`used_gb`, `total_gb` and `free_gb` (decimal GB; GiB for video memory), so
+`{used_gb:.0}/{total_gb:.0} GB` shows "10/16 GB". To change a built-in look's
+text, open it on the Looks tab, **Duplicate** it, and edit the copy's
+templates; then pick the copy in the key's Look section.
 
 A look can carry **thresholds** (`stops`): named colours that change with a
 value, for every key using it. The built-in `meter` turns its `accent` yellow
@@ -296,7 +303,9 @@ rule names the value it tests (*When* `percent`) and can set look colours.
 "Preview a value" tries a value against the rules.
 
 The **Looks** tab is the library: every look with a preview, an editor with
-"Try values" (`percent=97, title=RAM`), colours, thresholds, elements, Save, Delete (or *Back to built-in*
+"Try values" (`percent=97, title=RAM`), colours, thresholds, elements, Save,
+Duplicate (saves what's in the editor as `<name>-copy` and opens it, so you
+can start from a built-in without changing it), Delete (or *Back to built-in*
 for a changed built-in), and Import/Export of `.toml` files. On its preview
 you can drag an element to move it (up and down; an icon sideways too, and a
 text's side sets its alignment); the one you grab is outlined and its box

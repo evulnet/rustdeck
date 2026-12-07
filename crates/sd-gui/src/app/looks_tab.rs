@@ -129,6 +129,32 @@ impl App {
                     Err(e) => self.error = Some(e),
                 }
             }
+            LibEdit::Duplicate => {
+                let base = ed
+                    .loaded
+                    .clone()
+                    .unwrap_or_else(|| ed.name.trim().to_string());
+                let base = if sd_proto::look::check_look_name(&base).is_ok() {
+                    base
+                } else {
+                    "look".to_string()
+                };
+                let name = crate::looks::copy_name(&base, |n| {
+                    self.looks.contains_key(n) || n == sd_proto::look::CLASSIC
+                });
+                match ed.to_look() {
+                    Ok(look) => {
+                        return ask(
+                            Q::PutLook {
+                                name: name.clone(),
+                                look,
+                            },
+                            Reply::LookSaved("copy saved: change it as you like", Some(name)),
+                        )
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
             LibEdit::Delete => {
                 if let Some(n) = ed.loaded.clone() {
                     let builtin = self.builtin_looks.contains(&n);
@@ -477,9 +503,12 @@ impl App {
                 |k| Message::Lib(LibEdit::Add(k)),
             )],
         ));
-        let mut actions = row![button("Save")
-            .on_press(Message::Lib(LibEdit::Save))
-            .style(button::primary)]
+        let mut actions = row![
+            button("Save")
+                .on_press(Message::Lib(LibEdit::Save))
+                .style(button::primary),
+            button("Duplicate").on_press(Message::Lib(LibEdit::Duplicate)),
+        ]
         .spacing(8);
         if let Some(n) = &ed.loaded {
             let builtin = self.builtin_looks.contains(n);

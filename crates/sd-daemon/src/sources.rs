@@ -502,6 +502,10 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
     let title = Some(clip(s.title.as_deref().unwrap_or(default_title)));
     let pct = |part: u64, total: u64| part as f64 * 100.0 / total.max(1) as f64;
     let num = |n: f64| StateValue::Number(n);
+    // Sizes as numbers too, so a look can round them its own way
+    // (`{used_gb:.1}`): decimal GB like the text, binary for video memory.
+    let gb = |n: u64| num((n as f64 / 1e9 * 1000.0).round() / 1000.0);
+    let gib_n = |n: u64| num((n as f64 / (1u64 << 30) as f64 * 1000.0).round() / 1000.0);
     let txt = |t: String| StateValue::Text(t);
     let (value, lines, progress, fields) = match r {
         Reading::Failed(why) => return error_state(s, &why),
@@ -527,6 +531,9 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
                     ("total", txt(bytes(total))),
                     ("free", txt(bytes(total.saturating_sub(used)))),
                     ("detail", txt(detail)),
+                    ("used_gb", gb(used)),
+                    ("total_gb", gb(total)),
+                    ("free_gb", gb(total.saturating_sub(used))),
                 ],
             )
         }
@@ -557,6 +564,9 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
                     ("free", txt(gib(total.saturating_sub(used)))),
                     ("detail", txt(detail)),
                     ("name", txt(clip(&name))),
+                    ("used_gb", gib_n(used)),
+                    ("total_gb", gib_n(total)),
+                    ("free_gb", gib_n(total.saturating_sub(used))),
                 ],
             )
         }
@@ -578,6 +588,9 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
                         "detail",
                         txt(format!("{} of {}", bytes(free), bytes(total))),
                     ),
+                    ("free_gb", gb(free)),
+                    ("total_gb", gb(total)),
+                    ("used_gb", gb(total.saturating_sub(free))),
                 ],
             )
         }
@@ -789,6 +802,16 @@ mod tests {
         );
         assert_eq!(st.title.as_deref(), Some("VRAM"));
         assert_eq!(st.lines[1].text, "4.0 GB of 16 GB", "binary units");
+        // And as numbers, for a look's own rounding.
+        assert_eq!(st.fields.get("used_gb"), Some(&StateValue::Number(4.0)));
+        assert_eq!(st.fields.get("total_gb"), Some(&StateValue::Number(16.0)));
+        assert_eq!(
+            sd_proto::look::format_template("{used_gb:.0}/{total_gb:.0} GB", |n| st
+                .fields
+                .get(n)
+                .cloned()),
+            "4/16 GB"
+        );
         // The size a card reports (RTX 5070 Ti: 15.6 GiB) shows as its box says.
         assert_eq!(card_size(16_771_973_120), "16 GB");
         assert_eq!(card_size(8 << 30), "8 GB");
@@ -822,6 +845,8 @@ mod tests {
             },
         );
         assert_eq!(st.lines[1].text, "9.8 GB of 16.0 GB");
+        assert_eq!(st.fields.get("used_gb"), Some(&StateValue::Number(9.8)));
+        assert_eq!(st.fields.get("free_gb"), Some(&StateValue::Number(6.2)));
         assert_eq!(st.value, Some(StateValue::Number(61.0)));
         let st = system_state(
             &src(SourceKind::Disk { path: None }, Some("NAS")),

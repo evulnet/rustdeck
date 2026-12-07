@@ -1335,12 +1335,12 @@ pub(super) fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column
         text(match f.choice {
             C::Http => "The value goes to the rules, like a pushed one. A failed fetch shows value \"error\" and why.",
             C::Command => "Runs on this machine as you, every few seconds: the program itself, not a shell, unless ticked. A non-zero exit shows value \"error\" and the first line it printed to stderr.",
-            C::Disk => "Values: free, used, total, free_percent, used_percent (the rules' value is the % free).",
+            C::Disk => "Values: free, used, total, free_percent, used_percent (the rules' value is the % free); free_gb, used_gb, total_gb as numbers, for a look's own rounding ({free_gb:.0} GB).",
             C::Clock => "Values: time, date.",
-            C::Memory => "Values: percent, used, total, free, detail.",
+            C::Memory => "Values: percent, used, total, free, detail; used_gb, total_gb, free_gb as numbers, for a look's own rounding ({used_gb:.1} GB).",
             C::Cpu => "Values: percent.",
             C::Gpu => "Values: percent, name (the card).",
-            C::GpuMemory => "Values: percent, used, total, free, detail, name.",
+            C::GpuMemory => "Values: percent, used, total, free, detail, name; used_gb, total_gb, free_gb as numbers (GiB), for a look's own rounding ({used_gb:.1} / {total_gb:.0} GB).",
         })
         .size(12),
     )

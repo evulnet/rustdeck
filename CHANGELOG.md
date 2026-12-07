@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Looks tab: **Duplicate** saves the look in the editor as `<name>-copy` and
+  opens it, to customise a built-in without starting over.
+- Memory, GPU memory and disk tiles also send `used_gb`, `total_gb` and
+  `free_gb` as numbers (decimal GB; GiB for video memory), so a look can round
+  sizes its own way: `{used_gb:.0}/{total_gb:.0} GB`. `sysmon.sh` and
+  `sysmon.ps1` send them too.
 - **GPU sources**: *GPU use* (`type = "gpu"`, `source add --gpu`) and *GPU
   memory use* (`type = "gpu_memory"`, `--gpu-memory`), with the meter look,
   titles GPU and VRAM. Windows reads the performance counters Task Manager
