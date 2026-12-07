@@ -1286,13 +1286,21 @@ pub(super) fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column
             ));
         }
         C::Cpu | C::Memory => {}
+        C::Gpu | C::GpuMemory => {
+            form = form.push(
+                text("Windows: any graphics card. Linux: an AMD card, or NVIDIA with nvidia-smi installed. With several cards, the one with the most video memory.")
+                    .size(12)
+                    .width(420),
+            );
+        }
     }
     let every_hint = match f.choice {
         C::Http => "default 60 s, at least 5",
         C::Command => "default 60 s, at least 2",
         C::Clock => "a clock ticks every second",
         C::Cpu => "default 2 s",
-        C::Memory => "default 5 s",
+        C::Memory | C::GpuMemory => "default 5 s",
+        C::Gpu => "default 2 s",
         C::Disk => "default 60 s",
     };
     form.push(labeled(
@@ -1301,6 +1309,8 @@ pub(super) fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column
             match f.choice {
                 C::Cpu => "CPU",
                 C::Memory => "RAM",
+                C::Gpu => "GPU",
+                C::GpuMemory => "VRAM",
                 C::Disk => "Disk",
                 C::Clock => "none",
                 C::Http | C::Command => "none: the value is the title",
@@ -1329,6 +1339,8 @@ pub(super) fn source_fields(f: &crate::form::SourceForm) -> iced::widget::Column
             C::Clock => "Values: time, date.",
             C::Memory => "Values: percent, used, total, free, detail.",
             C::Cpu => "Values: percent.",
+            C::Gpu => "Values: percent, name (the card).",
+            C::GpuMemory => "Values: percent, used, total, free, detail, name.",
         })
         .size(12),
     )

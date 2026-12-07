@@ -1,5 +1,5 @@
 //! Built-in sources: the daemon feeds live tiles itself, by polling a URL or
-//! reading the clock, CPU, memory or a disk. They're configured through local
+//! reading the clock, CPU, memory, GPU or a disk. They're configured through local
 //! settings only; the LAN API can't add one, and can't push to a tile one feeds.
 
 use std::path::{Path, PathBuf};
@@ -87,6 +87,35 @@ async fn run(d: Arc<Daemon>, s: Source) {
                     last = Some(st);
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        SourceKind::Gpu | SourceKind::GpuMemory => {
+            let memory = matches!(s.kind, SourceKind::GpuMemory);
+            let mut gpu = match tokio::task::spawn_blocking(sd_gpu::Gpu::open).await {
+                Ok(Ok(g)) => g,
+                Ok(Err(e)) => {
+                    push(&d, &s, error_state(&s, &e), &label);
+                    return;
+                }
+                Err(_) => return,
+            };
+            // Load is a rate: give the counters a moment past their baseline.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            loop {
+                let r = tokio::task::spawn_blocking(move || {
+                    let r = gpu.read();
+                    (gpu, r)
+                })
+                .await;
+                let Ok((g, reading)) = r else { return };
+                gpu = g;
+                push(
+                    &d,
+                    &s,
+                    system_state(&s, gpu_reading(memory, reading)),
+                    &label,
+                );
+                tokio::time::sleep(every).await;
             }
         }
         SourceKind::Cpu | SourceKind::Memory | SourceKind::Disk { .. } => {
@@ -363,7 +392,31 @@ pub enum Reading {
     Cpu { percent: f32 },
     Memory { used: u64, total: u64 },
     Disk { free: u64, total: u64 },
+    Gpu { percent: f32, name: String },
+    GpuMemory { used: u64, total: u64, name: String },
     Failed(String),
+}
+
+/// A GPU reading as a [`Reading`]: its load, or its memory.
+pub fn gpu_reading(memory: bool, r: Result<sd_gpu::GpuReading, String>) -> Reading {
+    match r {
+        Err(e) => Reading::Failed(e),
+        Ok(g) if memory => match (g.used, g.total) {
+            (Some(used), Some(total)) => Reading::GpuMemory {
+                used,
+                total,
+                name: g.name,
+            },
+            _ => Reading::Failed("this GPU doesn't report its memory".into()),
+        },
+        Ok(g) => match g.busy {
+            Some(percent) => Reading::Gpu {
+                percent,
+                name: g.name,
+            },
+            None => Reading::Failed("this GPU doesn't report its load".into()),
+        },
+    }
 }
 
 fn read_system(kind: &SourceKind, sys: &mut sysinfo::System) -> Reading {
@@ -442,6 +495,8 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
     let default_title = match s.kind {
         SourceKind::Cpu => "CPU",
         SourceKind::Memory => "RAM",
+        SourceKind::Gpu => "GPU",
+        SourceKind::GpuMemory => "VRAM",
         _ => "Disk",
     };
     let title = Some(clip(s.title.as_deref().unwrap_or(default_title)));
@@ -472,6 +527,33 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
                     ("total", txt(bytes(total))),
                     ("free", txt(bytes(total.saturating_sub(used)))),
                     ("detail", txt(detail)),
+                ],
+            )
+        }
+        Reading::Gpu { percent, name } => {
+            let p = f64::from(percent).clamp(0.0, 100.0).round();
+            (
+                p,
+                vec![format!("{p}%")],
+                p / 100.0,
+                vec![("percent", num(p)), ("name", txt(clip(&name)))],
+            )
+        }
+        Reading::GpuMemory { used, total, name } => {
+            let p = pct(used, total).clamp(0.0, 100.0).round();
+            // Video memory is sold in binary units: a "16 GB" card is 16 GiB.
+            let detail = format!("{} of {}", gib(used), gib(total));
+            (
+                p,
+                vec![format!("{p}%"), detail.clone()],
+                p / 100.0,
+                vec![
+                    ("percent", num(p)),
+                    ("used", txt(gib(used))),
+                    ("total", txt(gib(total))),
+                    ("free", txt(gib(total.saturating_sub(used)))),
+                    ("detail", txt(detail)),
+                    ("name", txt(clip(&name))),
                 ],
             )
         }
@@ -507,6 +589,22 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
             .map(|(k, v)| (k.to_string(), v))
             .collect(),
         ..Default::default()
+    }
+}
+
+/// `11.9 GB`, `512 MB` in binary units (GiB written as GB, as Task Manager
+/// and graphics cards' boxes do).
+pub fn gib(n: u64) -> String {
+    let n = n as f64;
+    let (v, unit) = if n >= (1u64 << 30) as f64 {
+        (n / (1u64 << 30) as f64, "GB")
+    } else {
+        (n / (1u64 << 20) as f64, "MB")
+    };
+    if v >= 100.0 {
+        format!("{v:.0} {unit}")
+    } else {
+        format!("{v:.1} {unit}")
     }
 }
 
@@ -645,6 +743,46 @@ mod tests {
         assert_eq!(st.lines[0].text, "09:07:03");
         assert!(check_time_format("%H:%M").is_ok());
         assert!(check_time_format("%H:%").is_err());
+    }
+
+    #[test]
+    fn gpu_readings_become_percentages() {
+        let card = |busy, used, total| {
+            Ok(sd_gpu::GpuReading {
+                name: "Test GPU".into(),
+                busy,
+                used,
+                total,
+            })
+        };
+        let st = system_state(
+            &src(SourceKind::Gpu, None),
+            gpu_reading(false, card(Some(37.6), None, None)),
+        );
+        assert_eq!(st.title.as_deref(), Some("GPU"));
+        assert_eq!(st.lines[0].text, "38%");
+        assert_eq!(st.value, Some(StateValue::Number(38.0)));
+        assert_eq!(
+            st.fields.get("name"),
+            Some(&StateValue::Text("Test GPU".into()))
+        );
+        let gib = 1u64 << 30;
+        let st = system_state(
+            &src(SourceKind::GpuMemory, None),
+            gpu_reading(true, card(Some(5.0), Some(4 * gib), Some(16 * gib))),
+        );
+        assert_eq!(st.title.as_deref(), Some("VRAM"));
+        assert_eq!(st.lines[1].text, "4.0 GB of 16.0 GB", "binary units");
+        assert_eq!(st.value, Some(StateValue::Number(25.0)));
+        // What the card doesn't report, or a GPU that can't be read: an error.
+        for (memory, r) in [
+            (true, card(Some(5.0), None, Some(gib))),
+            (false, card(None, Some(1), Some(gib))),
+            (false, Err("no GPU found".to_string())),
+        ] {
+            let st = system_state(&src(SourceKind::Gpu, None), gpu_reading(memory, r));
+            assert_eq!(st.value, Some(StateValue::Text("error".into())));
+        }
     }
 
     #[test]

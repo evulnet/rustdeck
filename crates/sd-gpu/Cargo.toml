@@ -1,0 +1,16 @@
+[package]
+name = "sd-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rustdeck: this machine's GPU load and video memory (for the GPU sources)"
+
+[dependencies]
+
+# Pure-Rust bindings only: performance counters and DXGI on Windows. Linux
+# reads amdgpu's sysfs files, or asks nvidia-smi; neither needs a library.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_System_Performance"] }
+
+[dev-dependencies]
+tempfile.workspace = true

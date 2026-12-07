@@ -222,6 +222,12 @@ enum SourceCmd {
         /// Memory in use, %.
         #[arg(long, group = "kind")]
         memory: bool,
+        /// GPU use, % (the busiest engine, as Task Manager shows it).
+        #[arg(long, group = "kind")]
+        gpu: bool,
+        /// GPU video memory in use, %.
+        #[arg(long, group = "kind")]
+        gpu_memory: bool,
         /// Free space (value: % free) on the disk holding PATH (default: the
         /// system drive, or /).
         #[arg(long, group = "kind", value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
@@ -1263,6 +1269,8 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
             clock,
             cpu,
             memory,
+            gpu,
+            gpu_memory,
             disk,
             command,
             shell,
@@ -1319,6 +1327,10 @@ fn source_cmd(cmd: SourceCmd) -> Result<(), String> {
                 SourceKind::Cpu
             } else if memory {
                 SourceKind::Memory
+            } else if gpu {
+                SourceKind::Gpu
+            } else if gpu_memory {
+                SourceKind::GpuMemory
             } else {
                 SourceKind::Disk {
                     path: disk.filter(|d| !d.is_empty()),

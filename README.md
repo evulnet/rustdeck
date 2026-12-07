@@ -160,7 +160,7 @@ trusts.
 For things the deck's own machine can read, no pusher is needed: the daemon
 feeds a live tile itself. In the GUI: pick a key, Shows → **Live data**,
 then **Comes from** (pushed by another machine, a URL, a command, the
-clock, CPU, memory or disk) and fill in its fields there; Settings → Sources lists them
+clock, CPU, memory, GPU, GPU memory or disk) and fill in its fields there; Settings → Sources lists them
 all. A source belongs to the tile id, not the key: every key (in any
 profile) showing that id shows its readings, so renaming a key's id or
 turning it into a picture leaves the source running until you remove it in
@@ -171,6 +171,8 @@ the CLI:
 streamdeck-cli source add clock --clock                 # 19:23 / Sat 5 Dec
 streamdeck-cli source add sys.cpu --cpu                 # CPU %, every 2 s
 streamdeck-cli source add ram --memory                  # memory in use, %
+streamdeck-cli source add sys.gpu --gpu                 # GPU use, %, every 2 s
+streamdeck-cli source add sys.vram --gpu-memory         # video memory in use, %
 streamdeck-cli source add ssd --disk --title SSD        # free space (default: system drive, or /)
 streamdeck-cli source add web.count --http https://example.com/stats.json \
     --value /data/count --line "{value} online" --max 100 --every 30
@@ -184,11 +186,20 @@ streamdeck-cli source remove clock
 From the CLI, then put the tile id on a key (Settings → Sources → *Put on a
 key…*). The reading is the tile's `value`, so rules colour it like a pushed one: CPU and
 memory are % in use, a disk is **% free** (`{ max = 10, bg = "#a01010" }`
-catches a full disk), a clock is the formatted time, and HTTP is the JSON at
+catches a full disk), GPU and GPU memory are % in use, a clock is the formatted time, and HTTP is the JSON at
 `--value` (a JSON pointer), or the whole reply. A failed fetch shows value
 `"error"` and why ("HTTP 503", "unreachable"). HTTP sources poll at most every
 5 s, wait 10 s, read at most 1 MiB, and can send headers (`--header
 "Authorization: Bearer …"`); the clock uses strftime formats (`--time %H:%M:%S`).
+
+The **GPU** sources read the card with the most video memory. *GPU use* is
+the busiest of its engines (3D, copy, video…), the figure Task Manager shows;
+*GPU memory use* is its video memory in use (`used`, `total`, `free` and
+`detail` in binary units, so a 16 GB card reads 16.0 GB; `name` is the card).
+On Windows they use the system's performance counters, so any vendor's card
+works. On Linux they read an AMD card's `amdgpu` files, or ask `nvidia-smi`
+for an NVIDIA one; Intel graphics publish no load, and macOS isn't
+supported yet. Where nothing can be read the key shows `"error"` and why.
 
 A **command** source runs a program every `--every` seconds (default 60, at
 least 2) as the daemon's user, and reads its output like an HTTP reply: the

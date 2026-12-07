@@ -556,6 +556,8 @@ impl TileForm {
             },
             SourceChoice::Cpu => sd_proto::SourceKind::Cpu,
             SourceChoice::Memory => sd_proto::SourceKind::Memory,
+            SourceChoice::Gpu => sd_proto::SourceKind::Gpu,
+            SourceChoice::GpuMemory => sd_proto::SourceKind::GpuMemory,
             SourceChoice::Disk => sd_proto::SourceKind::Disk { path: None },
         };
         kind.default_look()
@@ -1309,16 +1311,20 @@ pub enum SourceChoice {
     Clock,
     Cpu,
     Memory,
+    Gpu,
+    GpuMemory,
     Disk,
 }
 
 impl SourceChoice {
-    pub const ALL: [SourceChoice; 6] = [
+    pub const ALL: [SourceChoice; 8] = [
         SourceChoice::Http,
         SourceChoice::Command,
         SourceChoice::Clock,
         SourceChoice::Cpu,
         SourceChoice::Memory,
+        SourceChoice::Gpu,
+        SourceChoice::GpuMemory,
         SourceChoice::Disk,
     ];
 }
@@ -1331,6 +1337,8 @@ impl std::fmt::Display for SourceChoice {
             SourceChoice::Clock => "Clock",
             SourceChoice::Cpu => "CPU use",
             SourceChoice::Memory => "Memory use",
+            SourceChoice::Gpu => "GPU use",
+            SourceChoice::GpuMemory => "GPU memory use",
             SourceChoice::Disk => "Disk free space",
         })
     }
@@ -1474,6 +1482,8 @@ impl SourceForm {
             }
             K::Cpu => f.choice = SourceChoice::Cpu,
             K::Memory => f.choice = SourceChoice::Memory,
+            K::Gpu => f.choice = SourceChoice::Gpu,
+            K::GpuMemory => f.choice = SourceChoice::GpuMemory,
             K::Disk { path } => {
                 f.choice = SourceChoice::Disk;
                 f.path = path.clone().unwrap_or_default();
@@ -1536,6 +1546,8 @@ impl SourceForm {
             },
             SourceChoice::Cpu => K::Cpu,
             SourceChoice::Memory => K::Memory,
+            SourceChoice::Gpu => K::Gpu,
+            SourceChoice::GpuMemory => K::GpuMemory,
             SourceChoice::Disk => K::Disk {
                 path: opt(&self.path),
             },

@@ -2481,6 +2481,8 @@ impl App {
                                     crate::form::SourceChoice::Clock => "clock",
                                     crate::form::SourceChoice::Cpu => "cpu",
                                     crate::form::SourceChoice::Memory => "memory",
+                                    crate::form::SourceChoice::Gpu => "gpu",
+                                    crate::form::SourceChoice::GpuMemory => "vram",
                                     crate::form::SourceChoice::Disk => "disk",
                                 }
                             );

@@ -49,6 +49,9 @@ crates/sd-daemon/     streamdeckd: device threads, tokio + axum LAN state API,
                       localhost IPC, press actions, live-state persistence
 crates/sd-focus/      which app has the focus (Win32 / X11), for switching profiles by
                       app; type-check its Windows half with --target x86_64-pc-windows-msvc
+crates/sd-gpu/        GPU load and video memory for the gpu sources: PDH counters + DXGI
+                      on Windows (type-check with --target x86_64-pc-windows-msvc),
+                      amdgpu sysfs or nvidia-smi on Linux; `--example gpu` prints readings
 crates/sd-client/     small LAN API client (push-tile, herdr bridge); no device
                       or image code, so pushers build fast
 crates/sd-gui/        streamdeck-ui: iced. app.rs (state, messages, update) and app/:
@@ -209,6 +212,10 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   console window) are untested, and there a timeout kills only the program,
   not what it started (no job object yet); the Linux path is covered by
   tests, including the process-group kill.
+- GPU sources: the Windows counters were checked by hand against nvidia-smi
+  (same figures, 2026-12-07) but `sd-gpu` itself hasn't run on Windows yet;
+  the amdgpu and nvidia-smi paths on Linux are tested on canned files and
+  output only, never on a real card.
 - Switching profiles by app: the logic is tested (SimulateFocus), but the
   focus watcher itself (`sd-focus`) has never run on a real desktop, Windows
   or X11.

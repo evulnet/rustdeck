@@ -4418,6 +4418,7 @@ dependencies = [
  "rustls-pki-types",
  "sd-config",
  "sd-focus",
+ "sd-gpu",
  "sd-hw",
  "sd-proto",
  "sd-render",
@@ -4438,6 +4439,14 @@ dependencies = [
  "sd-proto",
  "windows-sys 0.61.2",
  "x11rb",
+]
+
+[[package]]
+name = "sd-gpu"
+version = "1.0.0-rc1"
+dependencies = [
+ "tempfile",
+ "windows 0.62.2",
 ]
 
 [[package]]

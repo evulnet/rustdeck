@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **GPU sources**: *GPU use* (`type = "gpu"`, `source add --gpu`) and *GPU
+  memory use* (`type = "gpu_memory"`, `--gpu-memory`), with the meter look,
+  titles GPU and VRAM. Windows reads the performance counters Task Manager
+  uses (any vendor) and DXGI for the card's size; Linux reads amdgpu's sysfs
+  files or runs `nvidia-smi`. With several cards, the one with the most video
+  memory. New crate `sd-gpu`.
 - **Slice one picture across several keys** (GUI → Slice image). Drag out a
   block of keys, choose a still image, and crop it with a box locked to the
   block's shape; each key gets its part as an ordinary image key with a

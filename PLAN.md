@@ -418,6 +418,10 @@ what you see is what the daemon has.
   on the Looks tab's preview), profiles that switch on app focus (done:
   `[focus]` rules, the `sd-focus` crate; Windows and X11), opt-in TLS for the
   LAN API; then cut v1.0.
+- **GPU sources** (Nick, 2026-12-07): `gpu` (busiest engine %, as Task
+  Manager) and `gpu_memory`, in a new pure-Rust crate `sd-gpu`: PDH counters
+  and DXGI on Windows (the `windows` crate, already in the tree via sysinfo),
+  amdgpu sysfs or `nvidia-smi` on Linux, nothing on macOS yet.
 - **Image slicing** (Nick, 2026-12-07, during the rc): a Slice image tab spreads
   one still picture over a rectangle of keys. Each key gets an ordinary
   `visual` tile with its own `crop` of the same asset (no new format, no

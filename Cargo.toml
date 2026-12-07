@@ -10,6 +10,7 @@ members = [
     "crates/sd-cli",
     "crates/sd-client",
     "crates/sd-focus",
+    "crates/sd-gpu",
     "crates/rustdeck-herdr",
     "crates/rustdeck-tray",
 ]
@@ -24,6 +25,7 @@ sd-proto = { path = "crates/sd-proto" }
 sd-config = { path = "crates/sd-config" }
 sd-client = { path = "crates/sd-client" }
 sd-focus = { path = "crates/sd-focus" }
+sd-gpu = { path = "crates/sd-gpu" }
 sd-render = { path = "crates/sd-render" }
 sd-hw = { path = "crates/sd-hw", default-features = false }
 serde = { version = "1", features = ["derive"] }

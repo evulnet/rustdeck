@@ -1,5 +1,5 @@
 //! Built-in data sources: the daemon itself feeds a live tile, by polling a
-//! URL or reading the clock or this machine's CPU, memory or disk. Configured
+//! URL or reading the clock or this machine's CPU, memory, GPU or disk. Configured
 //! locally only (settings / IPC), never over the LAN API: a source makes the
 //! daemon send requests, so a token holder mustn't be able to add one.
 
@@ -34,11 +34,12 @@ pub struct Source {
     pub tile: TileId,
     #[serde(flatten)]
     pub kind: SourceKind,
-    /// The key's title. Default: "CPU", "RAM", "Disk"; for a clock, the time;
+    /// The key's title. Default: "CPU", "RAM", "GPU", "VRAM", "Disk"; for a clock, the time;
     /// for HTTP, none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Seconds between readings. Default: HTTP 60, CPU 2, memory 5, disk 60.
+    /// Seconds between readings. Default: HTTP 60, CPU 2, memory 5, GPU 2,
+    /// GPU memory 5, disk 60.
     /// A clock ticks every second and ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub every_secs: Option<u32>,
@@ -99,6 +100,12 @@ pub enum SourceKind {
     Cpu,
     /// Memory in use; the value is the percentage.
     Memory,
+    /// How busy the GPU is (the busiest engine, as Task Manager shows it);
+    /// the value is the percentage. With several, the one with the most
+    /// video memory.
+    Gpu,
+    /// The GPU's video memory in use; the value is the percentage.
+    GpuMemory,
     /// The disk holding `path` (default: the system drive / root); the value
     /// is the percentage **free**, the bar shows how full it is.
     Disk {
@@ -108,7 +115,8 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    /// A short name for lists: "http", "clock", "cpu", "memory", "disk".
+    /// A short name for lists: "http", "clock", "cpu", "memory", "gpu",
+    /// "gpu_memory", "disk".
     pub fn name(&self) -> &'static str {
         match self {
             SourceKind::Http { .. } => "http",
@@ -116,6 +124,8 @@ impl SourceKind {
             SourceKind::Clock { .. } => "clock",
             SourceKind::Cpu => "cpu",
             SourceKind::Memory => "memory",
+            SourceKind::Gpu => "gpu",
+            SourceKind::GpuMemory => "gpu_memory",
             SourceKind::Disk { .. } => "disk",
         }
     }
@@ -123,7 +133,9 @@ impl SourceKind {
     /// The library look a tile fed by this source gets unless it picks one.
     pub fn default_look(&self) -> Option<&'static str> {
         match self {
-            SourceKind::Cpu | SourceKind::Memory => Some("meter"),
+            SourceKind::Cpu | SourceKind::Memory | SourceKind::Gpu | SourceKind::GpuMemory => {
+                Some("meter")
+            }
             SourceKind::Disk { .. } => Some("disk"),
             SourceKind::Clock { .. } => Some("clock"),
             SourceKind::Http { .. } | SourceKind::Command { .. } => None,
@@ -174,6 +186,8 @@ impl Source {
             SourceKind::Clock { .. } => 1,
             SourceKind::Cpu => 2,
             SourceKind::Memory => 5,
+            SourceKind::Gpu => 2,
+            SourceKind::GpuMemory => 5,
             SourceKind::Disk { .. } => 60,
         })
     }
@@ -322,7 +336,11 @@ impl Source {
                     return invalid("disk path must be 1..=1024 characters");
                 }
             }
-            SourceKind::Cpu | SourceKind::Memory | SourceKind::Disk { path: None } => {}
+            SourceKind::Cpu
+            | SourceKind::Memory
+            | SourceKind::Gpu
+            | SourceKind::GpuMemory
+            | SourceKind::Disk { path: None } => {}
         }
         Ok(())
     }
