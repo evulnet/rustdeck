@@ -28,6 +28,12 @@ real hardware yet.
   another machine's CPU, memory and disk use with the same values as the
   built-in sources, so they look and colour the same; run from cron, a
   systemd timer or Task Scheduler.
+- `integrations/gpu`: `gpu.sh` pushes an NVIDIA machine's GPU load and memory
+  (from `nvidia-smi`) with the built-in GPU sources' values, including boards
+  that share the system's memory, like the DGX Spark.
+- `integrations/vllm`: `vllm.sh` pushes a vLLM server's tokens per second,
+  requests running and waiting, and KV-cache use, from its `/metrics`, with a
+  look that graphs tok/s.
 - A template for your own project's key (`integrations/template`): point a
   coding agent in that project at its `AGENTS.md` and it builds the
   integration, testing against a stand-in daemon that checks pushes like the
