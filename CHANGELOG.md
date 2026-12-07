@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **New: sleep.** After 2 hours without a key press (Settings → Idle → Sleep
+  after; `streamdeck-cli idle --sleep-after SECS`, or `--never-sleep`) a deck's
+  screen turns off and its animations pause. The first press only wakes it.
+  Sleep is never sooner than dimming: the GUI offers only longer times, and the
+  daemon rejects shorter ones. Note this is on by default, also for an upgraded
+  install.
+
 ## 1.0.2 (2026-12-07)
 
 - Fix: a disk source for a bare drive letter (`path = "f:"`) showed "no such

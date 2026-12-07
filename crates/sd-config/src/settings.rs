@@ -9,16 +9,24 @@ use crate::{ConfigError, Result};
 
 pub fn load(path: &Path) -> Result<DaemonSettings> {
     match std::fs::read_to_string(path) {
-        Ok(t) => {
-            toml::from_str(&t).map_err(|e| ConfigError::Parse(format!("{}: {e}", path.display())))
-        }
+        Ok(t) => toml::from_str::<DaemonSettings>(&t)
+            .map(|mut s| {
+                s.idle = s.idle.normalized();
+                s
+            })
+            .map_err(|e| ConfigError::Parse(format!("{}: {e}", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DaemonSettings::default()),
         Err(e) => Err(e.into()),
     }
 }
 
 pub fn parse(text: &str) -> Result<DaemonSettings> {
-    toml::from_str(text).map_err(|e| ConfigError::Parse(format!("settings: {e}")))
+    toml::from_str::<DaemonSettings>(text)
+        .map(|mut s| {
+            s.idle = s.idle.normalized();
+            s
+        })
+        .map_err(|e| ConfigError::Parse(format!("settings: {e}")))
 }
 
 pub fn save(path: &Path, s: &DaemonSettings) -> Result<()> {

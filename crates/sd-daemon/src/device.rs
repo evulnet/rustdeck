@@ -26,6 +26,10 @@ pub enum Command {
         resume: bool,
     },
     Brightness(u8),
+    /// Sleep: screen off (brightness 0) and animations paused, so the deck
+    /// is dark and quiet on the bus. `Sleep(false)` resumes the animations;
+    /// the brightness comes back with its own command.
+    Sleep(bool),
     Shutdown,
 }
 
@@ -298,6 +302,7 @@ fn run_connected(
         status,
     });
     let mut anims: Vec<Option<Anim>> = (0..kind.key_count()).map(|_| None).collect();
+    let mut asleep = false;
     let lost = |e: sd_hw::deck::DeckError| Exit::Lost(e.to_string());
     let mut last_tick = std::time::SystemTime::now();
     loop {
@@ -331,6 +336,20 @@ fn run_connected(
                         return lost(e);
                     }
                 }
+                Ok(Command::Sleep(true)) => {
+                    if let Err(e) = deck.set_brightness(0) {
+                        return lost(e);
+                    }
+                    asleep = true;
+                }
+                Ok(Command::Sleep(false)) => {
+                    asleep = false;
+                    // Carry on from where each animation stopped, not in a rush.
+                    let now = Instant::now();
+                    for a in anims.iter_mut().flatten() {
+                        a.due = now;
+                    }
+                }
                 Ok(Command::SetKey {
                     key,
                     frames,
@@ -354,7 +373,10 @@ fn run_connected(
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
-        // 3. Animation frames that are due.
+        // 3. Animation frames that are due (none while asleep).
+        if asleep {
+            continue;
+        }
         let now = Instant::now();
         for (key, slot) in anims.iter_mut().enumerate() {
             let Some(a) = slot else { continue };

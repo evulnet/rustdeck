@@ -428,7 +428,7 @@ pub struct DaemonSettings {
     pub focus: crate::focus::FocusSettings,
 }
 
-/// Dim decks nobody has pressed for a while.
+/// Dim decks nobody has pressed for a while, and later put them to sleep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdleSettings {
     /// Dim a deck after this many seconds without a key press; `None` = never.
@@ -437,10 +437,19 @@ pub struct IdleSettings {
     /// Brightness (percent) while dimmed.
     #[serde(default = "default_dim_to")]
     pub dim_to: u8,
+    /// Put a deck to sleep (screen off, animations paused) after this many
+    /// seconds without a key press; 0 = never. At least `dim_after_secs`.
+    /// Default: 2 hours.
+    #[serde(default = "default_sleep_after")]
+    pub sleep_after_secs: u32,
 }
 
 fn default_dim_to() -> u8 {
     10
+}
+
+fn default_sleep_after() -> u32 {
+    DEFAULT_SLEEP_AFTER_SECS
 }
 
 impl Default for IdleSettings {
@@ -448,12 +457,15 @@ impl Default for IdleSettings {
         IdleSettings {
             dim_after_secs: None,
             dim_to: default_dim_to(),
+            sleep_after_secs: default_sleep_after(),
         }
     }
 }
 
 pub const MIN_DIM_AFTER_SECS: u32 = 5;
 pub const MAX_DIM_AFTER_SECS: u32 = 86_400;
+pub const DEFAULT_SLEEP_AFTER_SECS: u32 = 7_200;
+pub const MAX_SLEEP_AFTER_SECS: u32 = 7 * 86_400;
 
 impl IdleSettings {
     /// These settings with `dim_after_secs` = `after`, if valid.
@@ -463,6 +475,11 @@ impl IdleSettings {
             ..self
         };
         s.validate().map(|_| s)
+    }
+
+    /// Whether decks go to sleep at all.
+    pub fn sleeps(&self) -> Option<u32> {
+        (self.sleep_after_secs > 0).then_some(self.sleep_after_secs)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -477,7 +494,34 @@ impl IdleSettings {
         if self.dim_to > 100 {
             return Err("dim to: 0..=100 %".into());
         }
+        if let Some(s) = self.sleeps() {
+            if !(MIN_DIM_AFTER_SECS..=MAX_SLEEP_AFTER_SECS).contains(&s) {
+                return Err(format!(
+                    "sleep after: {MIN_DIM_AFTER_SECS} s to {} days, or never",
+                    MAX_SLEEP_AFTER_SECS / 86_400
+                ));
+            }
+            if let Some(d) = self.dim_after_secs {
+                if s < d {
+                    return Err(format!(
+                        "sleep after ({s} s) can't be sooner than dim after ({d} s): \
+                         make it longer, or never"
+                    ));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// These settings with sleep no sooner than dimming: a settings file from
+    /// before sleep existed (default 2 h) may dim later than that.
+    pub fn normalized(mut self) -> IdleSettings {
+        if let (Some(s), Some(d)) = (self.sleeps(), self.dim_after_secs) {
+            if s < d {
+                self.sleep_after_secs = d;
+            }
+        }
+        self
     }
 }
 
@@ -668,6 +712,36 @@ mod tests {
             serde_json::to_string(&e).unwrap(),
             r#"{"type":"error","message":"x"}"#
         );
+    }
+
+    #[test]
+    fn sleep_defaults_to_two_hours_and_never_comes_before_dimming() {
+        let i = IdleSettings::default();
+        assert_eq!(i.sleeps(), Some(7_200));
+        assert!(i.validate().is_ok());
+        let dims_at = |d: u32, s: u32| IdleSettings {
+            dim_after_secs: Some(d),
+            sleep_after_secs: s,
+            ..IdleSettings::default()
+        };
+        assert!(dims_at(3600, 7200).validate().is_ok());
+        assert!(
+            dims_at(3600, 3600).validate().is_ok(),
+            "the same time: straight to sleep"
+        );
+        assert!(dims_at(3600, 1800).validate().is_err());
+        assert!(dims_at(86_400, 0).validate().is_ok(), "never sleeps");
+        assert!(dims_at(60, MAX_SLEEP_AFTER_SECS + 1).validate().is_err());
+        // An old settings file (no sleep) that dims after 3 h: sleep moves to 3 h.
+        let old: DaemonSettings = toml::from_str("[idle]\ndim_after_secs = 10800\n").unwrap();
+        assert_eq!(old.idle.sleep_after_secs, 7_200, "the default");
+        assert_eq!(old.idle.normalized().sleep_after_secs, 10_800);
+        assert!(old.idle.normalized().validate().is_ok());
+        // Never survives a round trip (it isn't the default).
+        let mut s = DaemonSettings::default();
+        s.idle.sleep_after_secs = 0;
+        let back: DaemonSettings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.idle.sleeps(), None);
     }
 
     #[test]

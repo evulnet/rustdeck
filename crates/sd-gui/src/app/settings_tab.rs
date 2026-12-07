@@ -300,7 +300,26 @@ impl App {
                     .align_y(Alignment::Center)
                     .into(),
                 ))
-                .push(text("e.g. 5m or 1h; empty = never. After this long without a key press every deck dims; the next press only wakes it. Live pushes don't wake it.").size(12));
+                .push(text("e.g. 5m or 1h; empty = never. After this long without a key press every deck dims; the next press only wakes it. Live pushes don't wake it.").size(12))
+                .push(labeled(
+                    "Sleep after",
+                    row![
+                        pick_list(
+                            sleep_choices(
+                                crate::form::parse_duration(&self.idle_after)
+                                    .unwrap_or(s.idle.dim_after_secs),
+                                s.idle.sleep_after_secs,
+                            ),
+                            Some(SleepChoice(s.idle.sleep_after_secs)),
+                            Message::SleepAfter,
+                        ),
+                        button("Save").on_press(Message::SaveSettings),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ))
+                .push(text("Asleep, a deck's screen is off and its animations pause; the next press only wakes it. Never sooner than it dims.").size(12));
         }
         if let Some(s) = &self.settings {
             c = c.push(self.view_focus(s));
@@ -546,5 +565,55 @@ impl App {
             .align_y(Alignment::Center),
         )
         .into()
+    }
+}
+
+/// A "Sleep after" choice: seconds, 0 = never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SleepChoice(pub u32);
+
+impl std::fmt::Display for SleepChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            0 => f.write_str("Never"),
+            s => f.write_str(&crate::form::format_duration(s)),
+        }
+    }
+}
+
+/// What "Sleep after" offers: times no sooner than `dim` (the deck dims
+/// first), the current one if it's in range, and Never.
+pub fn sleep_choices(dim: Option<u32>, current: u32) -> Vec<SleepChoice> {
+    let floor = dim.unwrap_or(0);
+    let mut v: Vec<u32> = [
+        900, 1800, 3600, 7200, 14_400, 28_800, 43_200, 86_400, 172_800, 604_800,
+    ]
+    .into_iter()
+    .chain((current > 0).then_some(current))
+    .chain(dim)
+    .filter(|&s| s >= floor && s <= sd_proto::ipc::MAX_SLEEP_AFTER_SECS)
+    .collect();
+    v.sort_unstable();
+    v.dedup();
+    v.into_iter().chain([0]).map(SleepChoice).collect()
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::{sleep_choices, SleepChoice};
+
+    #[test]
+    fn sleep_choices_start_at_the_dim_time_and_end_with_never() {
+        let secs = |v: Vec<SleepChoice>| v.into_iter().map(|c| c.0).collect::<Vec<_>>();
+        let c = secs(sleep_choices(Some(3600), 7200));
+        assert_eq!(c.first(), Some(&3600), "no sooner than dimming");
+        assert!(c.contains(&7200));
+        assert!(!c.contains(&1800));
+        assert_eq!(c.last(), Some(&0), "Never");
+        // An odd current value stays selectable; no dimming offers everything.
+        let c = secs(sleep_choices(None, 5400));
+        assert!(c.contains(&5400) && c.contains(&900));
+        assert_eq!(SleepChoice(0).to_string(), "Never");
+        assert_eq!(SleepChoice(7200).to_string(), "2h");
     }
 }
