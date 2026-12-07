@@ -1,7 +1,12 @@
 //! Print this machine's GPU readings once a second, five times:
-//! `cargo run -p sd-gpu --example gpu`.
+//! `cargo run -p sd-gpu --example gpu` (`-- --diagnose`: what the Windows
+//! counters see).
 
 fn main() {
+    if std::env::args().any(|a| a == "--diagnose") {
+        print!("{}", sd_gpu::diagnose());
+        return;
+    }
     let mut gpu = match sd_gpu::Gpu::open() {
         Ok(g) => g,
         Err(e) => {

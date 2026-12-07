@@ -212,10 +212,11 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   console window) are untested, and there a timeout kills only the program,
   not what it started (no job object yet); the Linux path is covered by
   tests, including the process-group kill.
-- GPU sources: the Windows counters were checked by hand against nvidia-smi
-  (same figures, 2026-12-07) but `sd-gpu` itself hasn't run on Windows yet;
-  the amdgpu and nvidia-smi paths on Linux are tested on canned files and
-  output only, never on a real card.
+- GPU sources: `sd-gpu` matches nvidia-smi on Nick's RTX 5070 Ti (Windows 11,
+  2026-12-07; `--example gpu`). There DXGI's LUID for the card isn't the one
+  the counters use, hence `pick_luid`'s fallback; `-- --diagnose` shows what
+  the counters see. Other vendors on Windows, and the amdgpu and nvidia-smi
+  paths on Linux, are tested on canned files and output only.
 - Switching profiles by app: the logic is tested (SimulateFocus), but the
   focus watcher itself (`sd-focus`) has never run on a real desktop, Windows
   or X11.

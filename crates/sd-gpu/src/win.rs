@@ -12,13 +12,16 @@ use windows::Win32::System::Performance::{
     PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PDH_NO_DATA,
 };
 
-use crate::{adapter_used, engine_busy, luid_tag, GpuReading};
+use crate::{adapter_used, engine_busy, luid_tag, pick_luid, GpuReading};
 
 pub struct Counters {
     query: PDH_HQUERY,
     engine: PDH_HCOUNTER,
     memory: PDH_HCOUNTER,
+    /// DXGI's LUID for the card.
     luid: String,
+    /// The counters' LUID for it, once found (see [`pick_luid`]).
+    found: Option<String>,
     name: String,
     total: u64,
 }
@@ -50,6 +53,7 @@ impl Counters {
             engine: PDH_HCOUNTER::default(),
             memory: PDH_HCOUNTER::default(),
             luid,
+            found: None,
             name,
             total,
         };
@@ -87,10 +91,14 @@ impl Counters {
         )?;
         let engines = samples(self.engine)?;
         let memory = samples(self.memory).unwrap_or_default();
+        if self.found.is_none() {
+            self.found = pick_luid(&memory, &self.luid);
+        }
+        let luid = self.found.as_deref().unwrap_or(&self.luid);
         Ok(GpuReading {
             name: self.name.clone(),
-            busy: Some(engine_busy(&engines, &self.luid)),
-            used: adapter_used(&memory, &self.luid),
+            busy: Some(engine_busy(&engines, luid)),
+            used: adapter_used(&memory, luid),
             total: (self.total > 0).then_some(self.total),
         })
     }
@@ -178,4 +186,43 @@ fn biggest_adapter() -> Result<(String, u64, String), String> {
         }
     }
     best.ok_or_else(|| "no GPU found".into())
+}
+
+/// What the counters see, for `--example gpu -- --diagnose`.
+pub fn diagnose() -> String {
+    let mut out = String::new();
+    match biggest_adapter() {
+        Ok((name, total, luid)) => out += &format!("adapter: {name}, {total} bytes, {luid}\n"),
+        Err(e) => out += &format!("adapter: {e}\n"),
+    }
+    let mut c = match Counters::open() {
+        Ok(c) => c,
+        Err(e) => return out + &format!("counters: {e}\n"),
+    };
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // SAFETY: a live query.
+    let status = unsafe { PdhCollectQueryData(c.query) };
+    out += &format!("collect: 0x{status:08x}\n");
+    for (what, counter) in [("engine", c.engine), ("memory", c.memory)] {
+        let (mut size, mut count) = (0u32, 0u32);
+        // SAFETY: size query only.
+        let st = unsafe {
+            PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None)
+        };
+        out += &format!("{what}: size query 0x{st:08x}, {size} bytes, {count} items\n");
+        match samples(counter) {
+            Ok(v) => {
+                out += &format!("{what}: {} samples\n", v.len());
+                for (n, x) in v.iter().take(8) {
+                    out += &format!("  {n} = {x}\n");
+                }
+            }
+            Err(e) => out += &format!("{what}: {e}\n"),
+        }
+    }
+    match c.read() {
+        Ok(r) => out += &format!("reading: {r:?} (counters' adapter {:?})\n", c.found),
+        Err(e) => out += &format!("reading: {e}\n"),
+    }
+    out
 }

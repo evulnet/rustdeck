@@ -81,6 +81,15 @@ impl Gpu {
     }
 }
 
+/// What the Windows counters see (adapter, LUID, instances), for bug
+/// reports: `cargo run -p sd-gpu --example gpu -- --diagnose`.
+pub fn diagnose() -> String {
+    #[cfg(windows)]
+    return win::diagnose();
+    #[allow(unreachable_code)]
+    String::from("only Windows has counters to diagnose")
+}
+
 // ---------- Windows counters: the pure parts ----------
 
 /// The adapter part of a counter instance name, in the form Windows writes
@@ -107,6 +116,38 @@ pub fn engine_busy(samples: &[(String, f64)], luid: &str) -> f32 {
         *by_type.entry(kind).or_default() += v.max(0.0);
     }
     by_type.values().copied().fold(0.0, f64::max).min(100.0) as f32
+}
+
+/// The adapter part of a counter instance name (`luid_0x…_0x…`), lower case.
+pub fn luid_of(instance: &str) -> Option<String> {
+    let lower = instance.to_ascii_lowercase();
+    let at = lower.find("luid_0x")?;
+    let tag = lower.get(at..at + 26)?;
+    (tag.as_bytes()[15..17] == *b"_0"
+        && tag[7..15]
+            .bytes()
+            .chain(tag[18..].bytes())
+            .all(|b| b.is_ascii_hexdigit()))
+    .then(|| tag.to_string())
+}
+
+/// Which adapter's counters to read: `want` (DXGI's LUID) when the counters
+/// know it. DXGI and the counters can disagree (seen with virtual display
+/// adapters installed), so else the adapter with the most video memory in
+/// use, from `GPU Adapter Memory` samples.
+pub fn pick_luid(memory: &[(String, f64)], want: &str) -> Option<String> {
+    if memory
+        .iter()
+        .any(|(n, _)| n.to_ascii_lowercase().contains(want))
+    {
+        return Some(want.to_string());
+    }
+    memory
+        .iter()
+        .filter(|(_, v)| v.is_finite())
+        .filter_map(|(n, v)| Some((luid_of(n)?, *v)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(l, _)| l)
 }
 
 /// Bytes in use on one adapter, from `GPU Adapter Memory(*)\Dedicated Usage`.
@@ -285,6 +326,33 @@ mod tests {
         ];
         assert_eq!(engine_busy(&hot, &luid), 100.0, "capped");
         assert_eq!(engine_busy(&[], &luid), 0.0);
+    }
+
+    #[test]
+    fn the_counters_adapter_is_dxgis_or_the_busiest() {
+        let mem = vec![
+            (
+                "luid_0x00000000_0x0000C83C_phys_0".to_string(),
+                2_088_808_448.0,
+            ),
+            ("luid_0x00000000_0x0000ED91_phys_0".to_string(), 0.0),
+        ];
+        assert_eq!(
+            luid_of("pid_10920_luid_0x00000000_0x0000C83C_phys_0_eng_0_engtype_3D").as_deref(),
+            Some("luid_0x00000000_0x0000c83c")
+        );
+        assert_eq!(luid_of("luid_0x0000"), None);
+        assert_eq!(luid_of("luid_0xzzzzzzzz_0x00000000"), None);
+        // DXGI's LUID, when the counters have it.
+        let ed91 = luid_tag(0, 0xed91);
+        assert_eq!(pick_luid(&mem, &ed91), Some(ed91));
+        // Not there (as on a machine with virtual display adapters): the
+        // adapter using the most memory.
+        assert_eq!(
+            pick_luid(&mem, &luid_tag(0, 0x1f4f8)).as_deref(),
+            Some("luid_0x00000000_0x0000c83c")
+        );
+        assert_eq!(pick_luid(&[], "luid_0x00000000_0x00000001"), None);
     }
 
     #[test]
