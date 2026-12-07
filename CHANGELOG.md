@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **New integrations:** `integrations/gpu/gpu.sh` pushes an NVIDIA machine's
+  GPU load and memory with the same values and text as the built-in GPU
+  sources. On boards that share the system's memory (DGX Spark / GB10), the
+  memory is what the GPU's processes hold, out of the machine's.
+  `integrations/vllm/vllm.sh` pushes a vLLM server's tokens per second (prompt
+  too), requests running and waiting, and KV-cache use, from its `/metrics`;
+  `llm.toml` is a look that graphs tok/s.
+
 ## 1.0.1 (2026-12-07)
 
 - **Fix: an animated key glitching between frames.** When a deck's serial

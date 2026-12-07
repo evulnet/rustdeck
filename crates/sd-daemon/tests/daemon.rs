@@ -1996,3 +1996,251 @@ async fn the_sysmon_script_pushes_what_the_builtin_sources_do() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("scope"), "{err}");
 }
+
+/// A directory holding fake programs (`name` → shell script), to put first
+/// on PATH.
+#[cfg(unix)]
+fn fake_bin(dir: &std::path::Path, progs: &[(&str, &str)]) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, script) in progs {
+        let p = bin.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    path
+}
+
+/// The tiles a script printed with `--print`: (tile id, state).
+#[cfg(unix)]
+fn printed(out: &std::process::Output) -> Vec<(String, TileState)> {
+    assert!(
+        out.status.success(),
+        "script failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| {
+            let (id, body) = l.split_once(' ').unwrap();
+            let st: TileState =
+                serde_json::from_str(body).unwrap_or_else(|e| panic!("{id}: {e}: {body}"));
+            st.validate().unwrap_or_else(|e| panic!("{id}: {e}"));
+            (id.to_string(), st)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_gpu_script_shows_what_the_builtin_gpu_sources_do() {
+    use sd_daemon::sources::{system_state, Reading};
+    let builtin = |kind: sd_proto::SourceKind, r: Reading| {
+        let s = sd_proto::Source {
+            tile: TileId::new("x").unwrap(),
+            kind,
+            title: None,
+            every_secs: None,
+        };
+        system_state(&s, r)
+    };
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/gpu/gpu.sh");
+    let run = |cards: &str, apps: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = format!(
+            "case \"$*\" in\n*--query-gpu*) printf '%s\\n' '{cards}' ;;\n*--query-compute-apps*) printf '%s\\n' '{apps}' ;;\nesac\n"
+        );
+        let path = fake_bin(dir.path(), &[("nvidia-smi", &fake)]);
+        let out = std::process::Command::new("sh")
+            .arg(&script)
+            .arg("--print")
+            .env("PATH", path)
+            .env("GPU_PREFIX", "gpu.test")
+            .output()
+            .unwrap();
+        printed(&out)
+    };
+    let same = |got: &TileState, want: &TileState, what: &str| {
+        assert_eq!(got.title, want.title, "{what}: title");
+        assert_eq!(got.value, want.value, "{what}: value");
+        assert_eq!(got.lines, want.lines, "{what}: lines");
+        assert_eq!(got.fields, want.fields, "{what}: fields");
+        let (g, w) = (got.progress.unwrap(), want.progress.unwrap());
+        assert!((g - w).abs() < 0.006, "{what}: progress {g} vs {w}");
+    };
+    let mib = 1u64 << 20;
+    // A 16 GB card (it reports 16303 MiB), and a second one.
+    let tiles = run(
+        "GPU-a, 37, 15927, 16303, Test RTX\nGPU-b, 5, 512, 8192, Small Card",
+        "",
+    );
+    let ids: Vec<_> = tiles.iter().map(|(i, _)| i.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "gpu.test.gpu",
+            "gpu.test.vram",
+            "gpu.test.gpu-1",
+            "gpu.test.vram-1"
+        ]
+    );
+    let gpu = |p: f32, n: &str| {
+        builtin(
+            sd_proto::SourceKind::Gpu,
+            Reading::Gpu {
+                percent: p,
+                name: n.into(),
+            },
+        )
+    };
+    let vram = |used: u64, total: u64, n: &str| {
+        builtin(
+            sd_proto::SourceKind::GpuMemory,
+            Reading::GpuMemory {
+                used,
+                total,
+                name: n.into(),
+            },
+        )
+    };
+    same(&tiles[0].1, &gpu(37.0, "Test RTX"), "gpu");
+    same(
+        &tiles[1].1,
+        &vram(15927 * mib, 16303 * mib, "Test RTX"),
+        "vram",
+    );
+    assert_eq!(tiles[1].1.lines[1].text, "16 GB of 16 GB");
+    same(&tiles[2].1, &gpu(5.0, "Small Card"), "gpu-1");
+    same(
+        &tiles[3].1,
+        &vram(512 * mib, 8192 * mib, "Small Card"),
+        "vram-1",
+    );
+    // A board sharing the system's memory (GB10): no memory of its own, so
+    // its processes' share of the machine's.
+    let tiles = run(
+        "GPU-u, 12, [N/A], [N/A], NVIDIA GB10",
+        "GPU-u, 94352\nGPU-other, 999\nGPU-u, 1000",
+    );
+    let total = std::fs::read_to_string("/proc/meminfo")
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .map(|v| v.trim().trim_end_matches(" kB").parse::<u64>().unwrap() * 1024)
+        .unwrap();
+    same(&tiles[0].1, &gpu(12.0, "NVIDIA GB10"), "unified gpu");
+    let used = 95352 * mib;
+    same(
+        &tiles[1].1,
+        &vram(used, total, "NVIDIA GB10"),
+        "unified vram",
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_vllm_script_pushes_tokens_per_second() {
+    let h = harness().await;
+    let token = h.token("vllm", &["vllm.*"]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let tok_file = dir.path().join("vllm.token");
+    std::fs::write(&tok_file, format!("{token}\n")).unwrap();
+    // vLLM's /metrics through a fake curl: 500 more generated tokens and
+    // 2000 more prompt tokens at each reading. Everything else goes to the
+    // real curl (the push).
+    let real = String::from_utf8(
+        std::process::Command::new("sh")
+            .args(["-c", "command -v curl"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let n = dir.path().join("n");
+    let fake = format!(
+        r#"case "$*" in
+*/metrics*)
+  n=$(cat '{n}' 2>/dev/null || echo 0); echo $((n + 1)) > '{n}'
+  cat <<M
+# HELP vllm:generation_tokens_total Number of generation tokens processed.
+vllm:num_requests_running{{engine="0",model_name="test-model"}} 2.0
+vllm:num_requests_waiting{{engine="0",model_name="test-model"}} 1.0
+vllm:kv_cache_usage_perc{{engine="0",model_name="test-model"}} 0.25
+vllm:prompt_tokens_total{{engine="0",model_name="test-model"}} $((10000 + n * 2000)).0
+vllm:generation_tokens_total{{engine="0",model_name="test-model"}} $((1000 + n * 500)).0
+M
+  ;;
+*) exec {real} "$@" ;;
+esac
+"#,
+        n = n.display(),
+        real = real.trim()
+    );
+    let path = fake_bin(dir.path(), &[("curl", &fake)]);
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/vllm/vllm.sh");
+    let url = h.lan().trim_end_matches("/api/v1").to_string();
+    let out = tokio::process::Command::new("sh")
+        .arg(&script)
+        .env("PATH", &path)
+        .env("RUSTDECK_URL", &url)
+        .env("RUSTDECK_TOKEN_FILE", &tok_file)
+        .env("VLLM_URL", "http://vllm.invalid:8000")
+        .env("VLLM_TILE", "vllm.test")
+        .env("VLLM_SAMPLE", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "vllm.sh failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let core = h.running.as_ref().unwrap().daemon.clone();
+    let st = core
+        .core()
+        .live
+        .get(&TileId::new("vllm.test").unwrap())
+        .cloned()
+        .expect("vllm.test wasn't pushed");
+    let num = |k: &str| st.fields.get(k).and_then(|v| v.as_number()).unwrap();
+    // 500 tokens over the ~1 s between the readings.
+    let tok_s = num("tok_s");
+    assert!((250.0..=520.0).contains(&tok_s), "tok/s {tok_s}");
+    assert_eq!(st.value.as_ref().and_then(|v| v.as_number()), Some(tok_s));
+    assert!((4.0 * tok_s - num("prompt_tok_s")).abs() < 4.0);
+    assert_eq!(num("running"), 2.0);
+    assert_eq!(num("waiting"), 1.0);
+    assert_eq!(num("kv_cache"), 25.0);
+    assert_eq!(
+        st.fields.get("model"),
+        Some(&sd_proto::StateValue::Text("test-model".into()))
+    );
+    assert_eq!(st.lines[1].text, "2 running, 1 waiting");
+    // The look shipped beside it loads into a library as the daemon reads one.
+    let looks = dir.path().join("looks");
+    std::fs::create_dir(&looks).unwrap();
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/vllm/llm.toml"),
+        looks.join("llm.toml"),
+    )
+    .unwrap();
+    let (lib, problems) = sd_config::looks::load(&looks);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(lib.contains_key("llm"));
+    // A server that isn't vLLM: a clear error, nothing pushed.
+    let out = tokio::process::Command::new("sh")
+        .arg(&script)
+        .arg("--print")
+        .env("VLLM_URL", format!("{url}/api/v1/status"))
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("vllm:"));
+}

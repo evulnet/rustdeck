@@ -1,0 +1,27 @@
+# A look for vllm.sh's tile: tokens per second big, over a graph of the last
+# 30 readings (scaled to fit them). Copy it into the deck's looks folder as
+# llm.toml (Windows: %APPDATA%\rustdeck\looks, Linux: ~/.config/rustdeck/looks)
+# and restart rustdeck, or paste the elements into the GUI's Looks tab.
+colors = { accent = "#40c070" }
+
+[[elements]]
+type = "text"
+text = "{title}"
+y = 4
+size = 14
+
+[[elements]]
+type = "text"
+text = "{tok_s:.0} tok/s"
+y = 22
+size = 18
+color = "accent"
+
+[[elements]]
+type = "graph"
+value = "tok_s"
+min = 0
+points = 30
+y = 50
+height = 46
+color = "accent"

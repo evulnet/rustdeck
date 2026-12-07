@@ -63,6 +63,10 @@ crates/rustdeck-herdr/ herdr bridge: example LAN client (binary rustdeck-herdr)
 integrations/herdr/   herdr plugin manifest, build.sh / build.ps1, README
 integrations/sysmon/  sysmon.sh / sysmon.ps1: push another machine's CPU/memory/disk with the
                       built-in sources' field names (keep them in step with sources.rs)
+integrations/gpu/     gpu.sh: push an NVIDIA machine's GPU load/memory (nvidia-smi; unified-memory
+                      boards like GB10 too) with the built-in GPU sources' fields and text
+integrations/vllm/    vllm.sh: push a vLLM server's tok/s, running/waiting, KV cache from /metrics;
+                      llm.toml, a look graphing tok/s
 integrations/template/ AGENTS.md brief + examples for other projects' integrations
                       (an API contract: keep it in step with sd-proto and lan.rs)
 udev/                 70-streamdeck.rules (uaccess; must sort before 73-seat-late)
@@ -214,6 +218,9 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   upgrading and uninstalling it on a real machine, and the winget inno manifest,
   are untried. The tray's check for Elgato's app (a process named
   `StreamDeck.exe`) hasn't seen the real app: Nick's PC doesn't have it.
+- `integrations/gpu` and `integrations/vllm`: run on a DGX Spark (GB10, vLLM,
+  2026-12-07); tok/s matched a test request. Discrete cards and several GPUs
+  are tested on a fake `nvidia-smi` only.
 - `integrations/sysmon/sysmon.ps1`: readings verified with `-Print` on
   Windows 11 (Windows PowerShell 5.1, 2026-12-06); an actual push from
   Windows hasn't been tried. `sysmon.sh` is covered by a daemon test.
