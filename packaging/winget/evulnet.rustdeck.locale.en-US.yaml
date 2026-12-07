@@ -15,7 +15,7 @@ Description: |-
   animated GIFs and press actions on keys, plus a token-authenticated LAN API so
   other machines (a NAS, a backup job, a build agent) can put live status on a key.
   The network can only change what a key shows; only a physical press runs anything.
-  Run rustdeck-tray, then right-click its icon and tick Start at login.
+  After installing, open rustdeck from the Start menu; it starts at sign-in from then on.
 Moniker: rustdeck
 Tags:
   - stream-deck
