@@ -1999,6 +1999,7 @@ async fn the_sysmon_script_pushes_what_the_builtin_sources_do() {
 
 /// A directory holding fake programs (`name` → shell script), to put first
 /// on PATH.
+#[cfg(unix)]
 fn fake_bin(dir: &std::path::Path, progs: &[(&str, &str)]) -> std::ffi::OsString {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
@@ -2015,6 +2016,7 @@ fn fake_bin(dir: &std::path::Path, progs: &[(&str, &str)]) -> std::ffi::OsString
 }
 
 /// The tiles a script printed with `--print`: (tile id, state).
+#[cfg(unix)]
 fn printed(out: &std::process::Output) -> Vec<(String, TileState)> {
     assert!(
         out.status.success(),
