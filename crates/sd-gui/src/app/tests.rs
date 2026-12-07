@@ -619,3 +619,51 @@ fn app_rules_are_edited_in_the_settings_and_start_from_the_last_app() {
     let _ = a.update(Message::FocusRemove(7));
     assert_eq!(rules(&a).len(), 1);
 }
+
+#[test]
+fn slicing_shapes_the_crop_and_asks_before_replacing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.png");
+    image::RgbaImage::from_pixel(600, 200, image::Rgba([200, 40, 40, 255]))
+        .save(&path)
+        .unwrap();
+    let mut a = app();
+    let mut p = Profile::new(sd_proto::ProfileName::default());
+    let mut used = sd_proto::Tile::visual(1);
+    used.action = Some(sd_proto::Action::Back);
+    p.set_tile(used);
+    a.profile = Some(p);
+    // Keys 0..=2 on a 5-wide deck: a 3×1 block.
+    for e in [SliceEdit::Down(0), SliceEdit::Hover(2), SliceEdit::Up] {
+        let _ = a.update(Message::Slice(e));
+    }
+    let _ = a.update(Message::Slice(SliceEdit::Picked(Some(path))));
+    let gap = sd_render::KEY_GAP;
+    let shape = |a: &App| a.slicer_crop_px(600, 200);
+    let want = sd_render::slice_aspect(3, 1, gap);
+    assert!((shape(&a) - want).abs() < 1e-3, "{} vs {want}", shape(&a));
+    // Stitched instead: exactly 3:1.
+    let _ = a.update(Message::Slice(SliceEdit::Behind(false)));
+    assert!((shape(&a) - 3.0).abs() < 1e-3);
+    assert_eq!(a.slicer_previews(), 3);
+
+    // Stored: Apply asks first, because key 1 has something on it.
+    let id = AssetId::new(format!("{}.png", "c".repeat(64))).unwrap();
+    let upload = a.slicer_upload();
+    let _ = a.update(Message::Reply(
+        Reply::SliceAsset(upload),
+        Ok(R::Asset { id: id.clone() }),
+    ));
+    let _ = a.update(Message::Slice(SliceEdit::Apply));
+    assert!(a.slicer_confirm().is_some_and(|k| k == [1]));
+    let _ = a.update(Message::Slice(SliceEdit::Replace));
+    let p = a.profile.as_ref().unwrap();
+    for k in 0..3 {
+        assert!(
+            matches!(&p.tile(k).unwrap().content, Content::Visual { image: Some(i), crop: Some(_), .. } if *i == id),
+            "key {k}"
+        );
+    }
+    assert_eq!(p.tile(1).unwrap().action, Some(sd_proto::Action::Back));
+    assert!(p.tile(3).is_none());
+}

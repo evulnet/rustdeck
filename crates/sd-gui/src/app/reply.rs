@@ -196,6 +196,7 @@ impl App {
                 }
                 return reload;
             }
+            (Reply::SliceAsset(n), R::Asset { id }) => self.slice_uploaded(n, id),
             (Reply::Uploaded(key, _), R::Asset { id }) => {
                 self.notice = None;
                 return ask(Q::GetAsset { id: id.clone() }, Reply::AssetForCrop(key, id));

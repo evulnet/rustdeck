@@ -11,8 +11,8 @@ real hardware yet.
 
 - `streamdeckd`: owns the decks, renders keys (images, labels, animated
   GIFs, live tiles), runs press actions, and serves local IPC and the LAN API.
-- `streamdeck-ui`: an iced GUI with a key grid, inspector, crop/pan dialog, GIF
-  trimming, rules editor, live-tile simulator and incoming list, tokens,
+- `streamdeck-ui`: an iced GUI with a key grid, inspector, crop/pan dialog,
+  slicing one picture across several keys, GIF trimming, rules editor, live-tile simulator and incoming list, tokens,
   brightness, profiles, decks, idle dimming, built-in sources, switching
   profiles by app, LAN settings and backup.
 - `streamdeck-cli`: `push-tile` and `remote-status` from any machine, plus
@@ -56,6 +56,10 @@ compatible with the Elgato ecosystem. What it does instead:
   HID code: no browser engine, no scripting runtime, no C HID library. On
   Windows it uses the standard HID driver, so there's no driver swap and
   Elgato's own app keeps working when rustdeck isn't running.
+- **One picture across several keys.** Drag out a block of keys, crop a
+  picture to its shape, and each key gets its part, with the strips under the
+  bars between keys left out so the deck looks like a window onto one
+  picture. The slices are ordinary image keys you can change one by one.
 - **Plain files you own.** Profiles are hand-editable TOML, images live in a
   content-addressed store, and a backup is one zip you can restore anywhere.
 - **One process owns the deck.** The daemon is the only thing that touches the
@@ -289,6 +293,47 @@ named like a built-in replaces it, and `classic` is reserved). See the top of
 Schema in [docs/schema/look.schema.json](docs/schema/look.schema.json) (a
 look file is the same shape in TOML). The push body has one too:
 [docs/schema/push.schema.json](docs/schema/push.schema.json).
+
+## One picture across several keys
+
+The **Slice image** tab spreads one picture over a block of keys:
+
+1. Drag across the keys it goes on (any rectangle: a row, a square, the whole
+   deck).
+2. Choose a still image: PNG, JPEG, SVG or a one-frame GIF. Animated GIFs
+   can't be sliced, because each key plays its own animation and they'd drift
+   apart.
+3. Crop it. The crop box is locked to the block's shape, and the preview
+   shows the keys with the gaps between them.
+4. Apply. Keys that already had something on them are listed first: their
+   picture and label are replaced, and what pressing them does stays.
+
+**The picture continues behind the gaps** (on by default): the picture is
+treated as one sheet behind the faceplate, so the strips under the bars
+between keys are hidden and straight lines stay straight from key to key.
+Untick it to stitch the slices edge to edge instead: nothing is hidden, but
+lines jump at each gap. The **Gap** slider sets how wide those bars are, in
+key widths. Its default, 0.39, is measured on an MK.2 (a 3.6 mm bar plus the
+cap's border, between 14.3 mm screens); the XL and Mini use the same value,
+unmeasured, so adjust it if the seams look off.
+
+After that, each key is an ordinary image key with a crop, and nothing ties
+the slices together: change, move or clear any of them on the Keys tab. In
+the profile they share one image:
+
+```toml
+[[tiles]]
+key = 0
+kind = "visual"
+image = "<sha256>.png"
+crop = { x = 0.0, y = 0.12, w = 0.39, h = 0.65 }
+
+[[tiles]]
+key = 1
+kind = "visual"
+image = "<sha256>.png"
+crop = { x = 0.54, y = 0.12, w = 0.39, h = 0.65 }
+```
 
 ## Several decks
 

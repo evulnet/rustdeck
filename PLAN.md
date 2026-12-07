@@ -418,6 +418,15 @@ what you see is what the daemon has.
   on the Looks tab's preview), profiles that switch on app focus (done:
   `[focus]` rules, the `sd-focus` crate; Windows and X11), opt-in TLS for the
   LAN API; then cut v1.0.
+- **Image slicing** (Nick, 2026-12-07, during the rc): a Slice image tab spreads
+  one still picture over a rectangle of keys. Each key gets an ordinary
+  `visual` tile with its own `crop` of the same asset (no new format, no
+  daemon change); the math is `sd_render::slice_crop` / `slice_aspect`. The
+  picture continues behind the gaps by default (gap 0.39 key widths, from
+  Nick's MK.2 measurements: 3.6 mm bars, ~1 mm cap border, 16.3 mm caps), or
+  is stitched edge to edge. Rectangles only, still images only (synced GIF
+  slices would need a shared animation clock). Applying replaces the
+  pictures and labels and keeps the keys' actions.
 
 ## 9. Non-goals (v1)
 

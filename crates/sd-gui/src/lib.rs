@@ -11,6 +11,7 @@ pub mod ipc;
 pub mod looks;
 pub mod picker;
 pub mod single;
+pub mod slice;
 
 pub use app::{App, DevHooks};
 

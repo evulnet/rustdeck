@@ -8,6 +8,8 @@ mod inspector;
 mod looks_tab;
 mod reply;
 mod settings_tab;
+mod slice_tab;
+pub use slice_tab::SliceEdit;
 #[cfg(test)]
 mod tests;
 
@@ -31,7 +33,7 @@ use sd_proto::{
 };
 
 use crate::anim::Anim;
-use crate::crop::{CropBox, SquareCrop};
+use crate::crop::{CropBox, FrameCrop};
 use crate::drop;
 use crate::form::{ActionChoice, CondChoice, KindChoice, PressChoice, RuleForm, TileForm};
 use crate::ipc::call;
@@ -47,6 +49,7 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STA
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Keys,
+    Slice,
     Live,
     Looks,
     Tokens,
@@ -57,6 +60,7 @@ impl Tab {
     pub fn parse(s: &str) -> Option<Tab> {
         match s {
             "keys" | "grid" => Some(Tab::Keys),
+            "slice" => Some(Tab::Slice),
             "live" => Some(Tab::Live),
             "tokens" => Some(Tab::Tokens),
             "settings" => Some(Tab::Settings),
@@ -71,15 +75,18 @@ impl Tab {
 pub struct DevHooks {
     /// `RUSTDECK_UI_SCREENSHOT=<png>`: save a screenshot after loading, then exit.
     pub screenshot: Option<PathBuf>,
-    /// `RUSTDECK_UI_TAB=keys|live|tokens|settings`.
+    /// `RUSTDECK_UI_TAB=keys|slice|live|looks|tokens|settings`.
     pub tab: Option<Tab>,
     /// `RUSTDECK_UI_KEY=<n>`: preselect a key.
     pub key: Option<u8>,
-    /// `RUSTDECK_UI_IMAGE=<file>`: import this image for the selected key (opens the crop dialog).
+    /// `RUSTDECK_UI_IMAGE=<file>`: import this image for the selected key (opens the crop
+    /// dialog), or on the Slice tab, as the picture to slice.
     pub image: Option<PathBuf>,
     /// `RUSTDECK_UI_PICKER=bg|label|sim|rule-bg:N|rule-fg:N|rule-tint:N`: open the
     /// colour picker on that field once the profile has loaded.
     pub picker: Option<ColorTarget>,
+    /// `RUSTDECK_UI_SLICE=<key>-<key>`: the Slice tab's block, by its corners.
+    pub slice: Option<(u8, u8)>,
 }
 
 impl DevHooks {
@@ -91,6 +98,10 @@ impl DevHooks {
             key: var("RUSTDECK_UI_KEY").and_then(|k| k.parse().ok()),
             image: var("RUSTDECK_UI_IMAGE").map(PathBuf::from),
             picker: var("RUSTDECK_UI_PICKER").and_then(|p| parse_picker_target(&p)),
+            slice: var("RUSTDECK_UI_SLICE").and_then(|s| {
+                let (a, b) = s.split_once('-')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            }),
         }
     }
 }
@@ -157,6 +168,8 @@ pub struct App {
     /// The multi-line action fields, per action slot.
     editors: [ActEditors; Slot::COUNT],
     crop: Option<CropDialog>,
+    /// The Slice tab.
+    slicer: slice_tab::Slicer,
     /// The colour picker, when open.
     picker: Option<Picker>,
     /// Deck names as typed in Settings, by deck id.
@@ -261,6 +274,8 @@ pub enum Reply {
     Saved(&'static str),
     Uploaded(u8, String),
     AssetForCrop(u8, AssetId),
+    /// The Slice tab's picture (by its upload number) was stored.
+    SliceAsset(u64),
     TokenCreated,
     Action,
     KeyFrames,
@@ -410,6 +425,8 @@ pub enum RuleEdit {
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
+    /// An edit on the Slice tab.
+    Slice(SliceEdit),
     Reply(Reply, Result<R, String>),
     Tab(Tab),
     SelectKey(u8),
@@ -840,14 +857,24 @@ impl App {
             backup_tokens: true,
             rule_test: String::new(),
             restore_pending: None,
+            slicer: Default::default(),
         };
         if icons_hook {
             app.icon_previews = icon_previews();
             app.icons_for = Some(IconTarget::Resting);
         }
         let mut tasks = vec![app.reload_all()];
+        if let Some((a, b)) = app.hooks.slice {
+            tasks.push(Task::done(Message::Slice(SliceEdit::Down(a))));
+            tasks.push(Task::done(Message::Slice(SliceEdit::Hover(b))));
+            tasks.push(Task::done(Message::Slice(SliceEdit::Up)));
+        }
         if let Some(p) = app.hooks.image.clone() {
-            tasks.push(Task::done(Message::Picked(Some(p))));
+            tasks.push(Task::done(if app.tab == Tab::Slice {
+                Message::Slice(SliceEdit::Picked(Some(p)))
+            } else {
+                Message::Picked(Some(p))
+            }));
         }
         (app, Task::batch(tasks))
     }
@@ -1046,6 +1073,9 @@ impl App {
             Message::SwitchProfile(_) | Message::CloseRequested(_) => true,
             // The form reloads after a move: apply or discard first.
             Message::MoveKey(..) => true,
+            // So does it after slicing (when Apply goes straight to saving).
+            Message::Slice(SliceEdit::Replace) => true,
+            Message::Slice(SliceEdit::Apply) => self.slice_saves_now(),
             _ => false,
         }
     }
@@ -1161,7 +1191,7 @@ impl App {
             .then_some(self.form.crop)
             .flatten();
         let whole = existing.is_none() && self.form.image.as_ref() == Some(&asset);
-        let crop = existing.unwrap_or_else(|| SquareCrop::full(w, h).to_crop(w, h));
+        let crop = existing.unwrap_or_else(|| FrameCrop::full(w, h, 1.0).to_crop(w, h));
         let handle = img::Handle::from_rgba(w, h, first.into_raw());
         let mut d = CropDialog {
             key,
@@ -1610,6 +1640,7 @@ impl App {
                 return iced::exit();
             }
             Message::Reply(kind, result) => return self.on_reply(kind, result),
+            Message::Slice(e) => return self.edit_slice(e),
             Message::Tab(t) => {
                 self.tab = t;
                 if t == Tab::Live {
@@ -2304,7 +2335,7 @@ impl App {
             }
             Message::CropReset => {
                 if let Some(mut d) = self.crop.take() {
-                    d.crop = SquareCrop::full(d.w, d.h).to_crop(d.w, d.h);
+                    d.crop = FrameCrop::full(d.w, d.h, 1.0).to_crop(d.w, d.h);
                     d.whole = false;
                     self.refresh_crop_preview(&mut d);
                     self.crop = Some(d);
@@ -2613,6 +2644,7 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let mut tabs = row![
             tab_button("Keys", Tab::Keys, self.tab),
+            tab_button("Slice image", Tab::Slice, self.tab),
             tab_button("Live tiles", Tab::Live, self.tab),
             tab_button("Looks", Tab::Looks, self.tab),
             tab_button("Tokens", Tab::Tokens, self.tab),
@@ -2709,6 +2741,7 @@ impl App {
                     .spacing(8)
                     .into(),
                 },
+                Tab::Slice => scrollable(self.view_slice()).height(Length::Fill).into(),
                 Tab::Live => self.view_live(),
                 Tab::Looks => self.view_looks(),
                 // Long pages: scroll rather than cut off what's below the window.

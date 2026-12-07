@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Slice one picture across several keys** (GUI → Slice image). Drag out a
+  block of keys, choose a still image, and crop it with a box locked to the
+  block's shape; each key gets its part as an ordinary image key with a
+  crop. By default the picture continues behind the gaps (the strips under
+  the bars between keys are hidden, so lines stay straight); untick that to
+  stitch the slices edge to edge. The gap is adjustable; its default (0.39 of
+  a key) is measured on an MK.2. Keys that had something keep their actions
+  and are asked about first. Animated GIFs can't be sliced.
+- The crop box takes any fixed shape, not only squares.
 - Release workflow: the winget manifests accept a pre-release version
   (`1.0.0-rc1`), which had stopped the rc1 draft release.
 

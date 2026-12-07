@@ -12,9 +12,9 @@ full workspace tests + secret scan) must be green before any push or handoff.
 Browser tier: N/A, there's no web UI. The iced GUI is covered by unit tests (form,
 crop math), daemon IPC tests, and headless screenshots under Xvfb (below);
 mouse interaction (crop drag/zoom, file drop, dragging keys on the grid, dragging
-elements on the Looks tab's preview) needs a manual check after any change to it
-(crop and file drop verified by Nick on Windows 2026-12-05; key and element
-dragging not yet).
+elements on the Looks tab's preview, dragging out a block on the Slice tab) needs a
+manual check after any change to it (crop and file drop verified by Nick on Windows
+2026-12-05; key, element and block dragging not yet).
 Hardware tier needs a physical deck: `STREAMDECK_HW_TEST=1 cargo test -p sd-hw`
 — a skip is not a pass; run it on the box that has the deck before calling
 `sd-hw` done.
@@ -52,7 +52,8 @@ crates/sd-focus/      which app has the focus (Win32 / X11), for switching profi
 crates/sd-client/     small LAN API client (push-tile, herdr bridge); no device
                       or image code, so pushers build fast
 crates/sd-gui/        streamdeck-ui: iced. app.rs (state, messages, update) and app/:
-                      inspector, looks_tab, settings_tab, reply, tests
+                      inspector, looks_tab, settings_tab, slice_tab, reply, tests;
+                      slice.rs (blocks of keys for slicing one picture)
 crates/sd-cli/        streamdeck-cli
 crates/rustdeck-tray/ Windows tray app hosting the daemon (win.rs; type-check here with
                       --target x86_64-pc-windows-msvc --no-default-features, since ring won't build)
@@ -92,9 +93,11 @@ herdr bridge. The M0 spike is still there:
 `streamdeck-ui` reads:
 
 - `RUSTDECK_UI_SCREENSHOT=<png>`: save a screenshot after loading, then exit
-- `RUSTDECK_UI_TAB=keys|live|tokens|settings`
+- `RUSTDECK_UI_TAB=keys|slice|live|looks|tokens|settings`
 - `RUSTDECK_UI_KEY=<n>`: select that key
-- `RUSTDECK_UI_IMAGE=<file>`: import it for that key (opens the crop dialog)
+- `RUSTDECK_UI_IMAGE=<file>`: import it for that key (opens the crop dialog), or
+  on the Slice tab, the picture to slice
+- `RUSTDECK_UI_SLICE=<key>-<key>`: the Slice tab's block of keys, by two corners
 - `RUSTDECK_UI_PICKER=bg|label|sim|rule-bg:N|rule-fg:N|rule-tint:N`: open the
   colour picker on that field
 - `RUSTDECK_UI_ICONS` (any value): open the icon library

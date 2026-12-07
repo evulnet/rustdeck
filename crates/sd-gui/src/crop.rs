@@ -1,8 +1,8 @@
 //! The crop/pan widget: a custom iced `Widget` (AGENTS.md: "don't fake it with
-//! buttons"). Shows the source image with a square crop window. Drag to pan,
-//! scroll to zoom. Keys are square, so the crop is too.
+//! buttons"). Shows the source image with a crop window of fixed shape (square for a
+//! key, the block's shape when slicing). Drag to pan, scroll to zoom.
 //!
-//! The math lives in [`SquareCrop`] (pure, tested); the widget only maps the
+//! The math lives in [`FrameCrop`] (pure, tested); the widget only maps the
 //! mouse to it.
 
 use iced::advanced::image::{self as adv_image, Handle};
@@ -13,65 +13,86 @@ use iced::advanced::{mouse, Clipboard, Shell};
 use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Size, Vector};
 use sd_proto::Crop;
 
-/// A square crop in source pixels: centre and side.
+/// A crop of fixed shape in source pixels: centre, width, and width over
+/// height (1 for a key; wider or taller for a block of keys).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SquareCrop {
+pub struct FrameCrop {
     pub cx: f32,
     pub cy: f32,
-    pub side: f32,
+    pub w: f32,
+    pub aspect: f32,
 }
 
 pub const MIN_SIDE_PX: f32 = 8.0;
 
-impl SquareCrop {
-    /// The largest centred square.
-    pub fn full(w: u32, h: u32) -> SquareCrop {
-        SquareCrop {
+impl FrameCrop {
+    /// The largest centred crop of that shape.
+    pub fn full(w: u32, h: u32, aspect: f32) -> FrameCrop {
+        FrameCrop {
             cx: w as f32 / 2.0,
             cy: h as f32 / 2.0,
-            side: w.min(h) as f32,
-        }
-    }
-
-    /// From a stored crop (its larger pixel extent is taken as the side).
-    pub fn from_crop(c: Crop, w: u32, h: u32) -> SquareCrop {
-        let (wf, hf) = (w as f32, h as f32);
-        let side = (c.w * wf).max(c.h * hf);
-        SquareCrop {
-            cx: (c.x + c.w / 2.0) * wf,
-            cy: (c.y + c.h / 2.0) * hf,
-            side,
+            w: f32::INFINITY,
+            aspect,
         }
         .clamped(w, h)
     }
 
-    /// Keep the square inside the image and its side within limits.
-    pub fn clamped(self, w: u32, h: u32) -> SquareCrop {
+    /// From a stored crop, reshaped to `aspect` around its centre (keeping
+    /// the larger of its extents).
+    pub fn from_crop(c: Crop, w: u32, h: u32, aspect: f32) -> FrameCrop {
         let (wf, hf) = (w as f32, h as f32);
-        let max = wf.min(hf);
-        let side = self.side.clamp(MIN_SIDE_PX.min(max), max);
-        let half = side / 2.0;
-        SquareCrop {
-            cx: self.cx.clamp(half, wf - half),
-            cy: self.cy.clamp(half, hf - half),
-            side,
+        FrameCrop {
+            cx: (c.x + c.w / 2.0) * wf,
+            cy: (c.y + c.h / 2.0) * hf,
+            w: (c.w * wf).max(c.h * hf * aspect),
+            aspect,
+        }
+        .clamped(w, h)
+    }
+
+    pub fn height(&self) -> f32 {
+        self.w / self.aspect
+    }
+
+    /// Keep the crop inside the image and its size within limits.
+    pub fn clamped(self, w: u32, h: u32) -> FrameCrop {
+        let (wf, hf) = (w as f32, h as f32);
+        let aspect = if self.aspect.is_finite() && self.aspect > 0.0 {
+            self.aspect
+        } else {
+            1.0
+        };
+        let max = wf.min(hf * aspect);
+        // Neither side below the minimum (unless the image is that small).
+        let min = (MIN_SIDE_PX * aspect.max(1.0)).min(max);
+        let cw = if self.w.is_nan() {
+            max
+        } else {
+            self.w.clamp(min, max)
+        };
+        let (hw, hh) = (cw / 2.0, cw / aspect / 2.0);
+        FrameCrop {
+            cx: self.cx.clamp(hw, (wf - hw).max(hw)),
+            cy: self.cy.clamp(hh, (hf - hh).max(hh)),
+            w: cw,
+            aspect,
         }
     }
 
     pub fn to_crop(self, w: u32, h: u32) -> Crop {
         let s = self.clamped(w, h);
         let (wf, hf) = (w as f32, h as f32);
-        let half = s.side / 2.0;
+        let (hw, hh) = (s.w / 2.0, s.height() / 2.0);
         Crop {
-            x: ((s.cx - half) / wf).clamp(0.0, 1.0),
-            y: ((s.cy - half) / hf).clamp(0.0, 1.0),
-            w: (s.side / wf).min(1.0),
-            h: (s.side / hf).min(1.0),
+            x: ((s.cx - hw) / wf).clamp(0.0, 1.0),
+            y: ((s.cy - hh) / hf).clamp(0.0, 1.0),
+            w: (s.w / wf).min(1.0),
+            h: (s.height() / hf).min(1.0),
         }
     }
 
-    pub fn panned(self, dx: f32, dy: f32, w: u32, h: u32) -> SquareCrop {
-        SquareCrop {
+    pub fn panned(self, dx: f32, dy: f32, w: u32, h: u32) -> FrameCrop {
+        FrameCrop {
             cx: self.cx + dx,
             cy: self.cy + dy,
             ..self
@@ -79,10 +100,10 @@ impl SquareCrop {
         .clamped(w, h)
     }
 
-    /// `factor` < 1 zooms in (smaller square), keeping the centre.
-    pub fn zoomed(self, factor: f32, w: u32, h: u32) -> SquareCrop {
-        SquareCrop {
-            side: self.side * factor,
+    /// `factor` < 1 zooms in (a smaller crop), keeping the centre.
+    pub fn zoomed(self, factor: f32, w: u32, h: u32) -> FrameCrop {
+        FrameCrop {
+            w: self.w * factor,
             ..self
         }
         .clamped(w, h)
@@ -109,6 +130,7 @@ pub struct CropBox<'a, Message> {
     crop: Crop,
     on_change: Box<dyn Fn(Crop) -> Message + 'a>,
     size: f32,
+    aspect: f32,
 }
 
 impl<'a, Message> CropBox<'a, Message> {
@@ -126,11 +148,18 @@ impl<'a, Message> CropBox<'a, Message> {
             crop,
             on_change: Box::new(on_change),
             size: 360.0,
+            aspect: 1.0,
         }
     }
 
     pub fn size(mut self, px: f32) -> Self {
         self.size = px;
+        self
+    }
+
+    /// The crop's width over height (default 1, square).
+    pub fn aspect(mut self, aspect: f32) -> Self {
+        self.aspect = aspect;
         self
     }
 
@@ -148,7 +177,7 @@ impl<'a, Message> CropBox<'a, Message> {
 #[derive(Default)]
 struct State {
     /// Cursor position and crop at drag start.
-    drag: Option<(Point, SquareCrop)>,
+    drag: Option<(Point, FrameCrop)>,
 }
 
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for CropBox<'_, Message>
@@ -253,7 +282,7 @@ where
         let img = image_rect(layout.bounds(), self.img_w, self.img_h);
         // Screen px → source px.
         let scale = self.img_w as f32 / img.width.max(1.0);
-        let current = SquareCrop::from_crop(self.crop, self.img_w, self.img_h);
+        let current = FrameCrop::from_crop(self.crop, self.img_w, self.img_h, self.aspect);
         let Event::Mouse(m) = event else { return };
         match m {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
@@ -327,14 +356,28 @@ mod tests {
 
     #[test]
     fn full_is_largest_centered_square() {
-        let c = SquareCrop::full(400, 200).to_crop(400, 200);
+        let c = FrameCrop::full(400, 200, 1.0).to_crop(400, 200);
         assert_eq!((c.x, c.y, c.w, c.h), (0.25, 0.0, 0.5, 1.0));
         c.validate().unwrap();
     }
 
     #[test]
+    fn full_keeps_a_wide_or_tall_shape() {
+        // 3:1 in a 400×200 image: as wide as the image, 133 px high.
+        let f = FrameCrop::full(400, 200, 3.0);
+        assert_eq!(f.w, 400.0);
+        assert!((f.height() - 400.0 / 3.0).abs() < 1e-3);
+        // 1:2 in the same image: as high as the image.
+        let f = FrameCrop::full(400, 200, 0.5);
+        assert_eq!((f.w, f.height()), (100.0, 200.0));
+        let c = f.to_crop(400, 200);
+        assert!((c.w * 400.0 / (c.h * 200.0) - 0.5).abs() < 1e-5);
+        c.validate().unwrap();
+    }
+
+    #[test]
     fn pan_is_clamped_inside_image() {
-        let s = SquareCrop::full(400, 200).panned(1000.0, 1000.0, 400, 200);
+        let s = FrameCrop::full(400, 200, 1.0).panned(1000.0, 1000.0, 400, 200);
         assert_eq!((s.cx, s.cy), (300.0, 100.0));
         let c = s.to_crop(400, 200);
         assert!((c.x + c.w - 1.0).abs() < 1e-6);
@@ -343,32 +386,40 @@ mod tests {
 
     #[test]
     fn zoom_shrinks_and_respects_limits() {
-        let s = SquareCrop::full(400, 200).zoomed(0.5, 400, 200);
-        assert_eq!(s.side, 100.0);
+        let s = FrameCrop::full(400, 200, 1.0).zoomed(0.5, 400, 200);
+        assert_eq!(s.w, 100.0);
         assert_eq!(
-            SquareCrop::full(400, 200).zoomed(10.0, 400, 200).side,
+            FrameCrop::full(400, 200, 1.0).zoomed(10.0, 400, 200).w,
             200.0,
             "can't exceed image"
         );
         assert_eq!(
-            SquareCrop::full(400, 200).zoomed(0.0001, 400, 200).side,
+            FrameCrop::full(400, 200, 1.0).zoomed(0.0001, 400, 200).w,
             MIN_SIDE_PX
         );
+        // Wide: the short side stops at the minimum.
+        let z = FrameCrop::full(400, 200, 4.0).zoomed(0.0001, 400, 200);
+        assert_eq!(z.height(), MIN_SIDE_PX);
     }
 
     #[test]
-    fn crop_round_trips() {
-        let s = SquareCrop {
+    fn crop_round_trips_and_reshapes() {
+        let s = FrameCrop {
             cx: 150.0,
             cy: 80.0,
-            side: 60.0,
+            w: 60.0,
+            aspect: 1.0,
         };
-        let back = SquareCrop::from_crop(s.to_crop(400, 200), 400, 200);
+        let back = FrameCrop::from_crop(s.to_crop(400, 200), 400, 200, 1.0);
         assert!(
             (back.cx - 150.0).abs() < 1e-3
                 && (back.cy - 80.0).abs() < 1e-3
-                && (back.side - 60.0).abs() < 1e-3
+                && (back.w - 60.0).abs() < 1e-3
         );
+        // The same crop made 2:1 keeps its centre and grows wider.
+        let wide = FrameCrop::from_crop(s.to_crop(400, 200), 400, 200, 2.0);
+        assert_eq!((wide.cx, wide.cy), (150.0, 80.0));
+        assert!((wide.w - 120.0).abs() < 1e-3, "{wide:?}");
     }
 
     #[test]

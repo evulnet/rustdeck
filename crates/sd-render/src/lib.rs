@@ -17,7 +17,7 @@ pub mod tile;
 
 pub use decode::{decode, Decoded, Frame};
 pub use device::{encode_for_device, encode_png};
-pub use geometry::{crop_rect, fit_plan, FitPlan, Rect};
+pub use geometry::{crop_rect, fit_plan, slice_aspect, slice_crop, FitPlan, Rect, KEY_GAP};
 pub use look::{render_look, LookInput};
 pub use press::{press_frame, press_tile};
 pub use tile::{
