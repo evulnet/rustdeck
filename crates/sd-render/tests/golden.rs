@@ -67,6 +67,7 @@ fn visual(fit: Fit, crop: Option<Crop>) -> Content {
         fit,
         bg: Color([20, 20, 40]),
         crop,
+        tint: None,
     }
 }
 
@@ -195,6 +196,7 @@ fn live_resting_icon_wash_and_waiting() {
         bg: Some(Color([30, 30, 60])),
         label: None,
         stale: false,
+        tint: None,
     };
     let rule = sd_proto::Rule {
         tint: Some(Color([255, 0, 0])),

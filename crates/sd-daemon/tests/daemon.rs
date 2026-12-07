@@ -145,6 +145,7 @@ fn live(key: u8, id: &str) -> Tile {
             bg: None,
             stale_after_secs: None,
             rules: vec![],
+            tint: None,
         },
         label: None,
         action: None,
@@ -1172,6 +1173,7 @@ async fn assets_and_gif_limits() {
             fit: sd_proto::Fit::Cover,
             bg: Color::BLACK,
             crop: None,
+            tint: None,
         },
         label: None,
         action: None,
@@ -1378,6 +1380,7 @@ async fn a_profile_exports_with_its_images_and_imports_beside_the_others() {
         fit: sd_proto::Fit::Cover,
         bg: Color::BLACK,
         crop: None,
+        tint: None,
     };
     media.set_tile(t);
     h.ok(Q::PutProfile { profile: media }).await;
@@ -1479,6 +1482,7 @@ async fn live_tile_rules_follow_the_pushed_value() {
                     ..sd_proto::Rule::default()
                 },
             ],
+            tint: None,
         },
         ..live(4, "svc")
     });

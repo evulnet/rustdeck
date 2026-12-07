@@ -148,6 +148,7 @@ fn live(key: u8, id: &str) -> Tile {
             bg: None,
             stale_after_secs: None,
             rules: vec![],
+            tint: None,
         },
         ..Tile::visual(key)
     }

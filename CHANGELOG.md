@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Image colour for icons** (fixes library icons showing black on black).
+  Image keys, a toggle's second state, and live tiles (for their resting
+  icon, and rule icons whose rule has no tint) take a `tint`; a transparent
+  image's shape is filled with it. Picking a library icon sets it to white on
+  a dark key or black on a light one; the inspector says when an image can't
+  be seen on its background.
 - Looks tab: **Duplicate** saves the look in the editor as `<name>-copy` and
   opens it, to customise a built-in without starting over.
 - Memory, GPU memory and disk tiles also send `used_gb`, `total_gb` and

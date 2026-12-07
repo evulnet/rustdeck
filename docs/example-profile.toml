@@ -15,6 +15,7 @@ key = 0
 kind = "visual"
 fit = "cover"            # cover | contain | stretch
 bg = "#000000"
+# tint = "#ffffff"       # image colour: fills a transparent image (an icon)
 label = { text = "Lights", size = 14, color = "#ffffff", position = "bottom" }
 action = { type = "http", method = "POST", url = "http://homeassistant.lan:8123/api/services/light/toggle", headers = { Authorization = "Bearer CHANGE-ME" }, body = '{"entity_id":"light.office"}' }
 

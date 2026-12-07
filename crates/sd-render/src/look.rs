@@ -81,7 +81,9 @@ pub fn render_look(px: u32, input: &LookInput<'_>) -> RenderedTile {
         (None, None, Some(i)) => (Some(i), Fit::Contain),
         _ => (None, Fit::Contain),
     };
-    let tint = rule.and_then(|r| r.tint);
+    let tint = rule.and_then(|r| r.tint).or(tile
+        .tint
+        .filter(|_| rule_icon.is_some() || state_image.is_none()));
     let tinted = |img: &RgbaImage, t: Option<Color>| match t {
         Some(c) => crate::svg::tint(img, c),
         None => img.clone(),

@@ -306,6 +306,9 @@ pub struct Toggle {
     pub image: Option<AssetId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<Color>,
+    /// The image's colour in this state (see the visual tile's `tint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<Label>,
     /// What a press does while the key is in this state.
@@ -377,7 +380,11 @@ impl Tile {
         if let (
             Some(tg),
             Content::Visual {
-                image, bg, crop, ..
+                image,
+                bg,
+                crop,
+                tint,
+                ..
             },
         ) = (&self.toggle, &mut t.content)
         {
@@ -387,6 +394,9 @@ impl Tile {
             }
             if let Some(c) = tg.bg {
                 *bg = c;
+            }
+            if tg.tint.is_some() {
+                *tint = tg.tint;
             }
             if tg.label.is_some() {
                 t.label = tg.label.clone();
@@ -411,6 +421,11 @@ pub enum Content {
         /// Region of the source image to use, before fitting.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         crop: Option<Crop>,
+        /// Recolour the image: a transparent one (an icon) has its shape
+        /// filled with this; an opaque picture is washed with it. Unset: as
+        /// it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint: Option<Color>,
     },
     /// Rendered from state pushed over the network (or simulated from the GUI).
     Live {
@@ -419,6 +434,10 @@ pub enum Content {
         /// matching rule has no icon of its own (a rule's tint recolours it).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<AssetId>,
+        /// The icons' colour (the resting icon's, and a rule icon's when
+        /// the rule has no tint of its own); a pushed picture is left alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint: Option<Color>,
         /// The resting background; pushed state and rules override it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bg: Option<Color>,
@@ -450,6 +469,7 @@ impl Content {
             fit: Fit::Cover,
             bg: Color::BLACK,
             crop: None,
+            tint: None,
         }
     }
 }
@@ -962,6 +982,7 @@ action = { type = "command", argv = ["notify-send", "hi"] }
                 bg: None,
                 stale_after_secs: None,
                 rules: vec![],
+                tint: None,
             },
             label: None,
             action: None,
@@ -1011,6 +1032,7 @@ action = { type = "command", argv = ["notify-send", "hi"] }
                 w: 0.6,
                 h: 0.5,
             }),
+            tint: None,
         };
         let mut p = base;
         p.set_tile(t);

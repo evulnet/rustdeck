@@ -96,6 +96,7 @@ impl App {
                     fit: f.fit,
                     bg: Color::parse(f.bg.trim()).unwrap_or(Color::BLACK),
                     crop: f.crop,
+                    tint: Color::parse(f.tint.trim()),
                 };
                 sd_render::render_visual(PX, &content, label.as_ref(), asset(f.image.as_ref()))
                     .first()
@@ -128,6 +129,7 @@ impl App {
                         tile: sd_render::LiveLook {
                             icon: asset(f.image.as_ref()),
                             bg: Color::parse(f.bg.trim()),
+                            tint: Color::parse(f.tint.trim()),
                             label: label.as_ref(),
                             stale: false,
                         },
@@ -169,6 +171,7 @@ impl App {
                     sd_render::LiveLook {
                         icon: asset(f.image.as_ref()),
                         bg: Color::parse(f.bg.trim()),
+                        tint: Color::parse(f.tint.trim()),
                         label: label.as_ref(),
                         stale: false,
                     },
@@ -281,6 +284,17 @@ impl App {
                                 Message::OpenPicker(ColorTarget::Bg),
                             ),
                         ),
+                        labeled(
+                            "Image colour",
+                            picker::field(
+                                "as it is",
+                                &f.tint,
+                                100.0,
+                                Message::Tint,
+                                Message::OpenPicker(ColorTarget::Tint),
+                            ),
+                        ),
+                        text(self.tint_hint()).size(12),
                     ],
                 ));
             }
@@ -373,6 +387,17 @@ impl App {
                     Some("Before the first push, and whenever no rule matches."),
                     column![
                         labeled("Icon", icon_row.into()),
+                        labeled(
+                            "Icon colour",
+                            picker::field(
+                                "as it is",
+                                &f.tint,
+                                100.0,
+                                Message::Tint,
+                                Message::OpenPicker(ColorTarget::Tint),
+                            ),
+                        ),
+                        text("The resting icon's colour, and a rule icon's when its rule has no tint. A pushed picture is left alone.").size(12),
                         labeled(
                             "Background",
                             self.bg_control(
@@ -652,6 +677,16 @@ impl App {
                     100.0,
                     Message::ToggleBg,
                     Message::OpenPicker(ColorTarget::ToggleBg),
+                ),
+            ))
+            .push(labeled(
+                "Image colour",
+                picker::field(
+                    "same",
+                    &f.toggle_tint,
+                    100.0,
+                    Message::ToggleTint,
+                    Message::OpenPicker(ColorTarget::ToggleTint),
                 ),
             ))
             .push(labeled(

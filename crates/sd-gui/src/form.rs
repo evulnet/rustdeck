@@ -294,6 +294,8 @@ pub struct TileForm {
     pub fit: Fit,
     pub bg: String,
     pub crop: Option<Crop>,
+    /// A visual key's image colour (`#rrggbb`); empty = as the image is.
+    pub tint: String,
     pub live_id: String,
     /// A live tile's look: a library look, and what the tile overrides.
     pub look: crate::looks::TileLookForm,
@@ -312,6 +314,8 @@ pub struct TileForm {
     pub toggle_image: Option<AssetId>,
     /// Empty = the first state's background.
     pub toggle_bg: String,
+    /// Empty = the first state's image colour.
+    pub toggle_tint: String,
     /// Empty = the first state's label.
     pub toggle_label: String,
     /// The second label's style as loaded (kept when only its text changes).
@@ -345,6 +349,8 @@ impl Default for TileForm {
             toggle_on: false,
             toggle_image: None,
             toggle_bg: String::new(),
+            toggle_tint: String::new(),
+            tint: String::new(),
             toggle_label: String::new(),
             toggle_label_style: None,
             toggle_action: ActionForm::default(),
@@ -572,12 +578,14 @@ impl TileForm {
                 fit,
                 bg,
                 crop,
+                tint,
             } => {
                 f.kind = KindChoice::Visual;
                 f.image = image.clone();
                 f.fit = *fit;
                 f.bg = bg.to_string();
                 f.crop = *crop;
+                f.tint = tint.map(|c| c.to_string()).unwrap_or_default();
             }
             Content::Live {
                 id,
@@ -586,8 +594,10 @@ impl TileForm {
                 stale_after_secs,
                 rules,
                 look,
+                tint,
             } => {
                 f.kind = KindChoice::Live;
+                f.tint = tint.map(|c| c.to_string()).unwrap_or_default();
                 f.look = crate::looks::TileLookForm::from_tile_look(look.as_ref());
                 f.stale_after = stale_after_secs.map(format_duration).unwrap_or_default();
                 f.live_id = id.to_string();
@@ -610,6 +620,7 @@ impl TileForm {
             f.toggle_on = true;
             f.toggle_image = tg.image.clone();
             f.toggle_bg = tg.bg.map(|c| c.to_string()).unwrap_or_default();
+            f.toggle_tint = tg.tint.map(|c| c.to_string()).unwrap_or_default();
             f.toggle_label = tg
                 .label
                 .as_ref()
@@ -630,6 +641,7 @@ impl TileForm {
                 fit: self.fit,
                 bg: color(&self.bg, "background")?,
                 crop: self.crop,
+                tint: opt_color(&self.tint, "image colour")?,
             },
             KindChoice::Live => Content::Live {
                 id: TileId::new(self.live_id.trim()).map_err(|e| e.to_string())?,
@@ -638,6 +650,7 @@ impl TileForm {
                 stale_after_secs: parse_duration(&self.stale_after)?,
                 rules: self.live_rules()?,
                 look: self.look.to_tile_look()?,
+                tint: opt_color(&self.tint, "icon colour")?,
             },
         };
         let label = (!self.label_text.trim().is_empty()).then(|| -> Result<Label, String> {
@@ -673,6 +686,7 @@ impl TileForm {
                 bg: opt_color(&self.toggle_bg, "second state background")?,
                 label: label.transpose()?,
                 action: self.toggle_action.to_action()?,
+                tint: opt_color(&self.toggle_tint, "second state image colour")?,
             }))
         } else {
             None
@@ -1016,6 +1030,7 @@ mod tests {
                 action: Some(Action::Open {
                     target: "https://example.com".into(),
                 }),
+                tint: None,
             })),
             ..Tile::visual(3)
         });
@@ -1103,6 +1118,7 @@ mod tests {
                     w: 0.3,
                     h: 0.3,
                 }),
+                tint: None,
             },
             label: Some(Label {
                 text: "Hi".into(),
@@ -1131,6 +1147,7 @@ mod tests {
                 stale_after_secs: None,
                 rules: vec![],
                 look: None,
+                tint: None,
             },
             label: None,
             action: Some(Action::Http {
@@ -1182,6 +1199,7 @@ mod tests {
                     },
                     Rule::default(),
                 ],
+                tint: None,
             },
             label: None,
             action: None,

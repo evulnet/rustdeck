@@ -93,7 +93,14 @@ anything is pushed and whenever no rule changes it, so a rule can simply tint
 that icon when the status changes. Icons with a transparent background are
 filled with the tint colour as a shape (the built-in icon library, or
 `streamdeck-cli asset add --icon check`, has 42 of those). Opaque images (photos, any JPEG) get
-the colour washed over the whole picture, and cover the background. To see what's
+the colour washed over the whole picture, and cover the background.
+
+Library icons are black, so a key has an **image colour** (`tint` in TOML,
+"Image colour" in the inspector; "Icon colour" on a live tile, for its
+resting icon and for rule icons whose rule has no tint). Picking a library
+icon sets it for you, white on a dark key and black on a light one, and you
+can change it any time. The inspector warns when a key's image is the same
+colour as its background and can't be seen. To see what's
 arriving, `streamdeck-cli live` (or the GUI's Live tiles → Incoming) lists every
 id pushed to the daemon, when, by which token, and which key shows it. Ids not
 on a key can be put on one from there. A live tile can **grey out** when its

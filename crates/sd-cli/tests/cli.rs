@@ -39,6 +39,7 @@ async fn token_push_status_profile_asset() {
             bg: None,
             stale_after_secs: None,
             rules: vec![],
+            tint: None,
         },
         label: None,
         action: None,

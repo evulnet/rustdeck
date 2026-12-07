@@ -63,6 +63,7 @@ fn app_with_source() -> App {
             stale_after_secs: None,
             rules: vec![],
             look: None,
+            tint: None,
         },
         ..sd_proto::Tile::visual(3)
     });
@@ -450,6 +451,44 @@ fn the_icon_library_fills_the_chosen_slot() {
 }
 
 #[test]
+fn a_library_icon_gets_a_colour_that_shows_and_it_saves() {
+    let id = AssetId::new(format!("{}.svg", "d".repeat(64))).unwrap();
+    let pick = |a: &mut App, t: IconTarget| {
+        let _ = a.update(Message::Reply(
+            Reply::IconFor(t),
+            Ok(R::Asset { id: id.clone() }),
+        ));
+    };
+    // A black key: white.
+    let mut a = app();
+    a.form.kind = KindChoice::Visual;
+    pick(&mut a, IconTarget::Image);
+    assert_eq!(a.form.tint, "#ffffff");
+    let t = a.form.to_tile(7).unwrap().unwrap();
+    assert!(matches!(t.content, Content::Visual { tint: Some(c), .. } if c == Color::WHITE));
+    assert_eq!(crate::form::TileForm::from_tile(Some(&t)).tint, "#ffffff");
+    // A light key: black. A colour already chosen stays.
+    let mut a = app();
+    a.form.kind = KindChoice::Visual;
+    a.form.bg = "#f0f0f0".into();
+    pick(&mut a, IconTarget::Image);
+    assert_eq!(a.form.tint, "#000000");
+    a.form.tint = "#ff8800".into();
+    pick(&mut a, IconTarget::Image);
+    assert_eq!(a.form.tint, "#ff8800");
+    // A live tile's resting icon too.
+    let mut a = app();
+    a.form.kind = KindChoice::Live;
+    a.form.live_id = "nas.disk".into();
+    pick(&mut a, IconTarget::Resting);
+    let t = a.form.to_tile(2).unwrap().unwrap();
+    assert!(matches!(t.content, Content::Live { tint: Some(c), .. } if c == Color::WHITE));
+    // A bad colour is refused, not dropped.
+    a.form.tint = "nope".into();
+    assert!(a.form.to_tile(2).is_err());
+}
+
+#[test]
 fn an_unapplied_live_icon_shows_in_the_draft_preview_at_once() {
     let mut a = app();
     let mut p = Profile::new(sd_proto::ProfileName::default());
@@ -462,6 +501,7 @@ fn an_unapplied_live_icon_shows_in_the_draft_preview_at_once() {
             stale_after_secs: None,
             rules: vec![],
             look: None,
+            tint: None,
         },
         label: None,
         action: None,

@@ -61,6 +61,7 @@ pub fn apply(profile: &Profile, keys: &[u8], image: &AssetId, crops: &[Crop]) ->
             fit: Fit::Cover,
             bg: Color::BLACK,
             crop: Some(crop),
+            tint: None,
         };
         t.label = None;
         p.set_tile(t);
@@ -120,6 +121,7 @@ mod tests {
                     fit: Fit::Cover,
                     bg: Color::BLACK,
                     crop: Some(c),
+                    tint: None,
                 }
             );
             assert!(t.label.is_none());

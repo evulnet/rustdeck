@@ -28,6 +28,7 @@ pub fn prepare(
         fit,
         bg: sd_proto::Color::BLACK,
         crop: None,
+        tint: None,
     };
     let tile = render_visual(kind.key_px(), &content, label.as_ref(), Some(&decoded));
     Ok(tile

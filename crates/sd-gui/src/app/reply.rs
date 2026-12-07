@@ -264,13 +264,26 @@ impl App {
                     self.form.image = Some(id);
                     self.form.fit = Fit::Contain;
                     self.form.crop = None;
+                    self.default_icon_colour();
                 }
-                IconTarget::Resting => self.form.image = Some(id),
-                IconTarget::Toggle => self.form.toggle_image = Some(id),
+                IconTarget::Resting => {
+                    self.form.image = Some(id);
+                    self.default_icon_colour();
+                }
+                IconTarget::Toggle => {
+                    self.form.toggle_image = Some(id);
+                    if self.form.toggle_tint.trim().is_empty() && self.form.tint.trim().is_empty() {
+                        let bg = Color::parse(self.form.toggle_bg.trim())
+                            .or_else(|| Color::parse(self.form.bg.trim()))
+                            .unwrap_or(Color::BLACK);
+                        self.form.toggle_tint = sd_render::svg::contrast(bg).to_string();
+                    }
+                }
                 IconTarget::Rule(i) => {
                     if let Some(r) = self.form.rules.get_mut(i) {
                         r.icon = Some(id);
                     }
+                    self.default_icon_colour();
                 }
             },
             (Reply::RuleIcon(_), R::GifOverLimit { .. }) => {

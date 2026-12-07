@@ -118,10 +118,17 @@ pub fn render_visual(
     label: Option<&Label>,
     image: Option<&Decoded>,
 ) -> RenderedTile {
-    let (fit, bg, crop) = match content {
-        Content::Visual { fit, bg, crop, .. } => (*fit, *bg, *crop),
-        Content::Live { .. } => (Fit::Cover, Color::BLACK, None),
+    let (fit, bg, crop, tint) = match content {
+        Content::Visual {
+            fit,
+            bg,
+            crop,
+            tint,
+            ..
+        } => (*fit, *bg, *crop, *tint),
+        Content::Live { .. } => (Fit::Cover, Color::BLACK, None, None),
     };
+    let paint = |src| painted(src, tint);
     let finish = |mut img: RgbImage| {
         if let Some(l) = label {
             draw_label(&mut img, l);
@@ -130,13 +137,29 @@ pub fn render_visual(
     };
     match image {
         None => RenderedTile::still(finish(RgbImage::from_pixel(px, px, rgb(bg)))),
-        Some(Decoded::Still(src)) => RenderedTile::still(finish(fit_image(src, px, fit, bg, crop))),
+        Some(Decoded::Still(src)) => {
+            RenderedTile::still(finish(fit_image(&paint(src), px, fit, bg, crop)))
+        }
         Some(Decoded::Animated(frames)) => RenderedTile {
             frames: frames
                 .iter()
-                .map(|f| (finish(fit_image(&f.image, px, fit, bg, crop)), f.delay))
+                .map(|f| {
+                    (
+                        finish(fit_image(&paint(&f.image), px, fit, bg, crop)),
+                        f.delay,
+                    )
+                })
                 .collect(),
         },
+    }
+}
+
+/// `src` in the image colour `tint`, if one is set (an icon's shape filled
+/// with it).
+fn painted(src: &RgbaImage, tint: Option<Color>) -> std::borrow::Cow<'_, RgbaImage> {
+    match tint {
+        Some(c) => std::borrow::Cow::Owned(crate::svg::tint(src, c)),
+        None => std::borrow::Cow::Borrowed(src),
     }
 }
 
@@ -161,6 +184,8 @@ pub struct LiveLook<'a> {
     pub icon: Option<&'a Decoded>,
     /// The resting background; pushed state and rules override it.
     pub bg: Option<Color>,
+    /// The icons' colour when the rule has no tint (not a pushed picture's).
+    pub tint: Option<Color>,
     pub label: Option<&'a Label>,
     /// The state is old (see `stale_after_secs`) or restored from before a
     /// restart: draw it greyed out, so it isn't mistaken for current.
@@ -218,7 +243,10 @@ pub fn render_live_tile(
         st.title = Some(id.to_string());
         st.fg = st.fg.or(Some(WAITING_FG));
     }
-    let tinted = match (picture, rule.and_then(|r| r.tint)) {
+    let icon_tint = rule.and_then(|r| r.tint).or(look
+        .tint
+        .filter(|_| rule_icon.is_some() || state_image.is_none()));
+    let tinted = match (picture, icon_tint) {
         (Some(d), Some(c)) => Some(crate::svg::tint(d.first(), c)),
         _ => None,
     };
@@ -351,6 +379,45 @@ mod tests {
         let img = out.first();
         assert_eq!(img.get_pixel(10, 66).0, [0, 255, 0]);
         assert_eq!(img.get_pixel(60, 66).0, [60, 60, 60]);
+    }
+
+    #[test]
+    fn a_live_tiles_icon_colour_fills_its_resting_icon() {
+        let icon = Decoded::Still(
+            crate::svg::rasterize(crate::icons::get("stop").unwrap().as_bytes(), 72).unwrap(),
+        );
+        let look = |tint| LiveLook {
+            icon: Some(&icon),
+            tint,
+            ..Default::default()
+        };
+        let draw = |l| render_live_tile(72, "t", l, None, None, None, None);
+        assert_eq!(draw(look(None)).first().get_pixel(36, 36).0, [0, 0, 0]);
+        let white = draw(look(Some(Color::WHITE)));
+        assert_eq!(white.first().get_pixel(36, 36).0, [255, 255, 255]);
+    }
+
+    #[test]
+    fn an_image_colour_fills_an_icon() {
+        let icon = Decoded::Still(
+            crate::svg::rasterize(crate::icons::get("stop").unwrap().as_bytes(), 72).unwrap(),
+        );
+        let plain = render_visual(72, &Content::default_visual(), None, Some(&icon));
+        assert!(
+            plain.first().pixels().all(|p| p.0 == [0, 0, 0]),
+            "a black icon on black: invisible"
+        );
+        let mut c = Content::default_visual();
+        if let Content::Visual { tint, .. } = &mut c {
+            *tint = Some(Color::WHITE);
+        }
+        let painted = render_visual(72, &c, None, Some(&icon));
+        assert_eq!(painted.first().get_pixel(36, 36).0, [255, 255, 255]);
+        assert_eq!(
+            painted.first().get_pixel(0, 0).0,
+            [0, 0, 0],
+            "background stays"
+        );
     }
 
     #[test]

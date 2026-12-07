@@ -101,9 +101,54 @@ pub fn tint_effect(img: &RgbaImage) -> TintEffect {
     }
 }
 
+/// Whether a transparent image's visible pixels are all close to `bg`, so it
+/// can't be seen on it (a black icon on a black key).
+pub fn blends_in(img: &RgbaImage, bg: Color) -> bool {
+    let b = bg.0.map(i32::from);
+    let mut seen = false;
+    for p in img.pixels() {
+        let [r, g, bl, a] = p.0;
+        if a < 128 {
+            continue;
+        }
+        seen = true;
+        let d = (i32::from(r) - b[0]).abs()
+            + (i32::from(g) - b[1]).abs()
+            + (i32::from(bl) - b[2]).abs();
+        if d > 90 {
+            return false;
+        }
+    }
+    seen
+}
+
+/// Black or white, whichever stands out on `bg`: the colour an icon gets by
+/// default.
+pub fn contrast(bg: Color) -> Color {
+    let [r, g, b] = bg.0.map(|c| f32::from(c) / 255.0);
+    if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_black_icon_blends_into_black_and_contrast_picks_the_other() {
+        let icon = rasterize(crate::icons::get("check").unwrap().as_bytes(), 32).unwrap();
+        assert!(blends_in(&icon, Color::BLACK));
+        assert!(!blends_in(&icon, Color::WHITE));
+        assert!(!blends_in(&tint(&icon, Color::WHITE), Color::BLACK));
+        // Nothing visible: nothing to say.
+        assert!(!blends_in(&RgbaImage::new(4, 4), Color::BLACK));
+        assert_eq!(contrast(Color::BLACK), Color::WHITE);
+        assert_eq!(contrast(Color([0x20, 0x40, 0xa0])), Color::WHITE);
+        assert_eq!(contrast(Color([0xf0, 0xe0, 0x60])), Color::BLACK);
+    }
 
     const CIRCLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20" viewBox="0 0 10 20">
         <circle cx="5" cy="10" r="5" fill="#ff0000"/></svg>"##;

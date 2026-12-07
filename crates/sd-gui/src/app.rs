@@ -82,7 +82,7 @@ pub struct DevHooks {
     /// `RUSTDECK_UI_IMAGE=<file>`: import this image for the selected key (opens the crop
     /// dialog), or on the Slice tab, as the picture to slice.
     pub image: Option<PathBuf>,
-    /// `RUSTDECK_UI_PICKER=bg|label|sim|rule-bg:N|rule-fg:N|rule-tint:N`: open the
+    /// `RUSTDECK_UI_PICKER=bg|label|sim|tint|toggle-bg|toggle-tint|rule-bg:N|rule-fg:N|rule-tint:N`: open the
     /// colour picker on that field once the profile has loaded.
     pub picker: Option<ColorTarget>,
     /// `RUSTDECK_UI_SLICE=<key>-<key>`: the Slice tab's block, by its corners.
@@ -467,6 +467,8 @@ pub enum Message {
     Cooldown(String),
     ToggleOn(bool),
     ToggleBg(String),
+    Tint(String),
+    ToggleTint(String),
     ToggleLabel(String),
     PickToggleImage,
     ToggleImagePicked(Option<PathBuf>),
@@ -643,6 +645,8 @@ fn parse_picker_target(s: &str) -> Option<ColorTarget> {
         "rule-fg" => ColorTarget::RuleFg(n),
         "rule-tint" => ColorTarget::RuleTint(n),
         "toggle-bg" => ColorTarget::ToggleBg,
+        "tint" => ColorTarget::Tint,
+        "toggle-tint" => ColorTarget::ToggleTint,
         _ => return None,
     })
 }
@@ -767,6 +771,8 @@ fn color_message(t: ColorTarget, hex: String) -> Message {
         ColorTarget::RuleFg(i) => Message::Rule(i, RuleEdit::Fg(hex)),
         ColorTarget::RuleTint(i) => Message::Rule(i, RuleEdit::Tint(hex)),
         ColorTarget::ToggleBg => Message::ToggleBg(hex),
+        ColorTarget::Tint => Message::Tint(hex),
+        ColorTarget::ToggleTint => Message::ToggleTint(hex),
     }
 }
 
@@ -1244,6 +1250,8 @@ impl App {
             ColorTarget::RuleFg(i) => rule(i, |r| &r.fg),
             ColorTarget::RuleTint(i) => rule(i, |r| &r.tint),
             ColorTarget::ToggleBg => self.form.toggle_bg.clone(),
+            ColorTarget::Tint => self.form.tint.clone(),
+            ColorTarget::ToggleTint => self.form.toggle_tint.clone(),
             ColorTarget::LookColor(i) => {
                 let names = self.look_color_names();
                 let Some(n) = names.get(i) else {
@@ -1346,6 +1354,34 @@ impl App {
     }
 
     /// How a tint would look on that icon, once it's decoded.
+    /// Library icons are black: unless the key has an icon colour already,
+    /// give it the one that shows on its background (white on dark).
+    pub(crate) fn default_icon_colour(&mut self) {
+        if self.form.tint.trim().is_empty() {
+            let bg = Color::parse(self.form.bg.trim()).unwrap_or(Color::BLACK);
+            self.form.tint = sd_render::svg::contrast(bg).to_string();
+        }
+    }
+
+    /// Under a visual key's "Image colour": what it does to this image, or
+    /// that the image can't be seen on its background without one.
+    pub(crate) fn tint_hint(&self) -> String {
+        use sd_render::svg::TintEffect;
+        let f = &self.form;
+        let Some(img) = f.image.as_ref().and_then(|id| self.picker_assets.get(id)) else {
+            return "For icons: fills a transparent image's shape with this colour.".into();
+        };
+        let img = img.first();
+        let bg = Color::parse(f.bg.trim()).unwrap_or(Color::BLACK);
+        match (sd_render::svg::tint_effect(img), f.tint.trim().is_empty()) {
+            (TintEffect::Shape, true) if sd_render::svg::blends_in(img, bg) => {
+                "This image is the same colour as the background, so it can't be seen: pick a colour for it.".into()
+            }
+            (TintEffect::Shape, _) => "The image has a transparent background: its shape is filled with this colour.".into(),
+            (TintEffect::Wash, _) => "The image has no transparency (a photo, or any JPEG): this colour is washed over all of it.".into(),
+        }
+    }
+
     fn icon_effect(&self, rule: Option<usize>) -> Option<sd_render::svg::TintEffect> {
         let id = self.shown_icon(rule)?;
         Some(sd_render::svg::tint_effect(
@@ -1478,9 +1514,11 @@ impl App {
             state.bg = c;
             let rule = sd_proto::rules::first_match(rules, state.rule_value().as_ref());
             let icon = asset(rule.and_then(|r| r.icon.as_ref()));
-            let (id, rest_icon, rest_bg) = match tile.map(|t| &t.content) {
-                Some(Content::Live { id, icon, bg, .. }) => (id.as_str(), icon.as_ref(), *bg),
-                _ => ("", None, None),
+            let (id, rest_icon, rest_bg, rest_tint) = match tile.map(|t| &t.content) {
+                Some(Content::Live {
+                    id, icon, bg, tint, ..
+                }) => (id.as_str(), icon.as_ref(), *bg, *tint),
+                _ => ("", None, None, None),
             };
             sd_render::render_live_tile(
                 PX,
@@ -1488,6 +1526,7 @@ impl App {
                 sd_render::LiveLook {
                     icon: asset(rest_icon),
                     bg: rest_bg,
+                    tint: rest_tint,
                     label: tile.and_then(|t| t.label.as_ref()),
                     stale: false,
                 },
@@ -1524,9 +1563,17 @@ impl App {
                         c.1 = hex;
                     }
                 }
-                ColorTarget::ToggleBg => {
+                ColorTarget::Tint => f.tint = hex,
+                ColorTarget::ToggleTint | ColorTarget::ToggleBg => {
                     // Preview the second state.
-                    f.toggle_bg = hex;
+                    if t == ColorTarget::ToggleTint {
+                        f.toggle_tint = hex;
+                    } else {
+                        f.toggle_bg = hex;
+                    }
+                    if !f.toggle_tint.trim().is_empty() {
+                        f.tint = f.toggle_tint.clone();
+                    }
                     if !f.toggle_bg.trim().is_empty() {
                         f.bg = f.toggle_bg.clone();
                     }
@@ -1557,6 +1604,8 @@ impl App {
         } else {
             &d.src
         };
+        let tinted = Color::parse(self.form.tint.trim()).map(|c| sd_render::svg::tint(src, c));
+        let src = tinted.as_ref().unwrap_or(src);
         let mut out = sd_render::fit_image(src, 72, self.form.fit, bg, crop);
         if !self.form.label_text.trim().is_empty() {
             let content = Content::Visual {
@@ -1564,6 +1613,7 @@ impl App {
                 fit: self.form.fit,
                 bg,
                 crop: None,
+                tint: None,
             };
             let label = sd_proto::Label {
                 text: self.form.label_text.clone(),
@@ -1911,6 +1961,8 @@ impl App {
             Message::Cooldown(s) => self.form.cooldown = s,
             Message::ToggleOn(on) => self.form.toggle_on = on,
             Message::ToggleBg(s) => self.form.toggle_bg = s,
+            Message::Tint(s) => self.form.tint = s,
+            Message::ToggleTint(s) => self.form.toggle_tint = s,
             Message::ToggleLabel(s) => self.form.toggle_label = s,
             Message::ClearToggleImage => self.form.toggle_image = None,
             Message::PickToggleImage => {
@@ -3056,7 +3108,7 @@ impl App {
         .vertical_spacing(8);
         column![
             text("Icon library").size(18),
-            text("Simple shapes on a transparent background: a tint fills them with its colour, and a background shows around them. Picking one adds it like any other image.").size(12),
+            text("Simple shapes on a transparent background. The key's image colour fills them (white on a dark key, black on a light one, until you pick another), and its background shows around them. Picking one adds it like any other image.").size(12),
             scrollable(container(grid).max_width(900)).height(Length::Fill),
             button("Cancel").on_press(Message::CloseIcons).style(button::secondary),
         ]

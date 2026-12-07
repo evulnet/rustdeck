@@ -180,6 +180,7 @@ fn setup(
                 bg: None,
                 stale_after_secs: None,
                 rules: rustdeck_herdr::default_rules(),
+                tint: None,
             },
             label: None,
             action: None,

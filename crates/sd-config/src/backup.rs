@@ -586,6 +586,7 @@ mod tests {
                 fit: sd_proto::Fit::Cover,
                 bg: sd_proto::Color::BLACK,
                 crop: None,
+                tint: None,
             },
             ..Tile::visual(1)
         });
@@ -619,6 +620,7 @@ mod tests {
                     name: Some("mine".into()),
                     ..Default::default()
                 }),
+                tint: None,
             },
             ..Tile::visual(2)
         });
@@ -632,6 +634,7 @@ mod tests {
                 stale_after_secs: None,
                 rules: vec![],
                 look: None,
+                tint: None,
             },
             ..Tile::visual(3)
         });

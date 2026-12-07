@@ -258,6 +258,7 @@ fn render_tile(kind: Kind, k: KeyInput<'_>, assets: &AssetStore) -> RenderedTile
                 icon,
                 bg,
                 rules,
+                tint,
                 ..
             } => {
                 let decoded = state
@@ -279,6 +280,7 @@ fn render_tile(kind: Kind, k: KeyInput<'_>, assets: &AssetStore) -> RenderedTile
                 let tile_look = sd_render::LiveLook {
                     icon: resting.as_ref(),
                     bg: *bg,
+                    tint: *tint,
                     label: t.label.as_ref(),
                     stale,
                 };

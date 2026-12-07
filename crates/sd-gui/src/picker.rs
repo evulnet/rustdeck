@@ -32,6 +32,10 @@ pub enum Target {
     RuleTint(usize),
     /// A toggle key's second-state background.
     ToggleBg,
+    /// A visual key's image colour.
+    Tint,
+    /// A toggle key's second-state image colour.
+    ToggleTint,
     /// The inspector's look: the n-th named colour it shows.
     LookColor(usize),
     /// Rule n's m-th named colour.
@@ -52,6 +56,8 @@ impl Target {
             Target::RuleFg(i) => format!("Rule {}: text colour", i + 1),
             Target::RuleTint(i) => format!("Rule {}: icon tint", i + 1),
             Target::ToggleBg => "Second state: background".into(),
+            Target::Tint => "Image colour".into(),
+            Target::ToggleTint => "Second state: image colour".into(),
             Target::LookColor(_) => "Look colour".into(),
             Target::RuleColor(i, _) => format!("Rule {}: look colour", i + 1),
             Target::LibColor(_) => "Look colour".into(),
