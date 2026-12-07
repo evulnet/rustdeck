@@ -210,7 +210,7 @@ the busiest of its engines (3D, copy, video…), the figure Task Manager shows;
 `detail` in binary units, like Task Manager; `name` is the card). Drivers
 keep a few percent of a card's memory back, so a 16 GB card reports about
 15.6 GB: the percentage is of that, and the size shown is the card's,
-"2.0 GB of 16 GB".
+"2 GB of 16 GB" (the memory in use is rounded the same way).
 On Windows they use the system's performance counters, so any vendor's card
 works. On Linux they read an AMD card's `amdgpu` files, or ask `nvidia-smi`
 for an NVIDIA one; Intel graphics publish no load, and macOS isn't
