@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- VRAM keys round the memory in use like the card's size: "16 GB of 16 GB",
+  not "15.6 GB of 16 GB".
+
 ## 1.0.1 (2026-12-07)
 
 - GPU keys no longer flash "error" when a program starts using the GPU: on

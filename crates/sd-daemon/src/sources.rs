@@ -582,14 +582,15 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
             // The percentage is of what Windows can use; the size shown is
             // the card's.
             let size = card_size(total);
-            let detail = format!("{} of {size}", gib(used));
+            let used_text = used_like(used, total);
+            let detail = format!("{used_text} of {size}");
             (
                 p,
                 vec![format!("{p}%"), detail.clone()],
                 p / 100.0,
                 vec![
                     ("percent", num(p)),
-                    ("used", txt(gib(used))),
+                    ("used", txt(used_text)),
                     ("total", txt(size)),
                     ("free", txt(gib(total.saturating_sub(used)))),
                     ("detail", txt(detail)),
@@ -664,6 +665,19 @@ pub fn card_size(total: u64) -> String {
         format!("{whole:.0} GB")
     } else {
         gib(total)
+    }
+}
+
+/// Video memory in use, as precise as [`card_size`] shows the card: whole GB
+/// beside a whole-GB card (`16 GB of 16 GB`, not `15.6 GB of 16 GB`), MB
+/// under 1 GB.
+pub fn used_like(used: u64, total: u64) -> String {
+    let g = used as f64 / (1u64 << 30) as f64;
+    let size = card_size(total);
+    if g >= 1.0 && size.ends_with(" GB") && !size.contains('.') {
+        format!("{g:.0} GB")
+    } else {
+        gib(used)
     }
 }
 
@@ -850,7 +864,7 @@ mod tests {
             gpu_reading(true, card(Some(5.0), Some(4 * gib), Some(16 * gib))),
         );
         assert_eq!(st.title.as_deref(), Some("VRAM"));
-        assert_eq!(st.lines[1].text, "4.0 GB of 16 GB", "binary units");
+        assert_eq!(st.lines[1].text, "4 GB of 16 GB", "binary units, whole GB");
         // And as numbers, for a look's own rounding.
         assert_eq!(st.fields.get("used_gb"), Some(&StateValue::Number(4.0)));
         assert_eq!(st.fields.get("total_gb"), Some(&StateValue::Number(16.0)));
@@ -865,6 +879,11 @@ mod tests {
         assert_eq!(card_size(16_771_973_120), "16 GB");
         assert_eq!(card_size(8 << 30), "8 GB");
         assert_eq!(card_size(7 << 30), "7 GB");
+        // Used is as precise as the size: whole GB beside a whole card.
+        assert_eq!(used_like(15_927 << 20, 16_771_973_120), "16 GB");
+        assert_eq!(used_like(15_200 << 20, 16_771_973_120), "15 GB");
+        assert_eq!(used_like(410 << 20, 16_771_973_120), "410 MB");
+        assert_eq!(used_like(1200 << 20, 1536 << 20), "1.2 GB");
         // Not near a whole size (an integrated GPU's share): as it is.
         assert_eq!(card_size(1536 << 20), "1.5 GB");
         assert_eq!(card_size(512 << 20), "512 MB");
