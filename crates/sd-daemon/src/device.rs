@@ -1,7 +1,7 @@
 //! The device thread: sole owner of the HID handle. Reconnects on its own,
 //! plays per-key animations, and reports key events and (dis)connects.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -48,8 +48,8 @@ pub enum Event {
 
 /// Finds and opens decks.
 pub trait Connector: Send + 'static {
-    /// Decks attached right now: hardware id and model.
-    fn scan(&mut self) -> Vec<(String, Kind)>;
+    /// Decks attached right now: hardware id, model and OS device path.
+    fn scan(&mut self) -> Vec<(String, Kind, String)>;
     /// Open a deck the last scan found.
     fn open(&mut self, id: &str) -> Option<Box<dyn Transport>>;
 }
@@ -67,7 +67,7 @@ pub struct HidConnector {
 const DOUBT_SCANS: u32 = 5;
 
 impl Connector for HidConnector {
-    fn scan(&mut self) -> Vec<(String, Kind)> {
+    fn scan(&mut self) -> Vec<(String, Kind, String)> {
         self.found = sd_hw::hid::enumerate().unwrap_or_default();
         let found = std::mem::take(&mut self.found);
         let (keep, doubts) = admit(found, &self.doubts, |f| (f.path.clone(), f.doubtful));
@@ -78,7 +78,10 @@ impl Connector for HidConnector {
         }
         self.doubts = doubts;
         self.found = keep;
-        self.found.iter().map(|f| (f.id.clone(), f.kind)).collect()
+        self.found
+            .iter()
+            .map(|f| (f.id.clone(), f.kind, f.path.clone()))
+            .collect()
     }
 
     fn open(&mut self, id: &str) -> Option<Box<dyn Transport>> {
@@ -122,11 +125,11 @@ fn admit<T>(
 pub struct MockConnector(pub Vec<(String, MockTransport)>);
 
 impl Connector for MockConnector {
-    fn scan(&mut self) -> Vec<(String, Kind)> {
+    fn scan(&mut self) -> Vec<(String, Kind, String)> {
         self.0
             .iter()
             .filter(|(_, m)| !m.is_disconnected())
-            .map(|(id, m)| (id.clone(), m.kind()))
+            .map(|(id, m)| (id.clone(), m.kind(), format!("mock:{id}")))
             .collect()
     }
 
@@ -200,20 +203,39 @@ pub fn spawn(mut connector: impl Connector, events: UnboundedSender<Event>) -> D
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     *hub.wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(wake_tx.clone());
     let h = hub.clone();
+    // The OS path of each deck we opened, by id; and ids already reported
+    // as a second name for an open deck.
+    let mut paths: HashMap<String, String> = HashMap::new();
+    let mut warned: HashSet<String> = HashSet::new();
     thread::Builder::new()
         .name("streamdeck-devices".into())
         .spawn(move || loop {
             if h.stop.load(Ordering::SeqCst) {
                 return;
             }
-            for (id, kind) in connector.scan() {
+            {
+                let open = h.lock();
+                paths.retain(|id, _| open.contains_key(id));
+            }
+            for (id, kind, path) in connector.scan() {
                 if h.lock().contains_key(&id) {
+                    continue;
+                }
+                // The same device under another id: its serial read
+                // differently this time (empty or garbled, under load). It's
+                // open already; opening it again would put two threads on one
+                // deck, and their animations would fight.
+                if let Some((other, _)) = paths.iter().find(|(_, p)| **p == path) {
+                    if warned.insert(id.clone()) {
+                        eprintln!("deck {other} also showed up as {id}; ignoring that");
+                    }
                     continue;
                 }
                 let Some(t) = connector.open(&id) else {
                     continue;
                 };
                 let (tx, rx) = mpsc::channel();
+                paths.insert(id.clone(), path);
                 h.lock().insert(id.clone(), tx.clone());
                 // A shutdown that came while this deck was opening didn't see
                 // it: stop it here (it still resets the deck).
@@ -395,6 +417,54 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// One deck whose serial reads back differently after the first scan, as
+    /// on Windows under load: the second id has the same OS path.
+    struct Renamed {
+        mock: MockTransport,
+        scans: usize,
+        opened: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Connector for Renamed {
+        fn scan(&mut self) -> Vec<(String, Kind, String)> {
+            self.scans += 1;
+            let id = if self.scans == 1 {
+                "SERIAL1"
+            } else {
+                "path:hid-1"
+            };
+            vec![(id.into(), self.mock.kind(), "hid-1".into())]
+        }
+        fn open(&mut self, id: &str) -> Option<Box<dyn Transport>> {
+            self.opened.lock().unwrap().push(id.into());
+            Some(Box::new(self.mock.clone()))
+        }
+    }
+
+    #[test]
+    fn a_deck_that_shows_up_under_a_second_id_is_not_opened_twice() {
+        let mock = MockTransport::default();
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let (etx, _erx) = tokio::sync::mpsc::unbounded_channel();
+        let dev = spawn(
+            Renamed {
+                mock,
+                scans: 0,
+                opened: opened.clone(),
+            },
+            etx,
+        );
+        wait_until(|| dev.attached() == vec!["SERIAL1".to_string()]);
+        // Later scans see the same device as "path:hid-1".
+        for _ in 0..3 {
+            dev.poke();
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(*opened.lock().unwrap(), vec!["SERIAL1".to_string()]);
+        assert_eq!(dev.attached(), vec!["SERIAL1".to_string()]);
+        dev.shutdown();
     }
 
     #[test]

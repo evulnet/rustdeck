@@ -2,11 +2,16 @@
 
 ## Unreleased
 
-- VRAM keys round the memory in use like the card's size: "16 GB of 16 GB",
-  not "15.6 GB of 16 GB".
-
 ## 1.0.1 (2026-12-07)
 
+- **Fix: an animated key glitching between frames.** When a deck's serial
+  number read back differently on a later scan (empty or garbled, seen on
+  Windows under heavy load), the daemon took it for a second deck and opened
+  the same device again: two threads drew on one deck, and their animations
+  fought. A device that's already open is now never opened again under
+  another id (the log says when it's ignored).
+- VRAM keys round the memory in use like the card's size: "16 GB of 16 GB",
+  not "15.6 GB of 16 GB".
 - GPU keys no longer flash "error" when a program starts using the GPU: on
   Windows the counter list can grow mid-read, which is now read again instead
   of failing.

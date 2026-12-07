@@ -190,6 +190,9 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   Hyper-V/WSL reservations. 20520 is IANA-unassigned and below all of them. The
   listener also retries a failed bind every 2 s.
 - **Decks are keyed by USB serial** (else the OS path), never by port or PID.
+  The device manager never opens an OS path that's already open under another
+  id: a serial can read back empty or garbled under load, and opening the
+  deck twice makes two threads fight over it (seen on Windows, 2026-12-07).
   Detect the model from the PID table *and* the product string, never from the
   PID alone.
 
