@@ -236,6 +236,8 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
 - Switching profiles by app: the logic is tested (SimulateFocus), but the
   focus watcher itself (`sd-focus`) has never run on a real desktop, Windows
   or X11.
+- Sleep (brightness 0, animations paused): tested on a mock deck only; whether
+  brightness 0 fully darkens a real MK.2 hasn't been checked.
 - Dropping an image onto the key under the cursor works on Windows only; other
   OSes ask which key (winit 0.30 gives no drop position).
 

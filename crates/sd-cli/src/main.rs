@@ -134,7 +134,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<FocusCmd>,
     },
-    /// Show or change idle dimming (local). With no options, shows it.
+    /// Show or change idle dimming and sleep (local). With no options, shows them.
     Idle {
         /// Dim decks after this many seconds without a key press.
         #[arg(long, conflicts_with = "off")]
@@ -145,6 +145,13 @@ enum Cmd {
         /// Never dim.
         #[arg(long)]
         off: bool,
+        /// Put decks to sleep (screen off, animations paused) after this many
+        /// seconds without a key press; no sooner than they dim. Default 7200 (2 h).
+        #[arg(long, conflicts_with = "never_sleep")]
+        sleep_after: Option<u32>,
+        /// Never sleep.
+        #[arg(long)]
+        never_sleep: bool,
     },
     /// Show or change the LAN API listener (local). With no options, shows it.
     Lan {
@@ -501,17 +508,29 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         Cmd::Source(cmd) => source_cmd(cmd)?,
         Cmd::Focus { cmd } => focus_cmd(cmd.unwrap_or(FocusCmd::List))?,
-        Cmd::Idle { after, to, off } => {
+        Cmd::Idle {
+            after,
+            to,
+            off,
+            sleep_after,
+            never_sleep,
+        } => {
             let mut s = match daemon(IpcRequest::GetSettings)? {
                 IpcResponse::Settings { settings } => settings,
                 r => return Err(format!("unexpected reply {r:?}")),
             };
-            if after.is_some() || to.is_some() || off {
+            if after.is_some() || to.is_some() || off || sleep_after.is_some() || never_sleep {
                 if after.is_some() || off {
                     s.idle.dim_after_secs = after;
                 }
                 if let Some(t) = to {
                     s.idle.dim_to = t;
+                }
+                if let Some(a) = sleep_after {
+                    s.idle.sleep_after_secs = a.max(1);
+                }
+                if never_sleep {
+                    s.idle.sleep_after_secs = 0;
                 }
                 s.idle.validate()?;
                 daemon(IpcRequest::PutSettings {
@@ -524,6 +543,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     s.idle.dim_to
                 ),
                 None => println!("idle: never dims"),
+            }
+            match s.idle.sleeps() {
+                Some(a) => println!("idle: sleeps after {a} s without a key press"),
+                None => println!("idle: never sleeps"),
             }
         }
         Cmd::Lan {

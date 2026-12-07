@@ -578,6 +578,7 @@ async fn an_idle_deck_dims_and_the_waking_press_does_nothing_else() {
         idle: sd_proto::ipc::IdleSettings {
             dim_after_secs: Some(5),
             dim_to: 10,
+            sleep_after_secs: 0,
         },
         ..Default::default()
     };
@@ -622,6 +623,92 @@ async fn an_idle_deck_dims_and_the_waking_press_does_nothing_else() {
         h.ipc(Q::PutSettings { settings }).await,
         R::Error { .. }
     ));
+}
+
+#[tokio::test]
+async fn an_idle_deck_sleeps_dark_and_still_and_one_press_wakes_it() {
+    let settings = DaemonSettings {
+        idle: sd_proto::ipc::IdleSettings {
+            dim_after_secs: None,
+            dim_to: 10,
+            sleep_after_secs: 5,
+        },
+        ..Default::default()
+    };
+    let h = harness_with(IpcMode::platform_default(), Some(settings)).await;
+    // An animated key, and a key whose action would show if the waking press ran it.
+    let frames = (0..20).map(|k| {
+        (
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([k * 10, 0, 0, 255])),
+            Duration::from_millis(40),
+        )
+    });
+    let gif = sd_render::gif::encode_gif(frames).unwrap();
+    let R::Asset { id } = h
+        .ipc(Q::PutAsset {
+            data_b64: b64(&gif),
+        })
+        .await
+    else {
+        panic!()
+    };
+    let mut p = Profile::new(ProfileName::default());
+    p.set_tile(Tile {
+        key: 7,
+        content: Content::Visual {
+            image: Some(id),
+            fit: sd_proto::Fit::Cover,
+            bg: Color::BLACK,
+            crop: None,
+            tint: None,
+        },
+        label: None,
+        action: None,
+        press_feedback: None,
+        cooldown_ms: None,
+        long_press: None,
+        toggle: None,
+    });
+    let mut t = labelled(0, "+");
+    t.action = Some(Action::Brightness { step: 10 });
+    t.cooldown_ms = Some(0);
+    p.set_tile(t);
+    h.ok(Q::PutProfile { profile: p }).await;
+    h.ok(Q::SetBrightness { percent: 60 }).await;
+    h.wait_for(|| last_brightness(&h) == Some(60), "60%").await;
+    let frames_on_7 = || h.mock.image_writes_per_key().get(&7).copied().unwrap_or(0);
+    h.wait_for(|| frames_on_7() >= 5, "animating").await;
+    // Asleep: the screen is off and the animation stops.
+    h.wait_for(|| last_brightness(&h) == Some(0), "asleep")
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let still = frames_on_7();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(frames_on_7(), still, "animation paused while asleep");
+    // The waking press brings the brightness and the animation back, and
+    // runs nothing.
+    h.mock.push_keys(&[0]);
+    h.mock.push_keys(&[]);
+    h.wait_for(|| last_brightness(&h) == Some(60), "woken")
+        .await;
+    h.wait_for(|| frames_on_7() > still + 3, "animating again")
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        last_brightness(&h),
+        Some(60),
+        "the waking press ran its action"
+    );
+    // Sleep can't come sooner than dimming.
+    let R::Settings { mut settings } = h.ipc(Q::GetSettings).await else {
+        panic!()
+    };
+    settings.idle.dim_after_secs = Some(600);
+    settings.idle.sleep_after_secs = 300;
+    let R::Error { message } = h.ipc(Q::PutSettings { settings }).await else {
+        panic!("sleep before dim was accepted")
+    };
+    assert!(message.contains("sooner than dim"), "{message}");
 }
 
 #[tokio::test]

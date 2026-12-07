@@ -8,6 +8,7 @@ mod inspector;
 mod looks_tab;
 mod reply;
 mod settings_tab;
+use settings_tab::SleepChoice;
 mod slice_tab;
 pub use slice_tab::SliceEdit;
 #[cfg(test)]
@@ -507,6 +508,7 @@ pub enum Message {
     LanAllow(String),
     IdleAfter(String),
     IdleTo(u8),
+    SleepAfter(SleepChoice),
     FocusApp(usize, String),
     FocusProfile(usize, ProfileName),
     FocusDeck(usize, DeckPick),
@@ -2488,6 +2490,11 @@ impl App {
             }
             Message::LanAllow(a) => self.lan_allow = a,
             Message::IdleAfter(a) => self.idle_after = a,
+            Message::SleepAfter(c) => {
+                if let Some(s) = self.settings.as_mut() {
+                    s.idle.sleep_after_secs = c.0;
+                }
+            }
             Message::IdleTo(p) => {
                 if let Some(s) = &mut self.settings {
                     s.idle.dim_to = p;

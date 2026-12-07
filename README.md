@@ -463,6 +463,18 @@ The press that wakes a dimmed deck only restores its brightness; it doesn't run
 the key's action. A brightness change also wakes it; pushed live states don't.
 Off by default (`streamdeck-cli idle --off`).
 
+### Sleep
+
+After a longer wait, 2 hours by default, a deck goes to sleep: its screen
+turns off (brightness 0) and its animations pause until it wakes. As with
+dimming, the first press only wakes it, and a brightness change wakes it too.
+Set it under Settings → Idle → Sleep after, or `streamdeck-cli idle
+--sleep-after 7200`; `--never-sleep` (Never in the GUI) turns it off. Sleep
+works whether or not dimming is on, but never comes sooner than dimming: the
+GUI only offers times from the dim time up (to 7 days), the daemon rejects a
+shorter one, and a hand-edited `settings.toml` with one is read as the dim
+time.
+
 ## Press cooldown
 
 After a key's action runs, further presses of that key are ignored for

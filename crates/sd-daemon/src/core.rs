@@ -69,6 +69,8 @@ pub struct DeckState {
     pub last_active: Instant,
     /// Dimmed for idleness: the next press only wakes the deck.
     pub dimmed: bool,
+    /// Put to sleep for idleness (screen off, animations paused); also `dimmed`.
+    pub asleep: bool,
     /// When each key's action last ran (press cooldown).
     pub last_fired: Vec<Option<Instant>>,
     /// Pages this deck came from, for `Back` (most recent last).
@@ -96,6 +98,7 @@ impl DeckState {
             down_at: vec![None; n],
             last_active: Instant::now(),
             dimmed: false,
+            asleep: false,
             last_fired: vec![None; n],
             back: Vec::new(),
             page_brightness: None,
@@ -121,6 +124,7 @@ impl DeckState {
         self.previews.resize(n, None);
         self.last_active = Instant::now();
         self.dimmed = false;
+        self.asleep = false;
     }
 
     /// The frames key `key` should show now, if they differ from what was
@@ -777,7 +781,7 @@ impl Daemon {
     }
 
     /// A key went down on `deck`: note the activity, and if the deck was
-    /// dimmed for idleness, restore its brightness and return true.
+    /// dimmed or asleep for idleness, restore its brightness and return true.
     fn wake(&self, deck: &str) -> bool {
         let mut c = self.core();
         let Some(d) = c.decks.iter_mut().find(|d| d.id == deck) else {
@@ -791,18 +795,25 @@ impl Daemon {
         was
     }
 
-    /// Dim every attached deck idle for longer than the settings allow.
+    /// Dim, then put to sleep, every attached deck idle for longer than the
+    /// settings allow.
     pub fn dim_idle(&self) {
         let mut c = self.core();
         let idle = c.settings.idle;
-        let Some(after) = idle.dim_after_secs else {
-            return;
-        };
-        let after = Duration::from_secs(u64::from(after));
+        let secs = |s: u32| Duration::from_secs(u64::from(s));
+        let dim = idle.dim_after_secs.map(secs);
+        let sleep = idle.sleeps().map(secs);
         for d in c.decks.iter_mut() {
-            if d.device.is_some()
+            if d.device.is_none() || d.asleep {
+                continue;
+            }
+            let idle_for = d.last_active.elapsed();
+            if sleep.is_some_and(|s| idle_for >= s) {
+                d.dimmed = true;
+                d.asleep = true;
+                self.device.send(&d.id, Command::Sleep(true));
+            } else if dim.is_some_and(|a| idle_for >= a)
                 && !d.dimmed
-                && d.last_active.elapsed() >= after
                 && idle.dim_to < d.brightness()
             {
                 d.dimmed = true;
@@ -1027,6 +1038,10 @@ impl Daemon {
     /// Send the deck's profile brightness to it.
     /// Also wakes a dimmed deck: a brightness change is activity.
     pub(crate) fn send_brightness(&self, d: &mut DeckState) {
+        if d.asleep {
+            d.asleep = false;
+            self.device.send(&d.id, Command::Sleep(false));
+        }
         d.dimmed = false;
         d.last_active = Instant::now();
         self.device.send(&d.id, Command::Brightness(d.brightness()));
