@@ -346,6 +346,10 @@ what you see is what the daemon has.
   docs/install.md. Tray verified on Windows 11 + MK.2 2026-12-05 (start, GUI, autostart
   on/off, second instance, unplug/replug, quit). winget: CI + draft-release workflow +
   manifests in packaging/winget (validated with winget 1.29); first release not yet cut.
+  Before 1.0 (Nick, 2026-12-07): an Inno Setup installer (packaging/windows/rustdeck.iss,
+  per user, start at sign-in, optional PATH; unsigned), which winget now uses; an exe
+  icon and version info (winresource); the tray warns about Elgato's app and opens the
+  window on first run and on a second launch.
 - **Multi-deck (post-M6, 2026-12-05).** One thread per deck under a manager that rescans
   every 2 s (or at once when a deck is lost). Decks are keyed by hardware id (USB serial,
   else the OS path) in `settings.decks` {name, profile, model}; IPC `ForDeck{deck, request}`

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Windows installer** (`rustdeck-X.Y.Z-windows-x64-setup.exe`, Inno Setup,
+  `packaging/windows/rustdeck.iss`): per user with no admin prompt, a
+  Start-menu entry, *Start rustdeck when I sign in* (ticked) and *Add
+  streamdeck-cli to my PATH*, and an uninstaller that removes those again and
+  keeps your config. It isn't code-signed, so SmartScreen may ask (More info →
+  Run anyway). winget now installs with it; the zip is still in the release.
+- The programs have an icon and version information (Explorer's Properties).
+- The tray warns when Elgato's Stream Deck app is running (it would fight over
+  the deck), and says so in its menu until it's quit.
+- The first time rustdeck starts (no config yet), the tray opens the window.
+  Starting the tray again while it runs (the Start-menu entry) opens the window
+  instead of saying it's already running.
+
 - **Image colour for icons** (fixes library icons showing black on black).
   Image keys, a toggle's second state, and live tiles (for their resting
   icon, and rule icons whose rule has no tint) take a `tint`; a transparent

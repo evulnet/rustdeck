@@ -27,3 +27,7 @@ sd-client.workspace = true
 sd-daemon = { path = "../sd-daemon" }
 tokio.workspace = true
 tempfile.workspace = true
+
+# The exe's icon and version info (rc.exe from the Windows SDK, at build time).
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }

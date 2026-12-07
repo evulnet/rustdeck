@@ -80,14 +80,19 @@ pub fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // No config yet: a first run. Open the window, so a new user isn't left
+    // looking for an icon in the notification area.
+    let first_run = !paths.config.exists();
     let host = match rt.block_on(host::start(paths)) {
         Ok(h) => h,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            eprintln!("already running; exiting");
-            message(
-                "rustdeck is already running. Look for its icon in the notification area.",
-                true,
-            );
+            // Started again (the Start-menu shortcut, say): show the window.
+            eprintln!("already running; opening the window");
+            let mut c = Command::new(sibling("streamdeck-ui.exe"));
+            if let Some(h) = &home {
+                c.env("RUSTDECK_HOME", h);
+            }
+            spawn(&mut c, "the rustdeck window");
             return ExitCode::SUCCESS;
         }
         Err(e) => {
@@ -105,6 +110,10 @@ pub fn main() -> ExitCode {
 
     let code = match Tray::new(home, log_path) {
         Ok(mut tray) => {
+            if first_run {
+                eprintln!("first run: opening the window");
+                tray.open_gui();
+            }
             tray.run(&host);
             ExitCode::SUCCESS
         }
@@ -135,6 +144,8 @@ struct Tray {
     home: Option<PathBuf>,
     log_path: PathBuf,
     shown: Option<host::Status>,
+    /// Elgato's app was running at the last refresh.
+    elgato: bool,
 }
 
 impl Tray {
@@ -178,6 +189,7 @@ impl Tray {
             home,
             log_path,
             shown: None,
+            elgato: false,
         })
     }
 
@@ -228,12 +240,28 @@ impl Tray {
 
     fn refresh(&mut self, host: &host::Host) {
         let now = host.status();
-        if self.shown.as_ref() == Some(&now) {
+        let elgato = crate::elgato::running();
+        if elgato && !self.elgato {
+            eprintln!("Elgato's Stream Deck app is running");
+            // Off the message loop, so the tray keeps working meanwhile.
+            std::thread::spawn(|| {
+                message(
+                    "Elgato's Stream Deck app is running too. Both drive the deck at once: \
+                     keys flicker between them and presses go to both.\n\n\
+                     Quit it (right-click its icon in the notification area → Quit), and \
+                     turn off its own start at login, to use rustdeck.",
+                    true,
+                )
+            });
+        }
+        if self.shown.as_ref() == Some(&now) && elgato == self.elgato {
             return;
         }
-        let line = match &now.device {
-            Some(model) => format!("{model} connected"),
-            None => "No Stream Deck connected".into(),
+        self.elgato = elgato;
+        let line = match (&now.device, elgato) {
+            (_, true) => "Elgato's Stream Deck app is running: quit it".into(),
+            (Some(model), false) => format!("{model} connected"),
+            (None, false) => "No Stream Deck connected".into(),
         };
         self.status.set_text(&line);
         let _ = self.icon.set_tooltip(Some(format!("rustdeck: {line}")));

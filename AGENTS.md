@@ -69,7 +69,10 @@ integrations/template/ AGENTS.md brief + examples for other projects' integratio
 udev/                 70-streamdeck.rules (uaccess; must sort before 73-seat-late)
 docs/                 protocol notes (MK.2, XL/Mini), install guide, example profile;
                       docs/schema: JSON Schemas of the push body and of looks (generated)
-packaging/winget/     winget manifest templates used by the release workflow
+packaging/winget/     winget manifest templates used by the release workflow (installer type inno)
+packaging/windows/    rustdeck.iss (Inno Setup installer, built by release.yml), rustdeck.svg/.ico
+                      (regenerate the .ico: UPDATE_ICON=1 cargo test -p sd-render --test app_icon),
+                      build_icon.rs (include!d by the four exes' build.rs; winresource, Windows only)
 scripts/              gate.sh, secret-scan.sh
 ```
 
@@ -205,6 +208,10 @@ usernames, serials or tokens in docs: use `<host>`, `192.0.2.x`, `sd1_…`.
   unit and the macOS LaunchAgent have never run on a real machine.
 - winget: CI, the draft-release workflow and the manifests exist; no release
   has been cut yet.
+- The installer (rustdeck.iss): built in CI by the release dry run; installing,
+  upgrading and uninstalling it on a real machine, and the winget inno manifest,
+  are untried. The tray's check for Elgato's app (a process named
+  `StreamDeck.exe`) hasn't seen the real app: Nick's PC doesn't have it.
 - `integrations/sysmon/sysmon.ps1`: readings verified with `-Print` on
   Windows 11 (Windows PowerShell 5.1, 2026-12-06); an actual push from
   Windows hasn't been tried. `sysmon.sh` is covered by a daemon test.

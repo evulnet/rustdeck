@@ -1,8 +1,9 @@
 # Push a tag `vX.Y.Z` (matching the workspace version) to build the Windows
-# zip and open a DRAFT release with it and the filled-in winget manifests.
+# installer and zip and open a DRAFT release with them and the filled-in
+# winget manifests (which point at the installer).
 # Nothing is published until someone reviews the draft and clicks Publish.
 # Run it by hand (Actions → release → Run workflow) for a dry run: the same
-# zip and manifests as build artifacts, and no release.
+# installer, zip and manifests as build artifacts, and no release.
 name: release
 on:
   push:
@@ -44,11 +45,26 @@ jobs:
           Compress-Archive -Path "$name\*" -DestinationPath "$name.zip"
           $sha = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash
           "ZIP=$name.zip" | Out-File -Append $env:GITHUB_ENV
+          "ZIPDIR=$name" | Out-File -Append $env:GITHUB_ENV
+          "ZIPSHA=$sha" | Out-File -Append $env:GITHUB_ENV
+      - name: installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSrc=$PWD\$env:ZIPDIR" "/O$PWD" packaging\windows\rustdeck.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $setup = "rustdeck-$env:VERSION-windows-x64-setup.exe"
+          $sha = (Get-FileHash $setup -Algorithm SHA256).Hash
+          "SETUP=$setup" | Out-File -Append $env:GITHUB_ENV
           "SHA=$sha" | Out-File -Append $env:GITHUB_ENV
       - name: winget manifests
         shell: bash
         run: |
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ZIP}"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${SETUP}"
           packaging/winget/fill.sh "$VERSION" "$url" "$SHA" "$(date -u +%F)" winget
           (cd winget && 7z a "../rustdeck-$VERSION-winget-manifests.zip" . > /dev/null)
       - name: dry-run artifacts
@@ -57,6 +73,7 @@ jobs:
         with:
           name: rustdeck-${{ env.VERSION }}-dry-run
           path: |
+            ${{ env.SETUP }}
             ${{ env.ZIP }}
             rustdeck-${{ env.VERSION }}-winget-manifests.zip
       - name: draft release
@@ -68,5 +85,5 @@ jobs:
           # A tag like v1.0.0-rc1 is a release candidate: a pre-release.
           pre=; case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
           gh release create "$GITHUB_REF_NAME" --draft $pre --title "rustdeck $VERSION" \
-            --notes "Windows: unzip, run rustdeck-tray.exe, right-click the tray icon → Start at login. See install.md. SHA-256 of $ZIP: $SHA" \
-            "$ZIP" "rustdeck-$VERSION-winget-manifests.zip"
+            --notes "Windows: run $SETUP (per-user, no admin; unsigned, so SmartScreen may ask: More info → Run anyway). Or unzip $ZIP and run rustdeck-tray.exe. See install.md. SHA-256: $SETUP $SHA, $ZIP $ZIPSHA" \
+            "$SETUP" "$ZIP" "rustdeck-$VERSION-winget-manifests.zip"

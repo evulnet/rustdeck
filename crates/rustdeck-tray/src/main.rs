@@ -8,6 +8,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod elgato;
 mod icon;
 mod log;
 #[cfg(windows)]

@@ -20,38 +20,76 @@ cargo build --release -p sd-daemon -p sd-gui -p sd-cli -p rustdeck-tray
 
 ## Windows
 
-With winget (once a release is published):
+Quit Elgato's Stream Deck app first: only one program can drive the deck at a
+time. rustdeck uses the standard Windows HID driver, so there's no driver to
+install, and Elgato's app keeps working whenever rustdeck isn't running. If
+Elgato's app is running, rustdeck's tray says so (a message, and the status
+line in its menu).
+
+### The installer
+
+Download `rustdeck-X.Y.Z-windows-x64-setup.exe` from the
+[releases page](https://github.com/evulnet/rustdeck/releases) and run it. It
+installs per user with no admin prompt, into
+`%LOCALAPPDATA%\Programs\rustdeck`, and adds a **rustdeck** Start-menu entry.
+
+The installer isn't code-signed, so Windows SmartScreen may stop it with
+"Windows protected your PC": click **More info → Run anyway**. The SHA-256 of
+each file is in the release notes if you'd like to check the download.
+
+Its options:
+
+- **Start rustdeck when I sign in** (ticked): the same thing as the tray's
+  **Start at login**, below.
+- **Add streamdeck-cli to my PATH** (unticked): for using `streamdeck-cli`
+  from a terminal.
+
+At the end it starts rustdeck. The first time, the rustdeck window opens too;
+after that, rustdeck starts quietly in the notification area, and the
+Start-menu entry (or a left-click on the icon) opens the window. Run a newer
+installer to upgrade: it quits rustdeck first and keeps your config.
+
+Uninstall from *Settings → Apps → Installed apps*. That removes the programs,
+the Start-menu entry, the start-at-login entry and the PATH entry, and leaves
+your config (below).
+
+With winget (once a release is published), the same installer runs silently:
 
 ```powershell
 winget install evulnet.rustdeck
-rustdeck-tray        # then right-click its icon → Start at login
+winget install evulnet.rustdeck --custom "/TASKS=autostart,addtopath"   # with the CLI on PATH
 ```
 
-winget installs it per user, with no admin prompt, and adds the four programs to
-your PATH. There's no Start-menu entry: run `rustdeck-tray` once and let **Start
-at login** take it from there. `winget upgrade evulnet.rustdeck` updates it, so
-quit the tray first. `winget uninstall evulnet.rustdeck` removes it, so untick
-Start at login first.
+`winget upgrade evulnet.rustdeck` updates it and `winget uninstall
+evulnet.rustdeck` removes it. A silent install doesn't start rustdeck: open it
+from the Start menu.
 
-By hand:
+### The tray icon
 
-1. Quit Elgato's Stream Deck app (only one program can drive the deck at a
-   time). rustdeck uses the standard Windows HID driver, so there's no driver to
-   install, and Elgato's app keeps working whenever rustdeck isn't running.
-2. Copy `rustdeck-tray.exe`, `streamdeck-ui.exe` and `streamdeck-cli.exe` into
-   one folder, for example `%LOCALAPPDATA%\Programs\rustdeck`. `streamdeckd.exe`
-   is optional, because the tray app runs the daemon itself. The programs
-   find each other by sitting in the same folder.
-3. Run `rustdeck-tray.exe`. A small deck icon appears in the notification area
-   (it may be in the `^` overflow, so drag it out to keep it visible). Its keys
-   are blue while a deck is connected and grey when none is.
-   - **Left-click** opens the rustdeck window.
-   - **Right-click** shows the deck status, **Start at login**, **Open log**
-     and **Quit rustdeck**.
-4. Tick **Start at login**. That adds a `rustdeck` value under
-   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, the same place as
-   *Settings → Apps → Startup*, where you can also turn it off.
-   `streamdeck-cli autostart enable|disable|status` does the same from a terminal.
+`rustdeck-tray` shows a small deck icon in the notification area (it may be in
+the `^` overflow, so drag it out to keep it visible). Its keys are blue while a
+deck is connected and grey when none is.
+
+- **Left-click** opens the rustdeck window.
+- **Right-click** shows the deck status, **Start at login**, **Open log** and
+  **Quit rustdeck**.
+
+**Start at login** adds a `rustdeck` value under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, the same place as
+*Settings → Apps → Startup*, where you can also turn it off.
+`streamdeck-cli autostart enable|disable|status` does the same from a terminal.
+
+### Without the installer
+
+The release also has a zip of the same programs:
+
+1. Unzip it into one folder, for example `%LOCALAPPDATA%\Programs\rustdeck`.
+   The programs find each other by sitting in the same folder.
+   `streamdeckd.exe` is optional, because the tray app runs the daemon itself.
+2. Run `rustdeck-tray.exe` and tick **Start at login** in its menu.
+
+To remove it: untick **Start at login**, quit from the tray menu, then delete
+the folder.
 
 Files:
 
@@ -60,9 +98,8 @@ Files:
 - Log: `%LOCALAPPDATA%\rustdeck\logs\streamdeckd.log`. It rotates to
   `streamdeckd.old.log` at startup once it passes 4 MB.
 
-Uninstall: untick **Start at login**, quit from the tray menu, then delete the
-program folder. Delete the two `rustdeck` folders above to remove your config
-too (make a backup first in *Settings → Backup*).
+To remove your config too, after uninstalling, delete the two `rustdeck`
+folders above (make a backup first in *Settings → Backup*).
 
 ## Linux
 

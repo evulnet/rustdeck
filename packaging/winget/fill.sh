@@ -9,7 +9,7 @@ set -euo pipefail
 version=$1 url=$2 sha=$3 date=$4 out=$5
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad version: $version" >&2; exit 2; }
 [[ $sha =~ ^[0-9A-Fa-f]{64}$ ]] || { echo "bad sha256: $sha" >&2; exit 2; }
-[[ $url =~ ^https://[^[:space:]]+\.zip$ ]] || { echo "bad url: $url" >&2; exit 2; }
+[[ $url =~ ^https://[^[:space:]]+\.exe$ ]] || { echo "bad url: $url" >&2; exit 2; }
 [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "bad date: $date" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 dest="$out/manifests/e/evulnet/rustdeck/$version"

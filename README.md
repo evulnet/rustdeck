@@ -68,8 +68,10 @@ compatible with the Elgato ecosystem. What it does instead:
 
 ## Quick start
 
-To install for daily use (tray app on Windows, a systemd/launchd service with
-autostart elsewhere), see [docs/install.md](docs/install.md). To try it from a checkout:
+On Windows, run the installer (`rustdeck-X.Y.Z-windows-x64-setup.exe`, from
+[releases](https://github.com/evulnet/rustdeck/releases)): per user, no admin
+prompt, starts at sign-in. For that and a systemd/launchd service with autostart
+elsewhere, see [docs/install.md](docs/install.md). To try it from a checkout:
 
 ```bash
 cargo build --release --workspace
