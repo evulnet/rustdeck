@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.0 (2026-12-07)
+
 - **Windows installer** (`rustdeck-X.Y.Z-windows-x64-setup.exe`, Inno Setup,
   `packaging/windows/rustdeck.iss`): per user with no admin prompt, a
   Start-menu entry, *Start rustdeck when I sign in* (ticked) and *Add

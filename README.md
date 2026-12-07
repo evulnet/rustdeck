@@ -4,7 +4,7 @@ A Rust daemon and GUI for driving an Elgato Stream Deck on Windows, Linux and
 macOS, with a token-authenticated LAN API so other machines can put live status
 on keys.
 
-**Status: 1.0.0-rc1 (M0–M7 done), a release candidate for 1.0.0.** It is proven on a Stream
+**Status: 1.0.0 (M0–M7 done).** It is proven on a Stream
 Deck MK.2 under Windows 11. The XL and Mini are supported from protocol notes
 but untested on hardware. Linux and macOS are written for but haven't run on
 real hardware yet.
