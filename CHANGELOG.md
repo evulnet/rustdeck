@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.3 (2026-12-07)
+
 - **New: sleep.** After 2 hours without a key press (Settings → Idle → Sleep
   after; `streamdeck-cli idle --sleep-after SECS`, or `--never-sleep`) a deck's
   screen turns off and its animations pause. The first press only wakes it.
