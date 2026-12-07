@@ -1,6 +1,6 @@
 # rustdeck — Rust daemon + GUI for Elgato Stream Deck
 
-**Status: M0–M7 done, 1.0.2 tagged (2026-12-07; REAL mode; work on a branch
+**Status: M0–M7 done, 1.0.3 tagged (2026-12-07; REAL mode; work on a branch
 and open a PR from here on).** Still open from M6: a
 Linux/macOS hardware pass, XL/Mini on real hardware, and the first winget
 release (the tag, publishing and the winget PR are Nick's). This
