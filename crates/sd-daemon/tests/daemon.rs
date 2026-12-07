@@ -1651,6 +1651,12 @@ fn shutdown_works_outside_the_runtime() {
             ipc: IpcMode::platform_default(),
         }))
         .unwrap();
+    // Wait until the deck is open (its brightness is set) so it's there to reset.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while mock.features().is_empty() {
+        assert!(Instant::now() < deadline, "deck never opened");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     running.shutdown();
     // The device thread resets the deck (Gen 2 reset report `03 02`).
     let deadline = Instant::now() + Duration::from_secs(5);

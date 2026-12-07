@@ -214,7 +214,12 @@ pub fn spawn(mut connector: impl Connector, events: UnboundedSender<Event>) -> D
                     continue;
                 };
                 let (tx, rx) = mpsc::channel();
-                h.lock().insert(id.clone(), tx);
+                h.lock().insert(id.clone(), tx.clone());
+                // A shutdown that came while this deck was opening didn't see
+                // it: stop it here (it still resets the deck).
+                if h.stop.load(Ordering::SeqCst) {
+                    let _ = tx.send(Command::Shutdown);
+                }
                 let (h2, ev, wake) = (h.clone(), events.clone(), wake_tx.clone());
                 let spawned =
                     thread::Builder::new()
