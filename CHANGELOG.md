@@ -2,13 +2,14 @@
 
 ## Unreleased
 
+## 1.0.1 (2026-12-07)
+
 - GPU keys no longer flash "error" when a program starts using the GPU: on
   Windows the counter list can grow mid-read, which is now read again instead
   of failing.
 - CPU, memory, disk and GPU keys keep their last value through one failed
   reading; an error shows if the next one fails too. Their failures (and
   recoveries) go to the daemon's log, since a meter key shows only "error".
-
 - Install guide: moving a config kept with `--home` or `RUSTDECK_HOME` to the
   installed copy (which uses the standard folders, so it otherwise starts
   blank).
