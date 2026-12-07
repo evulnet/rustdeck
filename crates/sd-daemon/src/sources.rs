@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sd_proto::source::{Source, SourceKind};
-use sd_proto::{Line, StateValue, TileState};
+use sd_proto::{Line, StateValue, TileId, TileState};
 
 use crate::core::Daemon;
 
@@ -101,6 +101,7 @@ async fn run(d: Arc<Daemon>, s: Source) {
             };
             // Load is a rate: give the counters a moment past their baseline.
             tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut grace = Grace::default();
             loop {
                 let r = tokio::task::spawn_blocking(move || {
                     let r = gpu.read();
@@ -109,12 +110,10 @@ async fn run(d: Arc<Daemon>, s: Source) {
                 .await;
                 let Ok((g, reading)) = r else { return };
                 gpu = g;
-                push(
-                    &d,
-                    &s,
-                    system_state(&s, gpu_reading(memory, reading)),
-                    &label,
-                );
+                let reading = gpu_reading(memory, reading);
+                if grace.show(&s.tile, &reading) {
+                    push(&d, &s, system_state(&s, reading), &label);
+                }
                 tokio::time::sleep(every).await;
             }
         }
@@ -133,6 +132,7 @@ async fn run(d: Arc<Daemon>, s: Source) {
                 }
                 tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
             }
+            let mut grace = Grace::default();
             loop {
                 let kind = s.kind.clone();
                 let mut owned = sys.take().expect("system is put back each loop");
@@ -144,10 +144,40 @@ async fn run(d: Arc<Daemon>, s: Source) {
                 .await;
                 let Ok((owned, reading)) = r else { return };
                 sys = Some(owned);
-                push(&d, &s, system_state(&s, reading), &label);
+                if grace.show(&s.tile, &reading) {
+                    push(&d, &s, system_state(&s, reading), &label);
+                }
                 tokio::time::sleep(every).await;
             }
         }
+    }
+}
+
+/// Rides out one failed reading: the tile keeps its last good value unless
+/// the next reading fails too (or there's never been a good one). Failures
+/// go to the log, since a meter shows only "error".
+#[derive(Debug, Default)]
+struct Grace {
+    failures: u32,
+    had_good: bool,
+}
+
+impl Grace {
+    /// Whether to show this reading on the tile.
+    fn show(&mut self, tile: &TileId, r: &Reading) -> bool {
+        let Reading::Failed(why) = r else {
+            if self.failures > 0 {
+                eprintln!("source {tile}: reading again");
+            }
+            self.failures = 0;
+            self.had_good = true;
+            return true;
+        };
+        self.failures += 1;
+        if self.failures == 1 {
+            eprintln!("source {tile}: {why}");
+        }
+        self.failures > 1 || !self.had_good
     }
 }
 
@@ -656,6 +686,25 @@ pub fn bytes(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_failed_reading_keeps_the_last_value_and_two_show_the_error() {
+        use super::{Grace, Reading};
+        let tile = sd_proto::TileId::new("sys.gpu").unwrap();
+        let good = Reading::Cpu { percent: 5.0 };
+        let bad = Reading::Failed("PDH".into());
+        let mut g = Grace::default();
+        // Never read yet: an error shows straight away.
+        assert!(g.show(&tile, &bad));
+        assert!(g.show(&tile, &good));
+        // One blip is skipped; a second in a row shows.
+        assert!(!g.show(&tile, &bad));
+        assert!(g.show(&tile, &good));
+        assert!(!g.show(&tile, &bad));
+        assert!(g.show(&tile, &bad));
+        assert!(g.show(&tile, &bad));
+        assert!(g.show(&tile, &good));
+    }
+
     use super::*;
     use sd_proto::TileId;
 

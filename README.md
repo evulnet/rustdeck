@@ -197,7 +197,10 @@ key…*). The reading is the tile's `value`, so rules colour it like a pushed on
 memory are % in use, a disk is **% free** (`{ max = 10, bg = "#a01010" }`
 catches a full disk), GPU and GPU memory are % in use, a clock is the formatted time, and HTTP is the JSON at
 `--value` (a JSON pointer), or the whole reply. A failed fetch shows value
-`"error"` and why ("HTTP 503", "unreachable"). HTTP sources poll at most every
+`"error"` and why ("HTTP 503", "unreachable"). CPU, memory, disk and GPU keys
+keep their last value through one failed reading and show the error only if
+the next fails too; the reason also goes to the daemon's log (a meter key shows
+only "error"). HTTP sources poll at most every
 5 s, wait 10 s, read at most 1 MiB, and can send headers (`--header
 "Authorization: Bearer …"`); the clock uses strftime formats (`--time %H:%M:%S`).
 

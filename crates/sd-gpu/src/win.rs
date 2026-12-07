@@ -115,24 +115,29 @@ impl Drop for Counters {
 
 /// Every instance of a wildcard counter: (instance name, value).
 fn samples(counter: PDH_HCOUNTER) -> Result<Vec<(String, f64)>, String> {
-    let (mut size, mut count) = (0u32, 0u32);
-    // SAFETY: asking for the size only (no buffer).
-    let status = unsafe {
-        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None)
-    };
-    match status {
-        PDH_MORE_DATA => {}
-        // No instances (nothing has used the GPU yet).
-        0 | PDH_NO_DATA => return Ok(Vec::new()),
-        s => return check(s, "read the GPU counters").map(|_| Vec::new()),
-    }
-    // `size` is in bytes and covers the items and the names after them.
-    let item = std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-    let mut buf = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); (size as usize).div_ceil(item) + 1];
-    size = (buf.len() * item) as u32;
-    // SAFETY: `buf` holds `size` bytes, suitably aligned for the items.
-    check(
-        unsafe {
+    // Each program using the GPU has its own `GPU Engine` instances, so one
+    // that starts between asking for the size and reading makes the list
+    // outgrow the buffer (PDH_MORE_DATA). Then ask again.
+    for _ in 0..5 {
+        let (mut size, mut count) = (0u32, 0u32);
+        // SAFETY: asking for the size only (no buffer).
+        let status = unsafe {
+            PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None)
+        };
+        match status {
+            PDH_MORE_DATA => {}
+            // No instances (nothing has used the GPU yet).
+            0 | PDH_NO_DATA => return Ok(Vec::new()),
+            s => return check(s, "read the GPU counters").map(|_| Vec::new()),
+        }
+        // `size` is in bytes and covers the items and the names after them;
+        // leave room for a few more instances.
+        let item = std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+        let mut buf =
+            vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); (size as usize).div_ceil(item) + 32];
+        size = (buf.len() * item) as u32;
+        // SAFETY: `buf` holds `size` bytes, suitably aligned for the items.
+        let status = unsafe {
             PdhGetFormattedCounterArrayW(
                 counter,
                 PDH_FMT_DOUBLE,
@@ -140,23 +145,29 @@ fn samples(counter: PDH_HCOUNTER) -> Result<Vec<(String, f64)>, String> {
                 &mut count,
                 Some(buf.as_mut_ptr()),
             )
-        },
-        "read the GPU counters",
-    )?;
-    buf.truncate(count as usize);
-    Ok(buf
-        .iter()
-        .filter(|i| {
-            i.FmtValue.CStatus == PDH_CSTATUS_VALID_DATA
-                || i.FmtValue.CStatus == PDH_CSTATUS_NEW_DATA
-        })
-        .map(|i| {
-            // SAFETY: PDH filled the name (pointing into `buf`) and, with
-            // PDH_FMT_DOUBLE, the double.
-            let name = unsafe { i.szName.to_string() }.unwrap_or_default();
-            (name, unsafe { i.FmtValue.Anonymous.doubleValue })
-        })
-        .collect())
+        };
+        match status {
+            0 => {}
+            PDH_MORE_DATA => continue,
+            PDH_NO_DATA => return Ok(Vec::new()),
+            s => return check(s, "read the GPU counters").map(|_| Vec::new()),
+        }
+        buf.truncate(count as usize);
+        return Ok(buf
+            .iter()
+            .filter(|i| {
+                i.FmtValue.CStatus == PDH_CSTATUS_VALID_DATA
+                    || i.FmtValue.CStatus == PDH_CSTATUS_NEW_DATA
+            })
+            .map(|i| {
+                // SAFETY: PDH filled the name (pointing into `buf`) and, with
+                // PDH_FMT_DOUBLE, the double.
+                let name = unsafe { i.szName.to_string() }.unwrap_or_default();
+                (name, unsafe { i.FmtValue.Anonymous.doubleValue })
+            })
+            .collect());
+    }
+    Err("can't read the GPU counters: programs kept starting while reading".into())
 }
 
 /// The hardware adapter with the most video memory: name, bytes, LUID tag.
