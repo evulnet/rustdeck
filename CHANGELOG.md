@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Quitting the daemon (or the tray) just as it starts now still resets the
+  deck to its idle screen, instead of leaving the keys it had drawn.
+
 ## 1.0.0 (2026-12-07)
 
 - **Windows installer** (`rustdeck-X.Y.Z-windows-x64-setup.exe`, Inno Setup,
