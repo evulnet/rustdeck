@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: a disk source for a bare drive letter (`path = "f:"`) showed "no such
+  disk" on Windows, which reads `f:` as the current folder on F rather than the
+  drive. A bare drive (`f:`, `F:/`) now means its root, `F:\`.
+
 - **New integrations:** `integrations/gpu/gpu.sh` pushes an NVIDIA machine's
   GPU load and memory with the same values and text as the built-in GPU
   sources. On boards that share the system's memory (DGX Spark / GB10), the

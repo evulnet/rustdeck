@@ -506,7 +506,8 @@ fn default_disk_path() -> PathBuf {
 pub fn disk_for(mounts: &[(PathBuf, u64, u64)], path: &Path) -> Option<(u64, u64)> {
     let norm = |p: &Path| -> PathBuf {
         if cfg!(windows) {
-            PathBuf::from(p.to_string_lossy().to_lowercase())
+            let s = p.to_string_lossy().to_lowercase();
+            PathBuf::from(drive_root(&s).unwrap_or(s))
         } else {
             p.to_path_buf()
         }
@@ -517,6 +518,18 @@ pub fn disk_for(mounts: &[(PathBuf, u64, u64)], path: &Path) -> Option<(u64, u64
         .filter(|(m, _, total)| *total > 0 && path.starts_with(norm(m)))
         .max_by_key(|(m, _, _)| m.as_os_str().len())
         .map(|(_, free, total)| (*free, *total))
+}
+
+/// A bare Windows drive (`f:`, `F:/`) as its root, `f:\`. Windows reads `f:`
+/// as "the current folder on F", which isn't under the mount point `F:\`.
+pub fn drive_root(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let bare = match b.len() {
+        2 => true,
+        3 => b[2] == b'/' || b[2] == b'\\',
+        _ => false,
+    };
+    (bare && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| format!("{}:\\", &s[..1]))
 }
 
 /// The tile for a CPU / memory / disk reading. The value is a whole
@@ -940,6 +953,17 @@ mod tests {
             Reading::Failed("no such disk".into()),
         );
         assert_eq!(st.value, Some(StateValue::Text("error".into())));
+    }
+
+    #[test]
+    fn a_bare_drive_letter_means_its_root() {
+        use super::drive_root;
+        assert_eq!(drive_root("f:").as_deref(), Some("f:\\"));
+        assert_eq!(drive_root("F:/").as_deref(), Some("F:\\"));
+        assert_eq!(drive_root("f:\\").as_deref(), Some("f:\\"));
+        assert_eq!(drive_root("f:\\models"), None, "a folder stays as it is");
+        assert_eq!(drive_root("/mnt"), None);
+        assert_eq!(drive_root("1:"), None);
     }
 
     #[test]
