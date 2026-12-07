@@ -195,8 +195,10 @@ catches a full disk), GPU and GPU memory are % in use, a clock is the formatted 
 The **GPU** sources read the card with the most video memory. *GPU use* is
 the busiest of its engines (3D, copy, video…), the figure Task Manager shows;
 *GPU memory use* is its video memory in use (`used`, `total`, `free` and
-`detail` in binary units, like Task Manager; Windows counts a little less
-than the box says, so a 16 GB card shows about 15.6 GB; `name` is the card).
+`detail` in binary units, like Task Manager; `name` is the card). Drivers
+keep a few percent of a card's memory back, so a 16 GB card reports about
+15.6 GB: the percentage is of that, and the size shown is the card's,
+"2.0 GB of 16 GB".
 On Windows they use the system's performance counters, so any vendor's card
 works. On Linux they read an AMD card's `amdgpu` files, or ask `nvidia-smi`
 for an NVIDIA one; Intel graphics publish no load, and macOS isn't

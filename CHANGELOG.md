@@ -7,7 +7,8 @@
   titles GPU and VRAM. Windows reads the performance counters Task Manager
   uses (any vendor) and DXGI for the card's size; Linux reads amdgpu's sysfs
   files or runs `nvidia-smi`. With several cards, the one with the most video
-  memory. New crate `sd-gpu` (`cargo run -p sd-gpu --example gpu` prints
+  memory. The size shows as the card's (16 GB, not the 15.6 GB Windows
+  reports); the percentage is of what's usable. New crate `sd-gpu` (`cargo run -p sd-gpu --example gpu` prints
   readings; `-- --diagnose` shows what the Windows counters see).
 - **Slice one picture across several keys** (GUI → Slice image). Drag out a
   block of keys, choose a still image, and crop it with a box locked to the

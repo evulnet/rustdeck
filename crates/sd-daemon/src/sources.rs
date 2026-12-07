@@ -542,7 +542,10 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
         Reading::GpuMemory { used, total, name } => {
             let p = pct(used, total).clamp(0.0, 100.0).round();
             // Video memory is sold in binary units: a "16 GB" card is 16 GiB.
-            let detail = format!("{} of {}", gib(used), gib(total));
+            // The percentage is of what Windows can use; the size shown is
+            // the card's.
+            let size = card_size(total);
+            let detail = format!("{} of {size}", gib(used));
             (
                 p,
                 vec![format!("{p}%"), detail.clone()],
@@ -550,7 +553,7 @@ pub fn system_state(s: &Source, r: Reading) -> TileState {
                 vec![
                     ("percent", num(p)),
                     ("used", txt(gib(used))),
-                    ("total", txt(gib(total))),
+                    ("total", txt(size)),
                     ("free", txt(gib(total.saturating_sub(used)))),
                     ("detail", txt(detail)),
                     ("name", txt(clip(&name))),
@@ -605,6 +608,19 @@ pub fn gib(n: u64) -> String {
         format!("{v:.0} {unit}")
     } else {
         format!("{v:.1} {unit}")
+    }
+}
+
+/// A card's video memory as its box says: drivers and firmware keep a few
+/// percent back, so a 16 GB card reports about 15.6 GiB. Within 5 % under a
+/// whole GiB, that GiB (`16 GB`); otherwise as [`gib`] has it.
+pub fn card_size(total: u64) -> String {
+    let g = total as f64 / (1u64 << 30) as f64;
+    let whole = g.ceil();
+    if whole >= 1.0 && (whole - g) / whole <= 0.05 {
+        format!("{whole:.0} GB")
+    } else {
+        gib(total)
     }
 }
 
@@ -772,7 +788,14 @@ mod tests {
             gpu_reading(true, card(Some(5.0), Some(4 * gib), Some(16 * gib))),
         );
         assert_eq!(st.title.as_deref(), Some("VRAM"));
-        assert_eq!(st.lines[1].text, "4.0 GB of 16.0 GB", "binary units");
+        assert_eq!(st.lines[1].text, "4.0 GB of 16 GB", "binary units");
+        // The size a card reports (RTX 5070 Ti: 15.6 GiB) shows as its box says.
+        assert_eq!(card_size(16_771_973_120), "16 GB");
+        assert_eq!(card_size(8 << 30), "8 GB");
+        assert_eq!(card_size(7 << 30), "7 GB");
+        // Not near a whole size (an integrated GPU's share): as it is.
+        assert_eq!(card_size(1536 << 20), "1.5 GB");
+        assert_eq!(card_size(512 << 20), "512 MB");
         assert_eq!(st.value, Some(StateValue::Number(25.0)));
         // What the card doesn't report, or a GPU that can't be read: an error.
         for (memory, r) in [
